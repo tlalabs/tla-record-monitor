@@ -20,7 +20,9 @@ changes in production terms, keep the UI operable under pressure, and never surp
 - Read-only checks against real devices (connecting, polling status, `--debug` captures) are fine
   once the user has said the kit isn't recording a show.
 - Never edit or overwrite the user's `config.json` or `runtime-state.json` without asking. They hold
-  the real deck IPs, the TASCAM password, and the deck names, labels and vMix mappings.
+  the real deck IPs, the TASCAM password, and the deck names, labels and vMix mappings. Never start
+  `node server.js` with no config argument in this folder for testing: that is the real config (and
+  a Settings save there rewrites it). Test the fresh-install path from a scratch copy of the app.
 - Format must keep its safety checks: typed FORMAT confirmation, a second confirm, skip recording
   or offline devices, a server-side recheck of live deck state, and the `allowFormat` switch.
 
@@ -35,19 +37,34 @@ node server.js --demo                  everything simulated, including vMix
 node server.js --debug                 print raw TASCAM / vMix traffic
 node tools/mock-devices.js             mock HyperDecks, TASCAM and vMix on 127.0.0.1
 node server.js tools/mock-config.json  the real drivers against those mocks (port 3009)
+                                       (a Settings save rewrites tools/mock-config.json: use a copy)
 node tools/mock-devices.js --tc 23:58:00:00   mock deck timecode starts there (midnight tests)
 node tools/check-edl.js tools/mock-edl         check the newest show's .txt and .edl
 ```
 
 In the mock-devices window, `fast 3000` + Enter makes the mock vMix cut 3,000 times, 80 ms
-apart, then hold still (`auto` resumes normal cutting). Start logging first.
+apart, then hold still (`auto` resumes normal cutting). Start logging first. A test script can send
+`FASTCUTS 3000 80` to the vMix port instead.
 
-Pages: `/` monitor, `/control` control. Ctrl+C shuts down cleanly (closes the EDL, logs out of the TASCAM).
+Besides the decks in `mock-config.json` (HyperDecks 19901 current firmware, 19902 older firmware,
+TASCAM 19923, vMix 18099), the mocks run spares for Settings tests: HyperDeck 19903, a second TASCAM
+19924 (one session each), and vMix on 18100 as well (same state as 18099, so a vMix address change
+can be tested without a false cut). The mocks log each HyperDeck and vMix connect and disconnect, and each TASCAM login, which shows
+whether a settings save reconnected a device.
+
+Pages: `/` monitor, `/control` control, `/settings` settings. Ctrl+C shuts down cleanly (closes the
+EDL, logs out of the TASCAM, and writes `config_unsaved.json` if `config.json` still can't be saved).
 
 ## Files
 
 - `server.js`: everything server-side, in one file, in this order:
-  - config and `runtime-state.json` loading; timecode math (`tcToFrames` / `framesToTc`, NDF and DF)
+  - settings model: `DEFAULTS`, `DEVICE_TYPES`, `normalize()` (fills defaults, keeps unknown keys),
+    `serialize()` (writes `configVersion: 3`), `validate()` (returns `[{path, msg}]`)
+  - config and `runtime-state.json` loading. No `config.json` at the default path = `SETUP` (fresh
+    install: the pages redirect to /settings). A v2.4 `runtime-state.json` with names / vmixMap /
+    showName overrides `config.json` until the first save folds them in (`pendingFold`).
+    `applyGlobals()` / `applyEdlSettings()` turn `cfg` into the live timing and EDL values.
+  - timecode math (`tcToFrames` / `framesToTc`, NDF and DF)
   - `Device` base class: state, alarm levels (`snapshot()`), timecode extrapolation (`tcAt()`)
   - `TcpDevice`: reconnect with backoff, watchdog, connect timeout
   - `HyperDeck`: Ethernet protocol on TCP 9993. Every command goes into a FIFO and each reply
@@ -71,14 +88,38 @@ Pages: `/` monitor, `/control` control. Ctrl+C shuts down cleanly (closes the ED
   - `edlShows()` / `zipFiles()`: the EDL file list grouped by show, and its .zip download (deflate
     from Node's own zlib).
   - `Sim` / `SimVMix`: demo-mode simulators.
-  - HTTP server: `/events` (server-sent events, full snapshot 4×/s), `/api/*` endpoints,
-    `/edl/<file>`, `/edl-zip/<show>.zip`.
+  - boot: `devices` (one array, changed in place by settings saves), `makeDevice()`, `makeVmix()`.
+  - saving config: `writeConfig()` / `flushConfig()`: the only writer of `config.json`. Keeps
+    `config.backup.json`, writes atomically (tmp + rename), keeps a hand edit made while running as
+    `config.outside-edit.json` (detected by hash), and on failure keeps the change live, sets
+    `cfgSave.error` (shown on every page) and retries every 5 s. `saveShowData()` is the Control
+    page's path (names, labels, mapping, show name).
+  - `planChanges()`: what a save will do, what needs the user's OK (keys like `rm-rec:hd03`,
+    `rename:hd02`, `vmix`, `folder:`), what's refused (EDL settings while logging, a busy deck).
+    `reconnectReason()` decides which devices reconnect. `applySettings()` applies live: only
+    changed devices reconnect, poll timers `retime()` without reconnecting, a vMix move keeps the
+    program so no false cut is logged.
+  - merge: `flatSettings()` / `mergeSettings()`. A save sends `base` (the page as loaded) and `next`;
+    only fields the page changed are applied, and a field changed elsewhere since is a 409 conflict
+    (resolve `mine` / `theirs`). Devices are keyed by ID, order by `['devices','@order']`.
+  - `saveSettings()`: merge → validate → plan → ask (`needConfirm`) → apply → write.
+  - Test probes (`probeHyperDeck`, `probeTascam`, `probeVmix`, `probeReaper`) and `testTarget()`:
+    read-only, and an address the monitor already holds is answered from the live connection.
+  - profiles (`profiles/` next to the config), PIN (scrypt hash in `cfg.pin`, cookie sessions in
+    memory, 12 h, 5 wrong tries = 1 minute lockout per IP).
+  - HTTP server: `/events` (server-sent events, full snapshot 4×/s), `/api/*` endpoints (settings
+    ones in `settingsRoute()`, behind the PIN when one is set), `/edl/<file>`, `/edl-zip/<show>.zip`.
 - `public/index.html`: monitor page. Rebuilt from the snapshot on every update.
 - `public/control.html`: control page. The table is built once and updated in place, so typing in
   a field isn't wiped by the 4×/s updates. Keep that property for any new inputs.
-- `config.example.json`: config template. The user's real `config.json` is not in git.
-- `runtime-state.json` (created at run time): armed, bypass, show name, deck names, source labels,
-  vMix mapping, clip prefixes, EDL reference deck and offset.
+- `public/settings.html`: settings page. Edits live only on the page (`form`) until Save; the 4×/s
+  updates only touch status cells, and the 10 s refresh skips while anything is unsaved or focused.
+- `config.example.json`: config template (`configVersion: 3`). The user's real `config.json` is not in git.
+  Since v3 it also holds deck names, source labels (`label`), vMix mapping (`vmixInput`) and show name.
+- `runtime-state.json` (created at run time): armed, bypass, clip prefixes, EDL reference deck and
+  offset, plus a copy of the labels so v2.4 still shows them after a rollback.
+- Written next to the config at run time, all git-ignored: `config.backup.json`,
+  `config.outside-edit.json`, `config_unsaved.json`, `profiles/`, `edl-demo/`.
 - `tools/`: mock devices and their config (mock output goes to `tools/mock-edl/`), and
   `check-edl.js`, which checks a show's .txt and .edl against each other (read-only).
 
@@ -92,9 +133,13 @@ Pages: `/` monitor, `/control` control. Ctrl+C shuts down cleanly (closes the ED
 - The user runs Windows. Give command-prompt instructions, not bash.
 - After any change: `node --check server.js`, run demo mode, run against the mocks, and look at the
   pages. Use a headless browser for screenshots if one is installed; otherwise ask the user to look.
-- Run demo mode with a config file in another folder (a copy of `config.example.json` in a temp
-  folder). `node server.js --demo` on its own loads the real `config.json` and saves any change
-  made in demo into the real `runtime-state.json`, and puts demo logs in the real `edl` folder.
+- Demo mode writes nothing but EDL logs: no `config.json`, `runtime-state.json` or profiles, and its
+  logs go to `edl-demo` next to the config. Still run it with a config file in another folder (a copy
+  of `config.example.json` in a temp folder) so the real one isn't even read.
+- `config.json` is written only through `writeConfig()`. Settings changes go through
+  `saveSettings()`, so they're validated, planned and confirmed the same way from every page.
+- The Settings Test button stays read-only: never a record, stop or format, and never a second
+  connection to an address the monitor already holds (the TASCAM takes one session).
 - EDL files are written only through `LogFile`. Nothing that can throw may run in the cut path
   (`VMix.setProgram` → `edl.onCut`): an exception there stops the whole server mid-show.
 
@@ -106,7 +151,10 @@ hardware. Treat these as open questions, and use `--debug` captures from the rea
 - TASCAM: the login sequence and whether a second control session is refused.
 - HyperDeck: the device names reported for USB drives (`external drive list`), names with spaces,
   the exact `216 format ready` token reply, and whether 11-character exFAT names are kept in full.
-- vMix: that ACTS plus polling neither misses nor doubles cuts on fast cutting.
+- vMix: that ACTS plus polling neither misses nor doubles cuts on fast cutting; the `<version>` and
+  `<edition>` fields in the XML (shown by Test).
+- Settings Test: the TASCAM `0F` version request / `8F` reply and the `exit` logout; HyperDeck
+  `software version` in `device info`, and its `120 connection rejected` when another client holds it.
 
 Confirmed on the real kit: the HyperDecks connect and report status; the TASCAM originally
 disconnected repeatedly (fixed in v2.1 by the login sequence above, but not yet re-confirmed).
@@ -114,4 +162,6 @@ disconnected repeatedly (fixed in v2.1 by the login sequence above, but not yet 
 ## Known limits being fixed in v3
 
 See `NEXT_VERSION.md`. Item 1 (EDL past 999 cuts, and past midnight) is done in code; its
-Resolve and Premiere import checks on the real kit are still open.
+Resolve and Premiere import checks on the real kit are still open. Item 2 (Settings page) is done
+in code; its checks on the real kit (Test and live apply against the real decks, TASCAM and vMix,
+between shows) are still open.

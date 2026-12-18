@@ -1,4 +1,5 @@
 {
+  "configVersion": 3,
   "title": "WPT RECORD MONITOR",
   "showName": "WPT",
   "httpPort": 3000,

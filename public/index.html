@@ -114,10 +114,11 @@
 <body>
 <header>
   <div class="title" id="title">RECORD MONITOR</div>
-  <nav class="tabs"><a class="on" href="/">Monitor</a><a href="/control">Control</a></nav>
+  <nav class="tabs"><a class="on" href="/">Monitor</a><a href="/control">Control</a><a href="/settings">Settings</a></nav>
   <div class="demo" id="demo" hidden>DEMO</div>
   <div class="pill" id="pgm" hidden></div>
   <div class="pill" id="edl" hidden>EDL</div>
+  <div class="pill edl-bad" id="setErr" hidden>SETTINGS NOT SAVED</div>
   <div class="spacer"></div>
   <div class="clock" id="clock">--:--:--</div>
   <button class="ctrl sound" id="sound" title="Audible alarm while any device is in alarm">Sound off</button>
@@ -184,8 +185,11 @@ function render(s) {
   else if (sm.warns.length) { b.className = 'warn'; b.innerHTML = `ALL ${sm.recording} RECORDING — CHECK <span class="sub">${sm.warns.map(esc).join(' · ')}</span>`; }
   else { b.className = 'ok'; b.innerHTML = `ALL ${sm.recording} RECORDING <span class="sub">${sm.total - sm.active ? (sm.total - sm.active) + ' bypassed' : ''}</span>`; }
 
+  const se = $('setErr');
+  se.hidden = !s.settingsError; se.title = s.settingsError ? `config.json: ${s.settingsError}. The changes are live, and are saved as soon as the file can be written.` : '';
   const groups = {};
   s.devices.forEach(d => (groups[d.group || 'Devices'] ||= []).push(d));
+  if (!s.devices.length) { $('main').innerHTML = '<div class="group-h">No devices yet: add them on the <a href="/settings" style="color:inherit">Settings</a> page.</div>'; return; }
   const pgm = v.configured && v.online ? v.program : null;
   $('main').innerHTML = Object.entries(groups).map(([g, list]) =>
     `<div class="group-h">${esc(g)} · ${list.length}</div><div class="grid ${esc(g.toLowerCase())}">${list.map(d => tileHtml(d, s.warnings, pgm)).join('')}</div>`).join('');

@@ -3,9 +3,9 @@
 // REAPER, follows vMix program tally, and writes an edit decision list.
 // No dependencies: Node 18.15+.
 //
-//   node server.js                 use ./config.json
+//   node server.js                 use ./config.json (if there isn't one yet, set up on the Settings page)
 //   node server.js my-show.json    use another config
-//   node server.js --demo          simulated devices + simulated vMix
+//   node server.js --demo          simulated devices + simulated vMix (writes nothing to disk)
 //   node server.js --debug         also print raw TASCAM / vMix traffic
 
 'use strict';
@@ -14,38 +14,22 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const crypto = require('crypto');
 
 const args = process.argv.slice(2);
 const DEMO = args.includes('--demo');
 const DEBUG = args.includes('--debug');
-let cfgPath = path.resolve(args.find(a => !a.startsWith('--')) || path.join(__dirname, 'config.json'));
+const cfgArg = args.find(a => !a.startsWith('--'));
+let cfgPath = path.resolve(cfgArg || path.join(__dirname, 'config.json'));
 if (DEMO && !fs.existsSync(cfgPath)) cfgPath = path.join(__dirname, 'config.example.json');
-if (!fs.existsSync(cfgPath)) {
-  console.error(`\nNo config file at ${cfgPath}\nCopy config.example.json to config.json and put your device IPs in it.\n`);
+if (cfgArg && !fs.existsSync(cfgPath)) {
+  console.error(`\nNo config file at ${cfgPath}\nCheck the file name, or start with just "node server.js" and set the devices up on the Settings page.\n`);
   process.exit(1);
 }
-const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-const W = Object.assign({ lowRemainingMinutes: 30, criticalRemainingMinutes: 10, staleTimecodeSeconds: 3 }, cfg.warnings || {});
-const POLL = cfg.pollMs || 250;
-const SLOW = cfg.slowPollMs || 5000;
-const TIMEOUT = cfg.timeoutMs || 4000;
-const EDL_CFG = Object.assign({ fps: 29.97, dropFrame: null, folder: 'edl', splitAt999: false, recordStart: null }, cfg.edl || {});
-const EDL_DIR = path.resolve(path.dirname(cfgPath), EDL_CFG.folder);
-// edl.splitAt999: true writes the .edl in 999-event parts instead of one file.
-// edl.recordStart: "01:00:00:00" starts the EDL timeline there instead of following line timecode.
-const SPLIT = !!EDL_CFG.splitAt999;
-let REC_START = EDL_CFG.recordStart || null;
-if (REC_START && !/^\d\d[:;]\d\d[:;]\d\d[:;]\d\d$/.test(REC_START)) {
-  console.error(`\nconfig: edl.recordStart "${REC_START}" isn't a timecode like 01:00:00:00, so the EDL follows line timecode.\n`);
-  REC_START = null;
-}
-const RUNTIME = path.join(path.dirname(cfgPath), 'runtime-state.json');
-
-// ---------- persistent runtime state (armed, bypass, names, vMix mapping) ----------
-let runtime = { armed: cfg.startArmed !== false, bypass: {}, showName: cfg.showName || 'WPT', vmixMap: {}, prefix: {}, edlRef: '', edlOffset: 0, names: {}, labels: {} };
-for (const d of cfg.devices) if (d.vmixInput) runtime.vmixMap[d.id] = d.vmixInput;
-try { runtime = Object.assign(runtime, JSON.parse(fs.readFileSync(RUNTIME, 'utf8'))); } catch {}
-const saveRuntime = () => fs.writeFile(RUNTIME, JSON.stringify(runtime, null, 2), () => {});
+const CFG_DIR = path.dirname(cfgPath);
+const RUNTIME = path.join(CFG_DIR, 'runtime-state.json');
+const BACKUP = path.join(CFG_DIR, 'config.backup.json');
+const PROFILES = path.join(CFG_DIR, 'profiles');
 
 const log = (...a) => console.log(new Date().toTimeString().slice(0, 8), ...a);
 const pad = (n, w = 2) => String(n).padStart(w, '0');
@@ -56,9 +40,208 @@ const secToTc = (s, fps) => {
 };
 const bytesPerSec = d => (d.channels || 2) * (d.sampleRate || 48000) * ((d.bitDepth || 24) / 8);
 const safeName = (s, max = 64) => String(s || '').replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, max);
+const clone = o => JSON.parse(JSON.stringify(o));
+const isObj = o => !!o && typeof o === 'object' && !Array.isArray(o);
+const sha = s => crypto.createHash('sha256').update(s).digest('hex');
+const writeAtomic = (file, text) => { const tmp = file + '.tmp'; fs.writeFileSync(tmp, text); fs.renameSync(tmp, file); };
+
+// ---------- settings: defaults, checks, and the config.json layout ----------
+// config.json holds the whole show setup, including each device's name, source label and vMix input.
+// runtime-state.json holds operating state: armed, bypass, clip names, line TC deck and offset.
+const DEFAULTS = {
+  title: 'RECORD MONITOR', showName: 'WPT', httpPort: 3000, pollMs: 250, slowPollMs: 5000, timeoutMs: 4000,
+  startArmed: true, allowFormat: true,
+  warnings: { lowRemainingMinutes: 30, criticalRemainingMinutes: 10, staleTimecodeSeconds: 3 },
+  vmix: { host: '', port: 8099 },
+  edl: { fps: 29.97, dropFrame: null, folder: 'edl', splitAt999: false, recordStart: null },
+};
+const DEVICE_TYPES = {
+  hyperdeck: { label: 'HyperDeck', port: 9993, group: 'Video', fields: {} },
+  tascam: { label: 'TASCAM DA-6400', port: 23, group: 'Audio', fields: { password: 'DA-6400' } },
+  reaper: { label: 'REAPER', port: 8080, group: 'Audio', fields: { username: '', password: '', recordPath: '', channels: 64, sampleRate: 48000, bitDepth: 24, fps: 30 } },
+};
+const FPS_LIST = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
+const SAMPLE_RATES = [44100, 48000, 88200, 96000, 176400, 192000];
+const TC_RE = /^\d\d[:;]\d\d[:;]\d\d[:;]\d\d$/;
+const NUMERIC = ['httpPort', 'pollMs', 'slowPollMs', 'timeoutMs'];
+const numify = v => typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v.trim()) ? Number(v) : v;
+
+// fills in anything missing; keeps keys it doesn't know, so nothing hand-added to config.json is lost
+function normalize(raw) {
+  const c = isObj(raw) ? clone(raw) : {};
+  delete c.configVersion;
+  for (const k of Object.keys(DEFAULTS)) if (!isObj(DEFAULTS[k]) && c[k] === undefined) c[k] = DEFAULTS[k];
+  for (const k of NUMERIC) c[k] = numify(c[k]);
+  for (const k of ['warnings', 'vmix', 'edl']) c[k] = Object.assign({}, DEFAULTS[k], isObj(c[k]) ? c[k] : {});
+  for (const k of Object.keys(c.warnings)) c.warnings[k] = numify(c.warnings[k]);
+  c.vmix.port = numify(c.vmix.port); if (c.vmix.host == null) c.vmix.host = '';
+  c.edl.fps = numify(c.edl.fps);
+  if (c.edl.recordStart === '') c.edl.recordStart = null;
+  c.devices = (Array.isArray(c.devices) ? c.devices : []).filter(isObj).map(d => {
+    const t = DEVICE_TYPES[d.type] || { port: '', group: '', fields: {} };
+    const o = Object.assign({ id: '', name: '', type: d.type, host: '', port: t.port, group: t.group }, clone(t.fields), d);
+    for (const k of ['port', 'vmixInput', 'channels', 'sampleRate', 'bitDepth', 'fps']) if (k in o) o[k] = numify(o[k]);
+    if (o.label == null) o.label = '';
+    if (!o.vmixInput) o.vmixInput = null;
+    return o;
+  });
+  return c;
+}
+// the config.json layout: known settings first, in a fixed order, then anything else that was in the file
+function serialize(c) {
+  const out = { configVersion: 3 };
+  for (const k of ['title', 'showName', 'httpPort', 'pollMs', 'slowPollMs', 'timeoutMs', 'startArmed', 'allowFormat', 'pin', 'warnings', 'vmix', 'edl'])
+    if (c[k] !== undefined) out[k] = c[k];
+  for (const k of Object.keys(c)) if (!(k in out) && k !== 'devices') out[k] = c[k];
+  out.devices = (c.devices || []).map(d => {
+    const o = {};
+    for (const k of ['id', 'name', 'type', 'host', 'port', 'group', 'label', 'vmixInput']) if (d[k] !== undefined && d[k] !== null && !(k === 'label' && d[k] === '')) o[k] = d[k];
+    for (const k of Object.keys(d)) if (!(k in o) && !['label', 'vmixInput'].includes(k)) o[k] = d[k];
+    return o;
+  });
+  return out;
+}
+const clientView = c => { const v = clone(c); delete v.pin; return v; };
+// an IPv4 address (a typo like 192.168.10.1011 is caught) or a plain host name
+const validHost = h => typeof h === 'string' && (/^[\d.]+$/.test(h)
+  ? /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h) && h.split('.').every(n => +n <= 255)
+  : h.length <= 253 && /^[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*$/.test(h));
+function validate(c) {
+  const errs = [], bad = (p, msg) => errs.push({ path: p, msg });
+  const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
+  const num = (v, lo, hi) => typeof v === 'number' && isFinite(v) && v >= lo && v <= hi;
+  const str = (v, max) => typeof v === 'string' && v.length <= max && !/[\u0000-\u001f]/.test(v);
+  if (!str(c.title, 60)) bad(['title'], 'Title: up to 60 characters');
+  if (!str(c.showName, 40)) bad(['showName'], 'Show name: up to 40 characters');
+  if (!int(c.httpPort, 1, 65535)) bad(['httpPort'], 'HTTP port: a number from 1 to 65535');
+  if (!int(c.pollMs, 100, 5000)) bad(['pollMs'], 'Poll interval: 100 to 5000 ms');
+  if (!int(c.slowPollMs, 1000, 60000)) bad(['slowPollMs'], 'Slow poll: 1000 to 60000 ms');
+  if (!int(c.timeoutMs, 1000, 60000)) bad(['timeoutMs'], 'Timeout: 1000 to 60000 ms');
+  if (typeof c.startArmed !== 'boolean') bad(['startArmed'], 'Start armed: on or off');
+  if (typeof c.allowFormat !== 'boolean') bad(['allowFormat'], 'Allow format: on or off');
+  const w = c.warnings;
+  const lowOk = num(w.lowRemainingMinutes, 0, 1440);
+  if (!lowOk) bad(['warnings', 'lowRemainingMinutes'], 'Low media: 0 to 1440 minutes');
+  if (!num(w.criticalRemainingMinutes, 0, 1440)) bad(['warnings', 'criticalRemainingMinutes'], 'Critical media: 0 to 1440 minutes');
+  else if (lowOk && w.criticalRemainingMinutes > w.lowRemainingMinutes) bad(['warnings', 'criticalRemainingMinutes'], 'Critical media must be no more than low media');
+  if (!num(w.staleTimecodeSeconds, 1, 60)) bad(['warnings', 'staleTimecodeSeconds'], 'Timecode stalled: 1 to 60 seconds');
+  const v = c.vmix;
+  if (typeof v.host !== 'string' || (v.host !== '' && !validHost(v.host))) bad(['vmix', 'host'], `vMix IP address "${v.host}" isn't valid`);
+  if (v.host && !int(v.port, 1, 65535)) bad(['vmix', 'port'], 'vMix port: 1 to 65535');
+  const e = c.edl;
+  if (!FPS_LIST.includes(e.fps)) bad(['edl', 'fps'], `Frame rate: one of ${FPS_LIST.join(', ')}`);
+  if (![null, true, false].includes(e.dropFrame)) bad(['edl', 'dropFrame'], 'Drop frame: auto, on or off');
+  else if (e.dropFrame === true && ![29.97, 59.94].includes(e.fps)) bad(['edl', 'dropFrame'], 'Drop frame is only used at 29.97 and 59.94');
+  if (!str(e.folder, 260) || !e.folder.trim()) bad(['edl', 'folder'], 'EDL folder: a folder name or path');
+  if (typeof e.splitAt999 !== 'boolean') bad(['edl', 'splitAt999'], '999-cut parts: on or off');
+  if (e.recordStart !== null && !(typeof e.recordStart === 'string' && /^([01]\d|2[0-3])[:;][0-5]\d[:;][0-5]\d[:;]\d\d$/.test(e.recordStart)))
+    bad(['edl', 'recordStart'], 'Timeline start: a timecode like 01:00:00:00, or empty to follow line timecode');
+  const ids = new Set(), addrs = new Map();
+  c.devices.forEach((d, i) => {
+    const P = k => ['devices', d.id, k], who = (typeof d.name === 'string' && d.name.trim()) || d.id || `Device ${i + 1}`;
+    if (typeof d.id !== 'string' || !/^[A-Za-z0-9_-]{1,24}$/.test(d.id)) bad(P('id'), `${who}: the ID must be 1 to 24 letters, numbers, _ or -`);
+    else if (ids.has(d.id)) bad(P('id'), `${who}: the ID "${d.id}" is used twice`);
+    ids.add(d.id);
+    if (!str(d.name, 24) || !d.name.trim()) bad(P('name'), `${who}: a name is needed (up to 24 characters)`);
+    if (!DEVICE_TYPES[d.type]) bad(P('type'), `${who}: unknown type "${d.type}"`);
+    if (!validHost(d.host)) bad(P('host'), d.host ? `${who}: IP address "${d.host}" isn't valid` : `${who}: IP address needed`);
+    if (!int(d.port, 1, 65535)) bad(P('port'), `${who}: port must be 1 to 65535`);
+    else if (validHost(d.host)) {
+      const a = `${d.host.toLowerCase()}:${d.port}`;
+      if (addrs.has(a)) bad(P('host'), `${who}: same address as ${addrs.get(a)} (${a})`); else addrs.set(a, who);
+    }
+    if (!str(d.group, 24)) bad(P('group'), `${who}: group up to 24 characters`);
+    if (!str(d.label, 32)) bad(P('label'), `${who}: source label up to 32 characters`);
+    if (d.vmixInput !== null && !int(d.vmixInput, 1, 1000)) bad(P('vmixInput'), `${who}: vMix input 1 to 1000, or none`);
+    if (d.type === 'tascam' && !str(d.password, 64)) bad(P('password'), `${who}: password up to 64 characters`);
+    if (d.type === 'reaper') {
+      if (!str(d.username, 64)) bad(P('username'), `${who}: username up to 64 characters`);
+      if (!str(d.password, 64)) bad(P('password'), `${who}: password up to 64 characters`);
+      if (!str(d.recordPath, 260)) bad(P('recordPath'), `${who}: record path up to 260 characters`);
+      if (!int(d.channels, 1, 1024)) bad(P('channels'), `${who}: channels 1 to 1024`);
+      if (!SAMPLE_RATES.includes(d.sampleRate)) bad(P('sampleRate'), `${who}: sample rate one of ${SAMPLE_RATES.join(', ')}`);
+      if (![16, 24, 32].includes(d.bitDepth)) bad(P('bitDepth'), `${who}: bit depth 16, 24 or 32`);
+      if (!num(d.fps, 1, 120)) bad(P('fps'), `${who}: timecode fps 1 to 120`);
+    }
+  });
+  return errs;
+}
+
+// ---------- load config.json (none yet on a fresh install) and runtime-state.json ----------
+let SETUP = !fs.existsSync(cfgPath); // fresh install: no config.json yet, the Settings page creates it
+let cfgText = '', cfgRaw = {};
+if (!SETUP) {
+  cfgText = fs.readFileSync(cfgPath, 'utf8');
+  try { cfgRaw = JSON.parse(cfgText); } catch (e) {
+    console.error(`\n${cfgPath} can't be read: ${e.message}\n${fs.existsSync(BACKUP) ? 'The settings from before the last save are in config.backup.json: copy it over config.json to go back to them.\n' : ''}`);
+    process.exit(1);
+  }
+}
+let cfg = normalize(cfgRaw);
+let cfgDisk = { v3: cfgRaw.configVersion === 3, hash: SETUP ? null : sha(cfgText) }; // what config.json on disk holds
+let diskNames = Object.fromEntries((Array.isArray(cfgRaw.devices) ? cfgRaw.devices : []).filter(isObj).map(d => [d.id, d.name]));
+
+let runtime = { armed: cfg.startArmed !== false, bypass: {}, prefix: {}, edlRef: '', edlOffset: 0 };
+let savedRt = {};
+try { savedRt = JSON.parse(fs.readFileSync(RUNTIME, 'utf8')); } catch {}
+if (!isObj(savedRt)) savedRt = {};
+for (const k of Object.keys(runtime)) if (savedRt[k] !== undefined) runtime[k] = savedRt[k];
+// A runtime-state.json written by v2.4 (or by this version before config.json was first saved) holds the
+// names, labels, vMix mapping and show name, and they win over config.json, as they did in v2.4. They move
+// into config.json at the next save, and runtime-state.json then keeps only a copy of the labels for v2.4.
+let pendingFold = ['names', 'vmixMap', 'showName'].some(k => k in savedRt);
+if (pendingFold) {
+  const names = isObj(savedRt.names) ? savedRt.names : {}, labels = isObj(savedRt.labels) ? savedRt.labels : {};
+  for (const d of cfg.devices) {
+    if (names[d.id]) d.name = String(names[d.id]);
+    d.label = labels[d.id] ? String(labels[d.id]) : '';
+    if (isObj(savedRt.vmixMap)) d.vmixInput = +savedRt.vmixMap[d.id] || null;
+  }
+  if (typeof savedRt.showName === 'string') cfg.showName = savedRt.showName;
+}
+let rtError = '';
+function saveRuntime() {
+  if (DEMO) return; // demo mode writes nothing to disk
+  const out = { armed: runtime.armed, bypass: runtime.bypass, prefix: runtime.prefix, edlRef: runtime.edlRef, edlOffset: runtime.edlOffset,
+    labels: Object.fromEntries(cfg.devices.filter(d => d.label).map(d => [d.id, d.label])) };
+  if (!cfgDisk.v3 || pendingFold) Object.assign(out, { // config.json doesn't hold these yet
+    showName: cfg.showName,
+    names: Object.fromEntries(cfg.devices.filter(d => d.name !== diskNames[d.id]).map(d => [d.id, d.name])),
+    vmixMap: Object.fromEntries(cfg.devices.filter(d => d.vmixInput).map(d => [d.id, d.vmixInput])),
+  });
+  try { writeAtomic(RUNTIME, JSON.stringify(out, null, 2)); rtError = ''; }
+  catch (e) { const why = e.code || e.message; if (why !== rtError) log(`can't save runtime-state.json: ${why}`); rtError = why; }
+}
+
+// live copies of the settings the drivers read (updated by a Settings save)
+const W = {}, T = {};
+let EDL_CFG, EDL_DIR, SPLIT, REC_START, NOM;
+const okNum = (v, lo, hi, def) => typeof v === 'number' && isFinite(v) && v >= lo && v <= hi ? v : def;
+function applyGlobals() {
+  Object.assign(W, DEFAULTS.warnings, cfg.warnings);
+  T.poll = okNum(cfg.pollMs, 100, 5000, DEFAULTS.pollMs);
+  T.slow = okNum(cfg.slowPollMs, 1000, 60000, DEFAULTS.slowPollMs);
+  T.timeout = okNum(cfg.timeoutMs, 1000, 60000, DEFAULTS.timeoutMs);
+}
+// edl.splitAt999: true writes the .edl in 999-event parts instead of one file.
+// edl.recordStart: "01:00:00:00" starts the EDL timeline there instead of following line timecode.
+// Only changed while the EDL isn't logging.
+function applyEdlSettings() {
+  EDL_CFG = Object.assign({}, DEFAULTS.edl, cfg.edl);
+  if (!FPS_LIST.includes(EDL_CFG.fps)) { log(`config: frame rate "${EDL_CFG.fps}" isn't one of ${FPS_LIST.join(', ')}, so 29.97 is used`); EDL_CFG.fps = 29.97; }
+  EDL_DIR = path.resolve(CFG_DIR, DEMO ? 'edl-demo' : String(EDL_CFG.folder || 'edl'));
+  SPLIT = !!EDL_CFG.splitAt999;
+  REC_START = EDL_CFG.recordStart || null;
+  if (REC_START && !TC_RE.test(REC_START)) {
+    log(`config: edl.recordStart "${REC_START}" isn't a timecode like 01:00:00:00, so the EDL follows line timecode.`);
+    REC_START = null;
+  }
+  NOM = Math.round(EDL_CFG.fps);
+}
+applyGlobals();
+applyEdlSettings();
 
 // ---------- timecode math (NDF + drop frame) ----------
-const NOM = Math.round(EDL_CFG.fps);
 function tcToFrames(tc, df) {
   const [h, m, s, f] = tc.split(/[:;.]/).map(Number);
   let fr = (h * 3600 + m * 60 + s) * NOM + f;
@@ -96,7 +279,7 @@ class Device {
     this.s = {
       id: c.id, name: c.name, type: c.type, group: c.group || '', host: c.host,
       online: false, state: 'unknown', stateLabel: '—', recording: false,
-      timecode: null, remainingSec: null, remainingNote: '', detail: '', model: '', error: 'connecting…',
+      timecode: null, remainingSec: null, remainingNote: '', detail: '', model: '', firmware: '', error: 'connecting…',
       slots: [], caps: [],
     };
     this._tc = null; this._tcAt = Date.now(); this._tcRxAt = 0;
@@ -119,10 +302,9 @@ class Device {
   snapshot() {
     const s = Object.assign({}, this.s);
     s.bypassed = !!runtime.bypass[s.id];
-    s.vmixInput = runtime.vmixMap[s.id] || null;
+    s.vmixInput = this.c.vmixInput || null;
     s.prefix = runtime.prefix[s.id] || '';
-    s.renamed = !!runtime.names[s.id];
-    s.label = runtime.labels[s.id] || '';
+    s.label = this.c.label || '';
     s.tcStale = s.recording && s.online && (Date.now() - this._tcAt) / 1000 > W.staleTimecodeSeconds;
     const issues = [];
     let level = 'ok';
@@ -155,11 +337,11 @@ class TcpDevice extends Device {
     sock.on('error', e => this.set({ error: e.code || e.message }));
     sock.on('close', () => this.drop());
     this._wd = setInterval(() => {
-      if (this.s.online && Date.now() - this.lastRx > (this.watchdogMs || TIMEOUT)) { this.set({ error: 'no response' }); sock.destroy(); }
+      if (this.s.online && Date.now() - this.lastRx > (this.watchdogMs || T.timeout)) { this.set({ error: 'no response' }); sock.destroy(); }
     }, 1000);
     this._connTimer = setTimeout(() => {
       if (!this.s.online) { if (this.s.error === 'connecting…') this.set({ error: 'timed out' }); sock.destroy(); }
-    }, this.connectTimeout || TIMEOUT);
+    }, this.connectTimeout || T.timeout);
   }
   drop() {
     if (this._dropped === this.sock) return;
@@ -192,10 +374,15 @@ class HyperDeck extends TcpDevice {
     this.media = {}; this.extDevices = []; this.extSupported = true; this.slotCount = 2;
     this.block = null; this.fifo = []; this.awaitToken = null; this.activeKey = null;
     this.q('device info', { kind: 'devinfo' });
-    this._fast = setInterval(() => { if (!this.formatting && this.fifo.length < 20) this.q('transport info', { kind: 'transport' }); }, POLL);
-    this._slow = setInterval(() => this.pollMedia(), Math.max(2000, POLL * 8));
+    this.timers();
     setTimeout(() => this.pollMedia(), 300);
   }
+  timers() {
+    clearInterval(this._fast); clearInterval(this._slow);
+    this._fast = setInterval(() => { if (!this.formatting && this.fifo.length < 20) this.q('transport info', { kind: 'transport' }); }, T.poll);
+    this._slow = setInterval(() => this.pollMedia(), Math.max(2000, T.poll * 8));
+  }
+  retime() { if (this._fast) this.timers(); } // new poll interval from Settings: the connection stays up
   onDrop() { (this.fifo || []).forEach(e => e.reject && e.reject(new Error('disconnected'))); this.fifo = []; }
   q(line, e) { e.line = line; e.at = Date.now(); this.fifo.push(e); this.write(line + '\r\n'); }
   pollMedia() {
@@ -248,6 +435,11 @@ class HyperDeck extends TcpDevice {
   }
   reply(r) {
     const { code, f } = r;
+    if (code === 120) { // the deck refuses this connection: something else holds its control connection
+      if (!String(this.s.error).startsWith('connection rejected')) log(`${this.c.name}: connection rejected by the deck (another client connected?)`);
+      this.set({ error: 'connection rejected: another client is connected to this deck' });
+      this.sock.destroy(); return;
+    }
     if (!this.s.online) { this.set({ online: true, error: '' }); log(`${this.c.name}: online`); }
     const e = code < 500 ? this.take(code) : null;
     if (e && e.kind === 'user') {
@@ -259,6 +451,7 @@ class HyperDeck extends TcpDevice {
     if (code >= 100 && code < 200) { if (e && e.kind === 'extlist') this.extSupported = false; return; }
     if (code === 500 || code === 204) {
       if (f.model) this.set({ model: f.model });
+      if (f['software version']) this.set({ firmware: f['software version'] });
       if (f['slot count']) this.slotCount = Math.min(+f['slot count'] || 2, 8);
     } else if (code === 208 || code === 508) {
       if (f.status) this.set({ state: f.status, stateLabel: HD_STATES[f.status] || f.status.toUpperCase(), recording: f.status === 'record' });
@@ -349,8 +542,23 @@ class HyperDeck extends TcpDevice {
 const TC_MECHA = { '00': 'NO MEDIA', '10': 'STOPPED', '11': 'PLAY', '12': 'PAUSED', '28': 'CUE', '29': 'REVIEW', '81': 'REC', '82': 'REC READY', '83': 'WRITING', 'FF': 'OTHER' };
 const FS = { '44': 44100, '48': 48000, '88': 88200, '96': 96000 };
 const dec4 = s => parseInt(s[2] + s[3] + s[0] + s[1], 10); // TASCAM digit order: tens, ones, thousands, hundreds
+// strip telnet IAC negotiation and refuse every option, so the unit isn't left waiting
+function telnetText(d, sock) {
+  const bytes = [];
+  for (let i = 0; i < d.length; i++) {
+    if (d[i] !== 0xff) { bytes.push(d[i]); continue; }
+    const cmd = d[i + 1], opt = d[i + 2];
+    if (cmd === 0xfd) sock.write(Buffer.from([0xff, 0xfc, opt]));      // DO   → WONT
+    else if (cmd === 0xfb) sock.write(Buffer.from([0xff, 0xfe, opt])); // WILL → DONT
+    if (cmd === 0xfa) { while (i < d.length && !(d[i] === 0xff && d[i + 1] === 0xf0)) i++; i++; }
+    else if (cmd === 0xff) { bytes.push(0xff); i++; }
+    else i += 2;
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
 class Tascam extends TcpDevice {
-  constructor(c) { super(c); this.connectTimeout = TIMEOUT * 2; this.s.caps = ['record', 'stop', 'prefix', 'format']; }
+  constructor(c) { super(c); this.s.caps = ['record', 'stop', 'prefix', 'format']; }
+  get connectTimeout() { return T.timeout * 2; }
   dbg(dir, data) { if (DEBUG) log(`${this.c.name} ${dir}`, JSON.stringify(String(data))); }
   write(str) { this.dbg('>>', str); super.write(str); }
   onConnect() {
@@ -385,29 +593,23 @@ class Tascam extends TcpDevice {
     this.phase = 'ready'; this.fails = 0;
     this.set({ online: true, error: '' }); log(`${this.c.name}: online`);
     this.send('0F');
-    this._fast = setInterval(() => { this.send('50'); this.send('5814'); if (this.s.recording) this.send('5813'); }, POLL);
-    const slow = () => { this.send('7F1001'); this.send('7F0800FF'); this.send('7F0850FF'); this.send('7F0822FF'); };
-    this._slow = setInterval(slow, SLOW); slow();
+    this.timers(); this.slowPoll();
   }
+  slowPoll() { this.send('7F1001'); this.send('7F0800FF'); this.send('7F0850FF'); this.send('7F0822FF'); }
+  timers() {
+    clearInterval(this._fast); clearInterval(this._slow);
+    this._fast = setInterval(() => { this.send('50'); this.send('5814'); if (this.s.recording) this.send('5813'); }, T.poll);
+    this._slow = setInterval(() => this.slowPoll(), T.slow);
+  }
+  retime() { if (this.phase === 'ready') this.timers(); }
   onData(d) {
-    // strip telnet IAC negotiation and refuse every option, so the unit isn't left waiting
-    const bytes = [];
-    for (let i = 0; i < d.length; i++) {
-      if (d[i] !== 0xff) { bytes.push(d[i]); continue; }
-      const cmd = d[i + 1], opt = d[i + 2];
-      if (cmd === 0xfd) this.sock.write(Buffer.from([0xff, 0xfc, opt]));      // DO   → WONT
-      else if (cmd === 0xfb) this.sock.write(Buffer.from([0xff, 0xfe, opt])); // WILL → DONT
-      if (cmd === 0xfa) { while (i < d.length && !(d[i] === 0xff && d[i + 1] === 0xf0)) i++; i++; }
-      else if (cmd === 0xff) { bytes.push(0xff); i++; }
-      else i += 2;
-    }
-    const text = Buffer.from(bytes).toString('utf8');
+    const text = telnetText(d, this.sock);
     if (text) this.dbg('<<', text);
     this.buf += text;
 
     if (this.phase === 'login') {
       if (/another user/i.test(this.buf)) return this.fail('another client is already connected (DA-6400 Control app, Companion, or a second copy of this monitor?)', 15000);
-      if (/login fail|incorrect|invalid/i.test(this.buf)) return this.fail('login failed: check "password" in config.json (default DA-6400)', 10000);
+      if (/login fail|incorrect|invalid/i.test(this.buf)) return this.fail('login failed: check the password in Settings (default DA-6400)', 10000);
       if (/login success/i.test(this.buf)) { this.buf = this.buf.slice(this.buf.search(/login success/i)).replace(/^[^\r\n]*/, ''); this.startPolling(); }
       else if (/password/i.test(this.buf) && !this.sentPw) {
         this.sentPw = true; this.buf = '';
@@ -499,15 +701,22 @@ class Reaper extends Device {
   constructor(c) { super(c); this.s.caps = ['record', 'stop']; }
   start() {
     this.fails = 0;
-    this._fast = setInterval(() => this.poll(), POLL);
-    if (this.c.recordPath) { this.disk(); setInterval(() => this.disk(), SLOW); }
-    else this.set({ remainingNote: 'set recordPath' });
+    this.timers();
+    if (this.c.recordPath) this.disk();
+    else this.set({ remainingNote: 'set record path' });
   }
+  timers() {
+    clearInterval(this._fast); clearInterval(this._disk);
+    this._fast = setInterval(() => this.poll(), T.poll);
+    this._disk = this.c.recordPath ? setInterval(() => this.disk(), T.slow) : null;
+  }
+  retime() { if (!this.stopped) this.timers(); }
+  stop() { this.stopped = true; clearInterval(this._fast); clearInterval(this._disk); }
   get(p) {
     return new Promise((resolve, reject) => {
       const headers = {};
       if (this.c.username) headers.Authorization = 'Basic ' + Buffer.from(`${this.c.username}:${this.c.password || ''}`).toString('base64');
-      const req = http.get({ host: this.c.host, port: this.c.port || 8080, path: p, headers, timeout: TIMEOUT }, res => {
+      const req = http.get({ host: this.c.host, port: this.c.port || 8080, path: p, headers, timeout: T.timeout }, res => {
         let body = ''; res.on('data', c => body += c);
         res.on('end', () => res.statusCode === 200 ? resolve(body) : reject(new Error(`HTTP ${res.statusCode}`)));
       });
@@ -516,7 +725,7 @@ class Reaper extends Device {
     });
   }
   async poll() {
-    if (this.busy) return; this.busy = true;
+    if (this.polling || this.stopped) return; this.polling = true;
     try {
       const body = await this.get('/_/TRANSPORT');
       const line = body.split('\n').find(l => l.startsWith('TRANSPORT'));
@@ -527,8 +736,8 @@ class Reaper extends Device {
       this.fails = 0;
       this.set({ online: true, error: '', state: String(st), stateLabel: RP_STATES[st] || `STATE ${st}`, recording: st === 5, model: 'REAPER' });
       this.noteTc(/^\d+:\d\d:\d\d:\d\d$/.test(posStr || '') ? posStr.padStart(11, '0') : secToTc(+pos || 0, this.c.fps || 30));
-    } catch (e) { this.fail(e.message); }
-    this.busy = false;
+    } catch (e) { if (!this.stopped) this.fail(e.message); }
+    this.polling = false;
   }
   fail(err) {
     if (++this.fails >= 3) {
@@ -587,6 +796,9 @@ class VMix extends TcpDevice {
       if (n) inputs[n[1]] = t ? dec(t[1]) : `Input ${n[1]}`;
     }
     if (Object.keys(inputs).length) this.inputs = inputs;
+    const ver = x.match(/<version>([^<]*)<\/version>/), ed = x.match(/<edition>([^<]*)<\/edition>/);
+    if (ver) this.version = ver[1];
+    if (ed) this.edition = ed[1];
     const act = x.match(/<active>(\d+)<\/active>/); if (act) this.setProgram(+act[1]);
   }
   setProgram(n, at = Date.now()) {
@@ -597,7 +809,7 @@ class VMix extends TcpDevice {
   title(n) { return this.inputs[n] || (n ? `Input ${n}` : ''); }
   info() {
     return {
-      configured: true, online: this.s.online, error: this.s.error, host: this.c.host,
+      configured: true, online: this.s.online, error: this.s.error, host: this.c.host, version: this.version || '', edition: this.edition || '',
       program: this.program, programTitle: this.title(this.program), tally: this.tally,
       inputs: Object.entries(this.inputs).map(([n, t]) => ({ n: +n, title: t })),
     };
@@ -611,6 +823,7 @@ class VMix extends TcpDevice {
 const WRITE_ERR = {
   EBUSY: 'locked by another program (open in Excel?)', EPERM: 'locked or read-only (open in Excel?)',
   EACCES: 'no permission to write there', ENOENT: 'folder not found', ENOSPC: 'disk full', EROFS: 'drive is read-only',
+  EISDIR: 'a folder is in the way where the file should be', ENOTDIR: 'part of the path is a file, not a folder',
 };
 class LogFile {
   constructor(file) { this.file = file; this.text = ''; this.savedChars = 0; this.savedBytes = 0; this.error = ''; }
@@ -650,7 +863,7 @@ class LogFile {
 // once, when the next cut gives it an out point; the last one at Stop. Nothing is rewritten.
 const edl = {
   active: false, events: [], name: '', startedAt: 0, txt: null, cmx: [], open: [], df: false, days: 0,
-  deckFor(input) { return devices.filter(d => +runtime.vmixMap[d.c.id] === +input); },
+  deckFor(input) { return devices.filter(d => d.c.vmixInput && +d.c.vmixInput === +input); },
   refDeck() { return devices.find(d => d.c.id === runtime.edlRef && d.s.online && d._tc); },
   stamp(ms) {
     const ref = this.refDeck();
@@ -664,8 +877,9 @@ const edl = {
   newFile(name) { const f = new LogFile(path.join(EDL_DIR, name)); this.open.push(f); return f; },
   start() {
     if (this.active) return;
+    applyEdlSettings();
     const t = new Date();
-    const stem = `${safeName(runtime.showName) || 'SHOW'}_${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}_${pad(t.getHours())}${pad(t.getMinutes())}${pad(t.getSeconds())}`;
+    const stem = `${safeName(cfg.showName) || 'SHOW'}_${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}_${pad(t.getHours())}${pad(t.getMinutes())}${pad(t.getSeconds())}`;
     let name = stem;
     for (let i = 2; fs.existsSync(path.join(EDL_DIR, name + '.txt')); i++) name = `${stem}-${i}`; // never overwrite a log
     this.name = name; this.events = []; this.cmx = []; this.days = 0; this.df = false;
@@ -674,13 +888,13 @@ const edl = {
     this.txt = this.newFile(name + '.txt');
     const ref = this.refDeck();
     this.txt.add([
-      `EDIT LOG — ${runtime.showName}`,
+      `EDIT LOG — ${cfg.showName}`,
       `Started ${t.toLocaleString()}`,
       `Line TC source: ${ref ? ref.c.name + ' timecode' : 'computer time of day'}${runtime.edlOffset ? `  (offset ${runtime.edlOffset} frames)` : ''}`,
       `ISO TC = timecode on the deck recording that camera at the moment of the cut`,
       '',
       'DECKS',
-      ...devices.map(d => `  ${d.c.name.padEnd(14)}${(runtime.labels[d.c.id] || '').padEnd(20)}${runtime.vmixMap[d.c.id] ? 'vMix input ' + runtime.vmixMap[d.c.id] : ''}`),
+      ...devices.map(d => `  ${d.c.name.padEnd(14)}${(d.c.label || '').padEnd(20)}${d.c.vmixInput ? 'vMix input ' + d.c.vmixInput : ''}`),
       '',
       ['#', 'TIME OF DAY ', 'LINE TC    ', 'ISO TC     ', 'vMIX', 'vMIX INPUT TITLE        ', 'ISO DECK(S)'].join('\t'),
       '',
@@ -723,7 +937,7 @@ const edl = {
     const k = this.part(n);
     if (!this.cmx[k - 1]) {
       const f = this.cmx[k - 1] = this.newFile(`${this.name}${SPLIT ? '_part' + pad(k, 2) : ''}.edl`);
-      f.add(`TITLE: ${safeName(runtime.showName) || 'SHOW'}${SPLIT ? ' PART ' + pad(k, 2) : ''}\r\nFCM: ${this.df ? 'DROP FRAME' : 'NON-DROP FRAME'}\r\n\r\n`);
+      f.add(`TITLE: ${safeName(cfg.showName) || 'SHOW'}${SPLIT ? ' PART ' + pad(k, 2) : ''}\r\nFCM: ${this.df ? 'DROP FRAME' : 'NON-DROP FRAME'}\r\n\r\n`);
       if (k > 1) log(`EDL: part ${pad(k - 1, 2)} complete (999 events), now writing ${f.name}`);
     }
     return this.cmx[k - 1];
@@ -737,7 +951,7 @@ const edl = {
     const prev = this.events[this.events.length - 1];
     const ev = {
       n: this.events.length + 1, at, abs, input, title: vmix ? vmix.title(input) : `Input ${input}`,
-      lineTc, decks: decks.map(d => ({ id: d.c.id, name: d.c.name, label: runtime.labels[d.c.id] || '', tc: d.tcAt(at), recording: d.s.recording })),
+      lineTc, decks: decks.map(d => ({ id: d.c.id, name: d.c.name, label: d.c.label || '', tc: d.tcAt(at), recording: d.s.recording })),
     };
     this.events.push(ev);
     const t = new Date(at);
@@ -854,13 +1068,13 @@ class Sim extends Device {
     if (this.c.id === 'hd07') this.rem = 60 * 22;
     if (this.c.id === 'hd12') this.rem = 60 * 7;
     this.t = 13 * 3600; // demo decks share time-of-day style timecode
-    setInterval(() => {
+    this._tick = setInterval(() => {
       const now = new Date(); this.t = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds() + now.getMilliseconds() / 1000;
       if (this.s.online && this.s.recording) this.rem = Math.max(0, this.rem - 0.25);
       this.noteTc(secToTc(this.t, NOM));
       this.set({ remainingSec: Math.floor(this.rem), remainingNote: isHd ? 'USB' : '1840 GB free' });
     }, 100);
-    setInterval(() => {
+    this._flap = setInterval(() => {
       if (this.c.id === 'hd15' && Math.random() < 0.3) this.set({ online: !this.s.online, stateLabel: this.s.online ? 'OFFLINE' : 'REC', recording: !this.s.online, error: this.s.online ? 'ECONNREFUSED' : '' });
     }, 6000);
   }
@@ -878,6 +1092,7 @@ class Sim extends Device {
     }
     throw new Error('not supported');
   }
+  stop() { clearInterval(this._tick); clearInterval(this._flap); }
 }
 class SimVMix extends VMix {
   start() {
@@ -892,20 +1107,496 @@ class SimVMix extends VMix {
 
 // ---------- boot ----------
 const TYPES = { hyperdeck: HyperDeck, tascam: Tascam, reaper: Reaper };
-const devices = cfg.devices.map(c => new (DEMO ? Sim : TYPES[c.type])(c));
-const vmix = DEMO ? new SimVMix({ host: 'demo' }) : (cfg.vmix && cfg.vmix.host ? new VMix(cfg.vmix) : null);
-// names changed in the interface override config.json
-const applyName = (d, name) => { d.c.name = name; d.s.name = name; };
-devices.forEach(d => { d.configName = d.c.name; if (runtime.names[d.c.id]) applyName(d, runtime.names[d.c.id]); });
+const devices = [];
+// each device holds its own entry of cfg.devices as .c, so a change on either page is seen by the driver at once
+const makeDevice = c => new (DEMO ? Sim : TYPES[c.type])(c);
+const makeVmix = () => DEMO ? new SimVMix({ host: 'demo' }) : (cfg.vmix.host ? new VMix(cfg.vmix) : null);
+for (const c of cfg.devices) {
+  if (!TYPES[c.type]) { log(`config: ${c.name || c.id} has an unknown type "${c.type}" and is left out`); continue; }
+  devices.push(makeDevice(c));
+}
+let vmix = makeVmix();
+{
+  const problems = validate(cfg);
+  if (problems.length) log(`config: ${problems.length} setting${problems.length > 1 ? 's need' : ' needs'} fixing on the Settings page: ${problems.slice(0, 5).map(p => p.msg).join('; ')}${problems.length > 5 ? '; …' : ''}`);
+}
 devices.forEach(d => d.start());
 if (vmix) vmix.start();
+const LISTEN_PORT = okNum(cfg.httpPort, 1, 65535, 3000);
+
+// ---------- settings: saving config.json ----------
+// Written to a temporary file and swapped in, so a crash or power cut can't leave half a file.
+// If it can't be written, the change is still live and it keeps retrying (like the EDL files).
+let cfgSave = { error: '', pending: false, backup: false };
+function writeConfig(backup) {
+  if (DEMO) return true; // demo mode writes nothing to disk
+  cfgSave.pending = true; cfgSave.backup = cfgSave.backup || !!backup;
+  return flushConfig();
+}
+function flushConfig() {
+  if (!cfgSave.pending) return true;
+  const text = JSON.stringify(serialize(cfg), null, 2) + '\n';
+  try {
+    let cur = null;
+    try { cur = fs.readFileSync(cfgPath, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    if (cur != null && cfgDisk.hash && sha(cur) !== cfgDisk.hash) { // someone edited config.json by hand while the monitor was running
+      fs.writeFileSync(path.join(CFG_DIR, 'config.outside-edit.json'), cur);
+      log('Settings: config.json had been edited outside the monitor; that version is kept as config.outside-edit.json');
+    }
+    if (cur != null && (cfgSave.backup || !cfgDisk.v3)) fs.writeFileSync(BACKUP, cur); // the first v3 save always keeps the original
+    writeAtomic(cfgPath, text);
+    cfgDisk = { v3: true, hash: sha(text) };
+    diskNames = Object.fromEntries(cfg.devices.map(d => [d.id, d.name]));
+    pendingFold = false;
+    if (cfgSave.error) log('Settings: config.json is saving again, nothing lost');
+    cfgSave = { error: '', pending: false, backup: false };
+    SETUP = false;
+    return true;
+  } catch (e) {
+    const why = WRITE_ERR[e.code] || e.code || e.message;
+    if (why !== cfgSave.error) log(`Settings: CAN'T SAVE config.json: ${why}. The changes are live, and are saved as soon as the file can be written.`);
+    cfgSave.error = why;
+    return false;
+  }
+}
+setInterval(flushConfig, 5000);
+// a name, label, mapping or show name changed on the Control page
+function saveShowData() { if (cfgDisk.v3) writeConfig(false); saveRuntime(); }
+
+// ---------- settings: what a save will do, and doing it live ----------
+const FIELD = { name: 'name', type: 'type', host: 'IP address', port: 'port', group: 'group', label: 'source label', vmixInput: 'vMix input',
+  password: 'password', username: 'username', recordPath: 'record path', channels: 'channels', sampleRate: 'sample rate', bitDepth: 'bit depth', fps: 'timecode fps' };
+const TOP = { title: 'Title', showName: 'Show name', httpPort: 'HTTP port', pollMs: 'Poll interval', slowPollMs: 'Slow poll', timeoutMs: 'Timeout',
+  startArmed: 'Start armed', allowFormat: 'Allow format', 'warnings.lowRemainingMinutes': 'Low media (minutes)',
+  'warnings.criticalRemainingMinutes': 'Critical media (minutes)', 'warnings.staleTimecodeSeconds': 'Timecode stalled (seconds)',
+  'vmix.host': 'vMix IP address', 'vmix.port': 'vMix port', 'edl.fps': 'Frame rate', 'edl.dropFrame': 'Drop frame', 'edl.folder': 'EDL folder',
+  'edl.splitAt999': 'EDL in 999-cut parts', 'edl.recordStart': 'EDL timeline start' };
+const getPath = (o, k) => k.split('.').reduce((x, s) => x == null ? x : x[s], o);
+const showVal = (v, k = '') => k === 'edl.dropFrame' ? (v == null ? 'auto' : v ? 'on' : 'off')
+  : v === true ? 'on' : v === false ? 'off' : v === null || v === undefined || v === '' ? '(none)' : String(v);
+const reelOf = name => safeName(name).replace(/_/g, '').slice(0, 8) || 'AX';
+const isBusy = d => !!d && (d.busy > 0 || !!d.formatting);
+const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+// why a device must disconnect and connect again for these settings ('' if it doesn't)
+function reconnectReason(d, c) {
+  const o = d.c;
+  if (o.type !== c.type) return 'type';
+  if (o.host !== c.host || +o.port !== +c.port) return 'address';
+  if (c.type === 'reaper' && (o.username !== c.username || o.password !== c.password || o.recordPath !== c.recordPath)) return 'login';
+  if (c.type === 'tascam' && o.password !== c.password && !d.s.online) return 'password'; // a working connection is kept
+  return '';
+}
+function folderProblem(dir) {
+  try { fs.mkdirSync(dir, { recursive: true }); const f = path.join(dir, `.write-test-${process.pid}`); fs.writeFileSync(f, ''); fs.unlinkSync(f); return ''; }
+  catch (e) { return WRITE_ERR[e.code] || e.code || e.message; }
+}
+function planChanges(cur, next) {
+  const lines = [], confirm = [], refuse = [], restart = [];
+  const ask = (key, msg) => confirm.push({ key, msg });
+  const logging = edl.active, live = id => devices.find(d => d.c.id === id);
+  for (const [k, label] of Object.entries(TOP)) {
+    const a = getPath(cur, k), b = getPath(next, k);
+    if (same(a, b)) continue;
+    lines.push(`${label}: ${showVal(a, k)} → ${showVal(b, k)}`);
+    if (k.startsWith('edl.') && logging) refuse.push(`${label} can't change while the EDL is logging. Stop logging first, or put it back as it was.`);
+  }
+  if (next.httpPort !== cur.httpPort && next.httpPort !== LISTEN_PORT) restart.push(`The pages move to port ${next.httpPort} the next time the server starts (they stay on ${LISTEN_PORT} until then).`);
+  const vmixChanged = !DEMO && (cur.vmix.host !== next.vmix.host || +cur.vmix.port !== +next.vmix.port);
+  if (vmixChanged && logging) ask('vmix', next.vmix.host ? 'The EDL is logging: a cut made while vMix reconnects is missed.' : 'The EDL is logging and vMix is being removed: no more cuts will be logged.');
+  if (!DEMO && !logging && cur.edl.folder !== next.edl.folder) {
+    const dir = path.resolve(CFG_DIR, next.edl.folder), why = folderProblem(dir);
+    if (why) ask(`folder:${dir}`, `The EDL folder ${dir} can't be written to (${why}). Logs started there will show EDL NOT SAVING until it can.`);
+    else lines.push(`New logs go to ${dir}; logs already saved stay in the old folder`);
+  }
+  const curById = new Map(cur.devices.map(d => [d.id, d])), nextById = new Map(next.devices.map(d => [d.id, d]));
+  for (const [id, c] of curById) {
+    if (nextById.has(id)) continue;
+    const d = live(id);
+    if (isBusy(d)) refuse.push(`${c.name} is busy (a format or other command is running). Wait for it to finish before removing it.`);
+    lines.push(`${c.name}: removed (disconnects)`);
+    if (d && d.s.recording) ask(`rm-rec:${id}`, `${c.name} is recording. It will no longer be monitored; recording on the deck isn't affected.`);
+    if (logging && c.vmixInput) ask(`rm-map:${id}`, `The EDL is logging and ${c.name} is mapped to vMix input ${c.vmixInput}: cuts to that input will be logged with no ISO deck.`);
+    if (logging && runtime.edlRef === id) ask(`rm-ref:${id}`, `${c.name} is the EDL's line timecode source: cuts will be stamped from this PC's clock instead, so record timecode jumps.`);
+  }
+  for (const c of next.devices) {
+    const o = curById.get(c.id);
+    if (!o) { lines.push(`${c.name}: added (connects to ${c.host}:${c.port})`); continue; }
+    const changed = Object.keys(FIELD).filter(k => !same(o[k], c[k]));
+    if (!changed.length) continue;
+    const d = live(c.id), why = d ? reconnectReason(d, c) : '';
+    const desc = changed.map(k => k === 'password' ? 'password changed' : `${FIELD[k]} ${showVal(o[k])} → ${showVal(c[k])}`).join(', ');
+    if (why) {
+      if (isBusy(d)) refuse.push(`${o.name} is busy (a format or other command is running). Wait for it to finish before changing its connection.`);
+      lines.push(`${c.name}: ${desc} (reconnects)`);
+      if (d.s.recording) ask(`re-rec:${c.id}`, `${c.name} is recording: it shows offline for a few seconds while it reconnects. Recording on the deck isn't affected.`);
+      if (logging && runtime.edlRef === c.id) ask(`re-ref:${c.id}`, `${c.name} is the EDL's line timecode source: until it's back, cuts are stamped from this PC's clock and record timecode jumps.`);
+    } else {
+      const keep = c.type === 'tascam' && changed.includes('password') && d && d.s.online ? ' (the working connection stays up; the new password is used the next time it logs in)' : '';
+      lines.push(`${c.name}: ${desc}${keep}`);
+    }
+    if (logging && changed.includes('name') && (o.vmixInput || c.vmixInput) && reelOf(o.name) !== reelOf(c.name))
+      ask(`rename:${c.id}`, `The EDL is logging: ${o.name}'s reel name changes from ${reelOf(o.name)} to ${reelOf(c.name)} from the next cut, so the NLE sees two reels for that deck.`);
+    if (logging && changed.includes('vmixInput'))
+      ask(`remap:${c.id}`, `The EDL is logging: ${c.name} ${c.vmixInput ? `goes to vMix input ${c.vmixInput}` : 'is unmapped'} from the next cut${o.vmixInput ? ` (it was on input ${o.vmixInput})` : ''}.`);
+  }
+  const kept = ds => ds.map(d => d.id).filter(id => curById.has(id) && nextById.has(id)).join();
+  if (kept(cur.devices) !== kept(next.devices)) lines.push('Device order changed');
+  // two decks with the same reel name: the NLE can't tell their clips apart (asked only when it's new)
+  const reels = list => { const m = {}; for (const d of list) (m[reelOf(d.name)] ||= []).push(d.name); return Object.entries(m).filter(([, n]) => n.length > 1).map(([r, n]) => `${r}:${n.join(' and ')}`); };
+  const before = new Set(reels(cur.devices));
+  for (const r of reels(next.devices)) if (!before.has(r)) { const [reel, names] = r.split(/:(.*)/); ask(`reel:${r}`, `${names} have the same EDL reel name (${reel}), so the NLE can't tell their clips apart.`); }
+  return { lines, confirm, refuse, restart };
+}
+function applySettings(next) {
+  const prev = cfg;
+  cfg = next;
+  applyGlobals();
+  if (!edl.active) applyEdlSettings();
+  const retime = prev.pollMs !== next.pollMs || prev.slowPollMs !== next.slowPollMs;
+  const ids = new Set(next.devices.map(c => c.id));
+  for (const d of devices) if (!ids.has(d.c.id)) { log(`${d.c.name}: removed in Settings`); d.stop(); }
+  const list = [];
+  for (const c of next.devices) {
+    if (!TYPES[c.type]) continue;
+    let d = devices.find(x => x.c.id === c.id);
+    const why = d ? reconnectReason(d, c) : 'new';
+    if (why === 'new') log(`${c.name}: added in Settings (${c.host}:${c.port})`);
+    else if (why) { log(`${d.c.name}: reconnecting (${why} changed in Settings)`); d.stop(); }
+    if (why) { d = makeDevice(c); d.start(); }
+    else { d.c = c; d.set({ name: c.name, group: c.group || '', host: c.host }); if (retime && d.retime) d.retime(); }
+    list.push(d);
+  }
+  devices.splice(0, devices.length, ...list);
+  if (!DEMO && (prev.vmix.host !== next.vmix.host || +prev.vmix.port !== +next.vmix.port)) {
+    const old = vmix;
+    if (old) old.stop();
+    vmix = makeVmix();
+    if (vmix) { if (old) { vmix.program = old.program; vmix.inputs = old.inputs; } vmix.start(); } // same program: no false cut on reconnect
+    log(vmix ? `vMix: ${old ? 'moved' : 'added'} in Settings (${next.vmix.host}:${next.vmix.port})` : 'vMix: removed in Settings');
+  } else if (vmix && !DEMO) vmix.c = Object.assign({ id: 'vmix', name: 'vMix' }, next.vmix);
+}
+
+// Two screens can have Settings open, and the Control page edits names, labels and mapping too, so a save
+// changes only the fields that were changed on that page: a label typed elsewhere meanwhile isn't undone.
+// Each setting is keyed by its path; devices by their ID.
+const pkey = p => JSON.stringify(p);
+function flatSettings(c) {
+  const out = {};
+  const walk = (o, p) => { for (const [k, v] of Object.entries(o)) { if (!p.length && k === 'devices') continue; if (isObj(v)) walk(v, [...p, k]); else out[pkey([...p, k])] = JSON.stringify(v); } };
+  walk(c, []);
+  for (const d of Array.isArray(c.devices) ? c.devices : []) {
+    out[pkey(['devices', d.id])] = '1';
+    for (const [k, v] of Object.entries(d)) out[pkey(['devices', d.id, k])] = JSON.stringify(v);
+  }
+  out[pkey(['devices', '@order'])] = JSON.stringify((Array.isArray(c.devices) ? c.devices : []).map(d => d.id));
+  return out;
+}
+function unflatSettings(f) {
+  const c = {}, devs = new Map(), has = new Set();
+  let order = [];
+  for (const [k, v] of Object.entries(f)) {
+    const p = JSON.parse(k);
+    if (p[0] === 'devices') {
+      if (p[1] === '@order') order = JSON.parse(v);
+      else if (p.length === 2) has.add(p[1]);
+      else { if (!devs.has(p[1])) devs.set(p[1], {}); devs.get(p[1])[p[2]] = JSON.parse(v); }
+      continue;
+    }
+    let o = c;
+    for (const s of p.slice(0, -1)) o = isObj(o[s]) ? o[s] : (o[s] = {});
+    o[p[p.length - 1]] = JSON.parse(v);
+  }
+  const ids = [...order.filter(id => has.has(id)), ...[...has].filter(id => !order.includes(id))];
+  c.devices = [...new Set(ids)].map(id => Object.assign({ id }, devs.get(id) || {}));
+  return c;
+}
+function describePath(p, cur, next) {
+  if (p[0] !== 'devices') return TOP[p.join('.')] || p.join(' ');
+  const d = (next.devices || []).find(x => x.id === p[1]) || (cur.devices || []).find(x => x.id === p[1]) || {};
+  return `${d.name || p[1]} ${FIELD[p[2]] || p[2] || ''}`.trim();
+}
+function mergeSettings(cur, base, next, resolve) {
+  const C = flatSettings(cur), B = flatSettings(base), N = flatSettings(next), out = Object.assign({}, C), conflicts = [];
+  const removedHere = new Set(Object.keys(B).map(k => JSON.parse(k)).filter(p => p[0] === 'devices' && p.length === 2 && p[1] !== '@order' && !(pkey(p) in N)).map(p => p[1]));
+  for (const k of new Set([...Object.keys(B), ...Object.keys(N)])) {
+    if (B[k] === N[k] || C[k] === N[k]) continue; // not changed on this page, or already the same
+    const p = JSON.parse(k);
+    const ours = p[0] === 'devices' && (p[1] === '@order' || removedHere.has(p[1]));
+    if (C[k] !== B[k] && !ours) { // changed elsewhere too
+      if (resolve === 'theirs') continue;
+      if (resolve !== 'mine') {
+        const hide = p[2] === 'password', v = x => x === undefined ? '(removed)' : hide ? '••••' : showVal(JSON.parse(x));
+        conflicts.push({ path: p, what: describePath(p, cur, next), theirs: v(C[k]), yours: v(N[k]) });
+        continue;
+      }
+    }
+    if (N[k] === undefined) delete out[k]; else out[k] = N[k];
+  }
+  return { merged: unflatSettings(out), conflicts };
+}
+function saveSettings(b) {
+  if (!isObj(b.base) || !isObj(b.next)) return [400, { error: 'bad request' }];
+  // devices are matched by ID, so two with the same ID can't be saved (they'd merge into one)
+  const seen = new Set(), dups = (Array.isArray(b.next.devices) ? b.next.devices : []).filter(d => isObj(d) && (seen.has(d.id) || !seen.add(d.id)));
+  if (dups.length) return [400, { errors: dups.map(d => ({ path: ['devices', d.id, 'id'], msg: `${d.name || d.id}: the ID "${d.id}" is used twice; remove one of them` })) }];
+  const cur = clientView(cfg);
+  const { merged, conflicts } = mergeSettings(cur, b.base, b.next, b.resolve);
+  if (conflicts.length) return [409, { conflicts }];
+  const next = normalize(merged);
+  if (cfg.pin) next.pin = cfg.pin; else delete next.pin;
+  const errors = validate(next);
+  if (errors.length) return [400, { errors }];
+  const plan = planChanges(cfg, next);
+  if (plan.refuse.length) return [400, { refused: plan.refuse, lines: plan.lines }];
+  const ok = new Set(Array.isArray(b.confirmed) ? b.confirmed : []);
+  if (plan.confirm.some(x => !ok.has(x.key))) return [200, { needConfirm: plan.confirm, lines: plan.lines, restart: plan.restart }];
+  if (!plan.lines.length && !SETUP && !cfgSave.pending) return [200, { ok: true, nothing: true, settings: clientView(cfg) }];
+  applySettings(next);
+  const saved = writeConfig(true);
+  saveRuntime();
+  log(`Settings saved${plan.lines.length ? ': ' + plan.lines.join('; ') : ''}`);
+  return [200, { ok: true, saved, saveError: cfgSave.error, lines: plan.lines, restart: plan.restart, settings: clientView(cfg),
+    edl: edl.active ? `The EDL kept logging (${edl.events.length} cut${edl.events.length === 1 ? '' : 's'}).` : '' }];
+}
+
+// ---------- settings: Test button (read-only: never record, stop or format) ----------
+const netError = (e, host, port) => ({
+  ECONNREFUSED: `connection refused: ${host} is there, but nothing is listening on port ${port} (wrong port, or its control protocol is off?)`,
+  EHOSTUNREACH: `no route to ${host}: check the IP address, and that this PC is on the show network`,
+  ENETUNREACH: `this PC has no route to ${host}'s network`,
+  ETIMEDOUT: `no answer from ${host}:${port}`,
+  ENOTFOUND: `no device called "${host}" found on the network`,
+  EAI_AGAIN: `couldn't look up "${host}"`,
+  ECONNRESET: 'the device closed the connection',
+}[e.code] || e.code || e.message);
+function tcpProbe(host, port, ms, start) {
+  return new Promise(resolve => {
+    let done = false, connected = false;
+    const ctx = { silent: 'connected, but there was no answer' };
+    const sock = net.createConnection({ host, port });
+    const finish = (ok, text) => {
+      if (done) return; done = true; clearTimeout(t);
+      sock.end(); setTimeout(() => sock.destroy(), 500);
+      resolve({ ok, text });
+    };
+    const t = setTimeout(() => finish(false, connected ? ctx.silent : `no answer from ${host}:${port} within ${Math.round(ms / 1000)} s: wrong IP address, device off, or not on this network`), ms);
+    let onData = () => {};
+    sock.on('connect', () => { connected = true; onData = start(sock, finish, ctx); });
+    sock.on('data', d => onData(d));
+    sock.on('error', e => finish(false, netError(e, host, port)));
+    sock.on('close', () => finish(false, connected ? 'the device closed the connection without answering' : `no connection to ${host}:${port}`));
+  });
+}
+const probeHyperDeck = (host, port, ms) => tcpProbe(host, port, ms, (sock, finish, ctx) => {
+  ctx.silent = "connected, but it didn't answer like a HyperDeck (wrong port? HyperDecks use 9993)";
+  let buf = '', block = 0;
+  const info = {};
+  sock.write('device info\r\n');
+  return d => {
+    buf += d.toString('utf8');
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).replace(/\r$/, ''); buf = buf.slice(i + 1);
+      if (/^120\b/.test(line)) return finish(false, 'connection rejected: another client is already connected to this deck');
+      if (block) {
+        if (line !== '') { const k = line.indexOf(':'); if (k > 0) info[line.slice(0, k).trim()] = line.slice(k + 1).trim(); continue; }
+        if (block === 204) {
+          sock.write('quit\r\n');
+          return finish(true, `HyperDeck answering: ${info.model || 'model not reported'}${info['software version'] ? ', software ' + info['software version'] : ''}${info['protocol version'] ? ', protocol ' + info['protocol version'] : ''}`);
+        }
+        block = 0;
+      } else if (/^(204|500) .*:$/.test(line)) block = +line.slice(0, 3);
+    }
+  };
+});
+const probeTascam = (host, port, password, ms) => tcpProbe(host, port, ms, (sock, finish, ctx) => {
+  ctx.silent = "connected, but no password prompt: is this the TASCAM's telnet port (23)?";
+  let buf = '', phase = 'login', sentPw = false;
+  sock.write('\r\n');
+  const nudge = setTimeout(() => { if (!sentPw) sock.write('\r\n'); }, 1500);
+  sock.on('close', () => clearTimeout(nudge));
+  return d => {
+    buf += telnetText(d, sock);
+    if (phase === 'login') {
+      if (/another user/i.test(buf)) return finish(false, 'another client is already connected (DA-6400 Control app, Companion, or another monitor?). The DA-6400 takes one control session.');
+      if (/login fail|incorrect|invalid/i.test(buf)) return finish(false, 'login failed: wrong password (the default is DA-6400)');
+      if (/login success/i.test(buf)) { phase = 'version'; buf = ''; ctx.silent = 'logged in, but it gave no firmware version'; sock.write('00F\n\r'); return; }
+      if (/password/i.test(buf) && !sentPw) { sentPw = true; clearTimeout(nudge); buf = ''; ctx.silent = 'no reply after the password was sent'; sock.write(password + '\r\n'); }
+      return;
+    }
+    const m = buf.match(/08F(\d\d)(\d\d)/);
+    if (m) { sock.write('exit\r\n'); finish(true, `TASCAM logged in: DA-6400 firmware v${+m[1]}.${m[2]} (logged out again)`); }
+  };
+});
+const probeVmix = (host, port, ms) => tcpProbe(host, port, ms, (sock, finish, ctx) => {
+  ctx.silent = "connected, but it didn't answer like vMix (wrong port? vMix's TCP API is 8099)";
+  let b = Buffer.alloc(0), len = 0, ver = '';
+  sock.write('XML\r\n');
+  return d => {
+    b = Buffer.concat([b, d]);
+    for (;;) {
+      if (len) {
+        if (b.length < len) return;
+        const x = b.subarray(0, len).toString('utf8');
+        const v = (x.match(/<version>([^<]*)<\/version>/) || [])[1] || ver, e = (x.match(/<edition>([^<]*)<\/edition>/) || [])[1], n = (x.match(/<input\s/g) || []).length;
+        sock.write('QUIT\r\n');
+        return finish(true, `vMix answering: version ${v || '?'}${e ? ', ' + e + ' edition' : ''}, ${n} input${n === 1 ? '' : 's'}`);
+      }
+      const i = b.indexOf(10); if (i < 0) return;
+      const line = b.subarray(0, i).toString('utf8').trim(); b = b.subarray(i + 1);
+      let m;
+      if ((m = line.match(/^VERSION OK (.+)/))) ver = m[1];
+      else if ((m = line.match(/^XML (\d+)$/))) len = +m[1];
+    }
+  };
+});
+async function probeReaper(c, ms) {
+  const r = await new Promise(resolve => {
+    const headers = {};
+    if (c.username) headers.Authorization = 'Basic ' + Buffer.from(`${c.username}:${c.password || ''}`).toString('base64');
+    const req = http.get({ host: c.host, port: c.port, path: '/_/TRANSPORT', headers, timeout: ms }, res => {
+      let body = ''; res.on('data', x => { if (body.length < 8192) body += x; }); res.on('end', () => resolve({ code: res.statusCode, body }));
+    });
+    req.on('timeout', () => req.destroy(Object.assign(new Error('timeout'), { code: 'TIMEOUT' })));
+    req.on('error', e => resolve({ err: e }));
+  });
+  let ok = false, text;
+  if (r.err) text = r.err.code === 'TIMEOUT' ? `no answer from ${c.host}:${c.port} within ${Math.round(ms / 1000)} s: wrong IP address, REAPER not running, or its web interface is off` : netError(r.err, c.host, c.port);
+  else if (r.code === 401) text = 'REAPER answered, but rejected the username or password';
+  else if (r.code !== 200) text = `a web server answered (HTTP ${r.code}), but not REAPER's web interface: wrong port?`;
+  else {
+    const line = r.body.split('\n').find(l => l.startsWith('TRANSPORT'));
+    if (!line) text = "a web server answered, but not REAPER's web interface: wrong port?";
+    else { ok = true; text = `REAPER web interface answering (${RP_STATES[+line.split('\t')[1]] || 'unknown state'})`; }
+  }
+  if (ok) {
+    if (!c.recordPath) text += "; no record path set, so remaining time isn't shown";
+    else try { const st = await fs.promises.statfs(c.recordPath); text += `; record path OK, ${(st.bavail * st.bsize / 1073741824).toFixed(0)} GB free`; }
+    catch (e) { ok = 'warn'; text += `; but the record path can't be read from this PC (${e.code || e.message}), so remaining time isn't shown`; }
+  }
+  return { ok, text };
+}
+const testing = new Set();
+async function testTarget(b) {
+  if (DEMO) return { ok: 'warn', text: "Demo mode: devices are simulated, so there's nothing real to test." };
+  const isVmix = isObj(b.vmix), c = isVmix ? b.vmix : isObj(b.device) ? b.device : {};
+  const type = isVmix ? 'vmix' : c.type, host = String(c.host || '').trim(), port = +c.port;
+  const typeName = t => t === 'vmix' ? 'vMix' : (DEVICE_TYPES[t] || {}).label || t;
+  if (!validHost(host)) return { ok: false, text: host ? `"${host}" isn't a valid IP address` : 'enter an IP address first' };
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, text: 'the port must be 1 to 65535' };
+  if (!isVmix && !DEVICE_TYPES[type]) return { ok: false, text: 'unknown device type' };
+  // Never open a second control connection to something the monitor is already connected to: the TASCAM
+  // takes one session and HyperDecks may refuse a second, so it could knock the monitor off a live device.
+  // (REAPER is plain HTTP, so it's always asked directly.)
+  const at = x => x && String(x.c.host).toLowerCase() === host.toLowerCase() && +x.c.port === port;
+  const live = type === 'reaper' ? null : [...devices, vmix].find(at);
+  if (live && !(DEMO && live === vmix)) {
+    const liveType = live === vmix ? 'vmix' : live.c.type;
+    if (liveType !== type) return { ok: false, text: `the monitor is already connected to ${host}:${port} as ${live.c.name} (${typeName(liveType)})` };
+    if (!live.s.online) return { ok: false, text: `not connected: ${live.s.error || 'offline'} (the monitor keeps retrying)` };
+    let text;
+    if (live === vmix) { const i = vmix.info(); text = `vMix connected now: version ${i.version || '?'}${i.edition ? ', ' + i.edition + ' edition' : ''}, ${i.inputs.length} input${i.inputs.length === 1 ? '' : 's'}`; }
+    else text = `connected now: ${live.s.model || 'model not reported'}${live.s.firmware ? ', software ' + live.s.firmware : ''}`;
+    text += " (checked on the monitor's own connection)";
+    if (type === 'tascam' && (c.password ?? 'DA-6400') !== (live.c.password ?? 'DA-6400'))
+      return { ok: 'warn', text: `${text}. The new password can't be tried while the monitor is logged in: it's used the next time the TASCAM logs in.` };
+    return { ok: true, text };
+  }
+  const key = `${host.toLowerCase()}:${port}`;
+  if (testing.has(key)) return { ok: false, text: 'a test of this address is already running' };
+  testing.add(key);
+  try {
+    const ms = Math.max(3000, T.timeout);
+    if (isVmix) return await probeVmix(host, port, ms);
+    if (type === 'hyperdeck') return await probeHyperDeck(host, port, ms);
+    if (type === 'tascam') return await probeTascam(host, port, String(c.password ?? 'DA-6400'), ms + 3000);
+    return await probeReaper(Object.assign({}, c, { host, port }), ms);
+  } finally { testing.delete(key); }
+}
+
+// ---------- settings: show profiles ----------
+// Each profile is a complete config file in the profiles folder (without the PIN), so it could also be
+// started directly: node server.js profiles\WPT_kit.json
+const profileFile = name => path.join(PROFILES, safeName(name, 40) + '.json');
+function listProfiles() {
+  let files = [];
+  try { files = fs.readdirSync(PROFILES).filter(f => /\.json$/i.test(f)); } catch { return []; }
+  return files.map(f => {
+    const p = path.join(PROFILES, f);
+    let n = null, mtime = 0;
+    try { mtime = fs.statSync(p).mtimeMs; const j = JSON.parse(fs.readFileSync(p, 'utf8')); n = Array.isArray(j.devices) ? j.devices.length : 0; } catch {}
+    return { name: f.replace(/\.json$/i, ''), mtime, devices: n };
+  }).sort((a, b) => a.name.localeCompare(b.name));
+}
+const profileText = c => { const o = serialize(c); delete o.pin; return JSON.stringify(o, null, 2) + '\n'; };
+// a profile or an imported file goes into the Settings page to be checked; nothing changes until Save
+function settingsFromText(text) {
+  let raw;
+  try { raw = JSON.parse(text); } catch (e) { return [400, { error: `That isn't a settings file: ${e.message}` }]; }
+  if (!isObj(raw) || !Array.isArray(raw.devices)) return [400, { error: "That isn't a settings file: it has no device list" }];
+  const c = normalize(raw); delete c.pin;
+  // give a device with a missing or repeated ID a new one (IDs can't be edited on the page)
+  const used = new Set(), fixed = [];
+  for (const d of c.devices) {
+    if (typeof d.id === 'string' && /^[A-Za-z0-9_-]{1,24}$/.test(d.id) && !used.has(d.id)) { used.add(d.id); continue; }
+    const stem = safeName(d.id, 20) || (d.type === 'hyperdeck' ? 'hd' : safeName(d.type, 20) || 'dev');
+    let n = 2; while (used.has(`${stem}-${n}`)) n++;
+    fixed.push(`${d.name || d.id || 'a device'} is now ${stem}-${n}`); d.id = `${stem}-${n}`; used.add(d.id);
+  }
+  const notes = [];
+  if (raw.configVersion !== 3) notes.push("This is a v2.4 config: its IP addresses and settings are here, but its deck names, labels and vMix mapping may have been kept in that PC's runtime-state.json.");
+  if (fixed.length) notes.push(`Some device IDs were missing or repeated, so they were given new ones: ${fixed.join(', ')}.`);
+  return [200, { settings: c, errors: validate(c), note: notes.join(' ') }];
+}
+
+// ---------- settings: optional PIN for the Settings page and Format ----------
+// Stored hashed. An unlock lasts 12 hours on that browser, or until the server restarts.
+// Plain HTTP, so it keeps the crew out of Settings, but isn't protection against someone determined on the network.
+const PIN_HOURS = 12;
+const pinSessions = new Map(), pinFails = new Map();
+const scrypt = (pin, salt) => new Promise((res, rej) => crypto.scrypt(String(pin), salt, 32, (e, k) => e ? rej(e) : res(k.toString('hex'))));
+const hashPin = async pin => { const salt = crypto.randomBytes(16).toString('hex'); return `scrypt$${salt}$${await scrypt(pin, salt)}`; };
+async function pinMatches(pin) {
+  const [kind, salt, h] = String(cfg.pin || '').split('$');
+  if (kind !== 'scrypt' || !salt || !h) return false;
+  const a = Buffer.from(await scrypt(pin, salt)), b = Buffer.from(h);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+const cookies = req => Object.fromEntries(String(req.headers.cookie || '').split(';').map(s => s.trim().split('=')).filter(p => p[0]).map(([k, ...v]) => [k, v.join('=')]));
+function unlocked(req) {
+  if (!cfg.pin) return true;
+  const t = cookies(req).wptpin, exp = t && pinSessions.get(t);
+  if (exp && exp > Date.now()) return true;
+  if (t) pinSessions.delete(t);
+  return false;
+}
+function newPinSession(res) {
+  const t = crypto.randomBytes(24).toString('hex');
+  pinSessions.set(t, Date.now() + PIN_HOURS * 3600e3);
+  res.setHeader('Set-Cookie', `wptpin=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${PIN_HOURS * 3600}`);
+  return t;
+}
+async function tryUnlock(req, res, pin) {
+  const who = req.socket.remoteAddress || '?', f = pinFails.get(who) || { n: 0, until: 0 };
+  if (f.until > Date.now()) return [429, { error: `Too many wrong PINs. Try again in ${Math.ceil((f.until - Date.now()) / 1000)} s.` }];
+  if (!cfg.pin) return [200, { ok: true }];
+  if (!(await pinMatches(pin))) {
+    if (++f.n >= 5) { f.until = Date.now() + 60000; f.n = 0; log(`Settings: 5 wrong PINs from ${who}; that screen is locked out for a minute`); }
+    pinFails.set(who, f);
+    return [401, { error: f.until > Date.now() ? 'Wrong PIN. Too many tries: wait a minute.' : 'Wrong PIN', pin: true }];
+  }
+  pinFails.delete(who);
+  newPinSession(res);
+  return [200, { ok: true }];
+}
 
 const snapshot = () => {
   const list = devices.map(d => d.snapshot());
   const active = list.filter(d => d.level !== 'bypass');
   return {
     title: cfg.title || 'RECORD MONITOR', demo: DEMO, armed: runtime.armed, now: Date.now(), warnings: W,
-    showName: runtime.showName, edlRef: runtime.edlRef, edlOffset: runtime.edlOffset,
+    showName: cfg.showName, edlRef: runtime.edlRef, edlOffset: runtime.edlOffset,
+    setup: SETUP, pinRequired: !!cfg.pin, settingsError: cfgSave.error, restartPort: cfg.httpPort !== LISTEN_PORT ? cfg.httpPort : null,
     vmix: vmix ? vmix.info() : { configured: false },
     edl: edl.info(),
     summary: {
@@ -921,24 +1612,105 @@ const snapshot = () => {
 const clients = new Set();
 setInterval(() => { const msg = `data: ${JSON.stringify(snapshot())}\n\n`; for (const r of clients) r.write(msg); }, 250);
 
-const readBody = req => new Promise(res => { let b = ''; req.on('data', c => b += c); req.on('end', () => { try { res(JSON.parse(b || '{}')); } catch { res({}); } }); });
-const json = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+const readBody = req => new Promise(res => {
+  let b = '', big = false;
+  req.on('data', c => { if (b.length > 2e6) big = true; else b += c; });
+  req.on('end', () => { if (big) return res({}); try { const j = JSON.parse(b || '{}'); res(isObj(j) ? j : {}); } catch { res({}); } });
+});
+const json = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
 const page = (res, f) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); fs.createReadStream(path.join(__dirname, 'public', f)).pipe(res); };
+const redirect = (res, to) => { res.writeHead(302, { Location: to }); res.end(); };
+const cleanText = (v, max) => String(v ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, max);
 
 async function runCommand(b) {
   const ACTIONS = ['record', 'stop', 'prefix', 'format'];
   if (!ACTIONS.includes(b.action)) throw new Error('unknown action');
   if (b.action === 'format' && b.confirm !== 'FORMAT') throw new Error('format needs confirmation');
-  if (b.action === 'format' && cfg.allowFormat === false) throw new Error('formatting is disabled in config.json');
+  if (b.action === 'format' && cfg.allowFormat === false) throw new Error('formatting is turned off in Settings (Allow format)');
   const targets = (b.targets || []).map(t => ({ t, d: devices.find(x => x.c.id === t.id) })).filter(x => x.d);
   log(`COMMAND ${b.action.toUpperCase()} → ${targets.map(x => x.d.c.name).join(', ')}`);
-  return Promise.all(targets.map(({ t, d }) =>
-    d.do(Object.assign({}, b, t)).then(msg => ({ id: d.c.id, name: d.c.name, ok: true, msg }), e => ({ id: d.c.id, name: d.c.name, ok: false, msg: e.message }))
-      .then(r => { log(`  ${r.name}: ${r.ok ? 'OK' : 'FAILED'} — ${r.msg}`); return r; })));
+  return Promise.all(targets.map(({ t, d }) => {
+    d.busy = (d.busy || 0) + 1; // a Settings save won't reconnect or remove a device mid-command
+    return d.do(Object.assign({}, b, t)).then(msg => ({ id: d.c.id, name: d.c.name, ok: true, msg }), e => ({ id: d.c.id, name: d.c.name, ok: false, msg: e.message }))
+      .then(r => { d.busy--; log(`  ${r.name}: ${r.ok ? 'OK' : 'FAILED'} — ${r.msg}`); return r; });
+  }));
+}
+
+function settingsInfo() {
+  return {
+    settings: clientView(cfg), pinSet: !!cfg.pin, demo: DEMO, setup: SETUP, fromRuntime: !DEMO && pendingFold, oldLayout: !DEMO && !SETUP && !cfgDisk.v3,
+    edlLogging: edl.active, cfgFile: cfgPath, edlDir: EDL_DIR, listenPort: LISTEN_PORT, saveError: cfgSave.error,
+    profiles: listProfiles(), profilesDir: PROFILES, types: DEVICE_TYPES, fpsList: FPS_LIST, sampleRates: SAMPLE_RATES,
+  };
+}
+// the Settings page, profiles, Test and the PIN itself; [status, body] or null if it isn't one of these
+async function settingsRoute(req, res, url, q, b) {
+  const post = req.method === 'POST';
+  if (url === '/api/unlock') return post ? tryUnlock(req, res, b.pin) : [200, { required: !!cfg.pin, unlocked: unlocked(req) }];
+  if (url === '/api/lock' && post) {
+    const t = cookies(req).wptpin; if (t) pinSessions.delete(t);
+    res.setHeader('Set-Cookie', 'wptpin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
+    return [200, { ok: true }];
+  }
+  if (!url.startsWith('/api/settings') && !url.startsWith('/api/profiles') && url !== '/api/pin') return null;
+  if (!unlocked(req)) return [401, { error: 'Settings are locked: enter the PIN', pin: true }];
+  if (url === '/api/settings' && !post) return [200, settingsInfo()];
+  if (url === '/api/settings' && post) return saveSettings(b);
+  if (url === '/api/settings/test' && post) {
+    const r = await testTarget(b), c = b.vmix || b.device || {};
+    log(`TEST ${c.name || (b.vmix ? 'vMix' : c.type)} ${c.host}:${c.port}: ${r.ok === true ? 'OK' : r.ok ? 'CHECK' : 'FAILED'}: ${r.text}`);
+    return [200, r];
+  }
+  if (url === '/api/settings/import' && post) return settingsFromText(String(b.text || ''));
+  if (url === '/api/settings/export') {
+    const t = new Date(), name = `settings-${safeName(cfg.title, 30) || 'monitor'}-${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}.json`;
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Disposition': `attachment; filename="${name}"` });
+    res.end(profileText(cfg));
+    return 'sent';
+  }
+  if (url === '/api/profiles' && !post) return [200, { profiles: listProfiles() }];
+  if (url === '/api/profiles/load') {
+    const f = profileFile(q.get('name') || '');
+    if (!safeName(q.get('name') || '', 40) || !fs.existsSync(f)) return [404, { error: 'No such profile' }];
+    return settingsFromText(fs.readFileSync(f, 'utf8'));
+  }
+  if (url === '/api/profiles/save' && post) {
+    if (DEMO) return [403, { error: "Demo mode doesn't save files" }];
+    const name = safeName(b.name, 40);
+    if (!name) return [400, { error: 'Give the profile a name' }];
+    const c = normalize(b.settings); delete c.pin;
+    const errors = validate(c);
+    if (errors.length) return [400, { error: 'Fix the settings marked in red before saving them as a profile', errors }];
+    const f = profileFile(name);
+    if (fs.existsSync(f) && !b.overwrite) return [409, { exists: true, name }];
+    fs.mkdirSync(PROFILES, { recursive: true });
+    writeAtomic(f, profileText(c));
+    log(`Settings: profile "${name}" saved`);
+    return [200, { ok: true, name, profiles: listProfiles() }];
+  }
+  if (url === '/api/profiles/delete' && post) {
+    if (DEMO) return [403, { error: "Demo mode doesn't change files" }];
+    const f = profileFile(b.name || '');
+    if (!safeName(b.name || '', 40) || !fs.existsSync(f)) return [404, { error: 'No such profile' }];
+    fs.unlinkSync(f);
+    log(`Settings: profile "${safeName(b.name, 40)}" deleted`);
+    return [200, { ok: true, profiles: listProfiles() }];
+  }
+  if (url === '/api/pin' && post) {
+    const pin = String(b.pin ?? '');
+    if (pin && !/^\d{4,8}$/.test(pin)) return [400, { error: 'The PIN must be 4 to 8 digits' }];
+    if (pin) { cfg.pin = await hashPin(pin); pinSessions.clear(); newPinSession(res); log('Settings: PIN set'); }
+    else { delete cfg.pin; pinSessions.clear(); log('Settings: PIN turned off'); }
+    const saved = writeConfig(false); saveRuntime();
+    return [200, { ok: true, pinSet: !!cfg.pin, saved, saveError: cfgSave.error }];
+  }
+  return [404, { error: 'not found' }];
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = decodeURIComponent(req.url.split('?')[0]);
+  const u = new URL(req.url, 'http://x');
+  let url;
+  try { url = decodeURIComponent(u.pathname); } catch { res.writeHead(400); return res.end(); }
   try {
     if (url === '/events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
@@ -946,29 +1718,39 @@ const server = http.createServer(async (req, res) => {
       clients.add(res); req.on('close', () => clients.delete(res)); return;
     }
     if (url === '/api/state') return json(res, 200, snapshot());
+    const b = req.method === 'POST' ? await readBody(req) : {};
+    const sr = await settingsRoute(req, res, url, u.searchParams, b);
+    if (sr === 'sent') return;
+    if (sr) return json(res, sr[0], sr[1]);
     if (req.method === 'POST') {
-      const b = await readBody(req);
       if (url === '/api/arm') { runtime.armed = !!b.armed; saveRuntime(); log(`show ${runtime.armed ? 'ARMED' : 'DISARMED'}`); return json(res, 200, {}); }
       if (url === '/api/bypass') { if (b.id) { if (b.bypass) runtime.bypass[b.id] = true; else delete runtime.bypass[b.id]; saveRuntime(); } return json(res, 200, {}); }
+      // names, labels, mapping and show name are settings too: the Control page edits them in place
       if (url === '/api/rename') {
         const d = devices.find(x => x.c.id === b.id);
         if (!d) return json(res, 404, { error: 'no such device' });
-        const name = String(b.name || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 24);
-        if (name && name !== d.configName) runtime.names[d.c.id] = name; else delete runtime.names[d.c.id];
-        applyName(d, name || d.configName); saveRuntime();
-        log(`${d.c.id} renamed to "${d.c.name}"`);
-        return json(res, 200, { name: d.c.name });
+        const name = cleanText(b.name, 24);
+        if (!name) return json(res, 400, { error: 'a device needs a name', name: d.c.name });
+        if (name !== d.c.name) { log(`${d.c.id} renamed from "${d.c.name}" to "${name}"`); d.c.name = name; d.set({ name }); saveShowData(); }
+        return json(res, 200, { name });
       }
       if (url === '/api/label') {
-        if (!devices.some(x => x.c.id === b.id)) return json(res, 404, { error: 'no such device' });
-        const label = String(b.label || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 32).toUpperCase();
-        if (label) runtime.labels[b.id] = label; else delete runtime.labels[b.id];
-        saveRuntime(); log(`${b.id} source label "${label}"`);
+        const d = devices.find(x => x.c.id === b.id);
+        if (!d) return json(res, 404, { error: 'no such device' });
+        const label = cleanText(b.label, 32).toUpperCase();
+        if (label !== (d.c.label || '')) { d.c.label = label; saveShowData(); log(`${b.id} source label "${label}"`); }
         return json(res, 200, { label });
       }
-      if (url === '/api/show') { runtime.showName = String(b.showName || '').slice(0, 40); saveRuntime(); return json(res, 200, {}); }
+      if (url === '/api/show') {
+        const name = cleanText(b.showName, 40);
+        if (name !== cfg.showName) { cfg.showName = name; saveShowData(); }
+        return json(res, 200, {});
+      }
       if (url === '/api/map') {
-        if (b.id) { if (+b.input > 0) runtime.vmixMap[b.id] = +b.input; else delete runtime.vmixMap[b.id]; saveRuntime(); }
+        const d = devices.find(x => x.c.id === b.id);
+        if (!d) return json(res, 404, { error: 'no such device' });
+        const input = +b.input > 0 && +b.input <= 1000 ? Math.floor(+b.input) : null;
+        if (input !== (d.c.vmixInput || null)) { d.c.vmixInput = input; saveShowData(); log(`${b.id} mapped to ${input ? 'vMix input ' + input : 'no vMix input'}`); }
         return json(res, 200, {});
       }
       if (url === '/api/edl') {
@@ -979,7 +1761,10 @@ const server = http.createServer(async (req, res) => {
         if (b.action === 'stop') edl.stop();
         return json(res, 200, edl.info());
       }
-      if (url === '/api/cmd') return json(res, 200, { results: await runCommand(b) });
+      if (url === '/api/cmd') {
+        if (b.action === 'format' && !unlocked(req)) return json(res, 401, { error: 'Format needs the PIN', pin: true });
+        return json(res, 200, { results: await runCommand(b) });
+      }
     }
     if (url === '/api/edl/files') {
       const shows = edlShows();
@@ -1001,19 +1786,36 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Disposition': `attachment; filename="${f}"` });
       return fs.createReadStream(p).pipe(res);
     }
-    if (url === '/' || url === '/index.html') return page(res, 'index.html');
-    if (url === '/control' || url === '/control.html') return page(res, 'control.html');
+    // a fresh install has no devices yet: Monitor and Control send you to Settings until the first save
+    if (url === '/' || url === '/index.html') return SETUP ? redirect(res, '/settings') : page(res, 'index.html');
+    if (url === '/control' || url === '/control.html') return SETUP ? redirect(res, '/settings') : page(res, 'control.html');
+    if (url === '/settings' || url === '/settings.html') return page(res, 'settings.html');
     res.writeHead(404); res.end();
-  } catch (e) { json(res, 400, { error: e.message }); }
-}).listen(cfg.httpPort || 3000, () => {
-  log(`${cfg.title || 'Record monitor'} ${DEMO ? '(DEMO MODE) ' : ''}${DEBUG ? '(DEBUG) ' : ''}— monitor http://localhost:${cfg.httpPort || 3000}   control http://localhost:${cfg.httpPort || 3000}/control  (${devices.length} devices${vmix ? ', vMix' : ''})`);
+  } catch (e) { if (!res.headersSent) json(res, 400, { error: e.message }); else res.end(); }
+}).listen(LISTEN_PORT, () => {
+  log(`${cfg.title || 'Record monitor'} ${DEMO ? '(DEMO MODE: settings are not saved; EDL logs go to edl-demo) ' : ''}${DEBUG ? '(DEBUG) ' : ''}— monitor http://localhost:${LISTEN_PORT}   control http://localhost:${LISTEN_PORT}/control   settings http://localhost:${LISTEN_PORT}/settings  (${devices.length} devices${vmix ? ', vMix' : ''})`);
+  if (SETUP) log(`No config file yet (${cfgPath}). Open http://localhost:${LISTEN_PORT}/settings to add the devices; Save creates it.`);
+  else if (!DEMO && pendingFold) log('Settings: deck names, labels and vMix mapping are read from runtime-state.json, as in v2.4. The next settings save moves them into config.json (the current one is kept as config.backup.json).');
+  else if (!DEMO && !cfgDisk.v3) log('Settings: config.json is in the v2.4 layout. The next settings save rewrites it in the new layout (the current one is kept as config.backup.json).');
   if (SPLIT || REC_START) log(`EDL: ${[SPLIT && 'split into 999-event parts', REC_START && `timeline starts at ${REC_START}`].filter(Boolean).join(', ')}`);
+  if (cfg.pin) log('Settings: the Settings page and Format are behind a PIN');
 });
 server.on('error', e => {
-  if (e.code === 'EADDRINUSE') { console.error(`\nPort ${cfg.httpPort || 3000} is already in use — the monitor is probably already running in another window. Close that one first.\n`); process.exit(1); }
+  if (e.code === 'EADDRINUSE') { console.error(`\nPort ${LISTEN_PORT} is already in use — the monitor is probably already running in another window. Close that one first.\n`); process.exit(1); }
   throw e;
 });
 
-// close sessions cleanly on Ctrl+C: finish the EDL, free the TASCAM's telnet slot
-const shutdown = () => { try { edl.stop(); } catch {} try { edl.rescue(); } catch {} devices.forEach(d => d.stop && d.stop()); if (vmix) vmix.stop(); setTimeout(() => process.exit(0), 200); };
+// close sessions cleanly on Ctrl+C: finish the EDL, free the TASCAM's telnet slot, and save any settings still unsaved
+const shutdown = () => {
+  try { edl.stop(); } catch {}
+  try { edl.rescue(); } catch {}
+  try {
+    if (!flushConfig()) {
+      const copy = [path.join(CFG_DIR, 'config_unsaved.json'), path.join(__dirname, 'config_unsaved.json')].find(p => { try { fs.writeFileSync(p, JSON.stringify(serialize(cfg), null, 2) + '\n'); return true; } catch { return false; } });
+      log(copy ? `Settings: config.json could not be saved; the settings are in ${copy}` : 'Settings: config.json COULD NOT BE SAVED ANYWHERE');
+    }
+  } catch {}
+  devices.forEach(d => d.stop && d.stop()); if (vmix) vmix.stop();
+  setTimeout(() => process.exit(0), 200);
+};
 process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);

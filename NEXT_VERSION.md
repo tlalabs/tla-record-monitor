@@ -83,6 +83,17 @@ Behaviour:
 **Done when:** a fresh install starts with no `config.json`, opens straight to Settings, and every
 setting can be entered there with no file editing.
 
+> **Done in code** (drive-name settings wait for item 3). Tested on the mocks: a fresh install set up
+> entirely from the page; live apply with only the changed device reconnecting; questions and
+> refusals while logging, with the EDL logging through saves during 1,200 fast cuts; two screens
+> editing at once; Test on every device type; PIN; profiles; a v2.4 `config.json` and
+> `runtime-state.json` upgraded on first Save, then run again by v2.4 with names, labels and mapping
+> intact; `config.json` unwritable (change stays live, warning, retry); Node 18.15.
+> Still to check on the real kit, between shows: Test against each real HyperDeck, the TASCAM (its
+> firmware-version reply, and that a Test while the monitor is logged in doesn't disturb it) and vMix;
+> a Save that changes one deck's address leaves the others connected; the PIN prompt on the
+> production PCs' browsers.
+
 ---
 
 ## 3. Drive names separate from deck names: `DCKXX_LOADX`

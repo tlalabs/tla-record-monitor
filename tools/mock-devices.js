@@ -15,8 +15,12 @@
 // Ports (all on 127.0.0.1):
 //   19901  HyperDeck, current firmware, USB drive in use (also reported as slot 3)
 //   19902  HyperDeck, older firmware: no "external drive list", no slot-id format
+//   19903  HyperDeck, current firmware (a spare, for adding a device on the Settings page)
 //   19923  TASCAM DA-6400 (Enter → "Enter Password" → password → "Login Successful")
+//   19924  TASCAM DA-6400, a second one (a spare, for the Settings page's Test button)
 //   18099  vMix TCP API (cuts between inputs 1–3 every 1.5 s)
+//   18100  the same vMix on a second port (to test moving vMix to another address)
+// Each HyperDeck and vMix connection is logged, so a test can see which devices reconnected.
 
 'use strict';
 const net = require('net');
@@ -39,13 +43,14 @@ function hyperdeck(port, modern) {
   const usbDev = 'usb-SanDisk_Extreme_1';
   net.createServer(s => {
     s.on('error', () => {});
+    log(tag, 'client connected'); s.on('close', () => log(tag, 'client disconnected'));
     s.write('500 connection info:\r\nprotocol version: 1.13\r\nmodel: HyperDeck Studio HD Plus\r\n\r\n');
     let buf = '';
     s.on('data', d => {
       buf += d; let i;
       while ((i = buf.indexOf('\n')) >= 0) {
         const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); let m;
-        if (l === 'device info') s.write('204 device info:\r\nmodel: HyperDeck Studio HD Plus\r\nslot count: 3\r\n\r\n');
+        if (l === 'device info') s.write(`204 device info:\r\nmodel: HyperDeck Studio HD Plus\r\nsoftware version: ${modern ? '8.4' : '7.1'}\r\nslot count: 3\r\n\r\n`);
         else if (l === 'transport info') {
           const tc = tcString(frames());
           s.write(`208 transport info:\r\nstatus: ${status}\r\nslot id: 3\r\n${modern ? `device name: ${usbDev}\r\n` : ''}display timecode: ${tc}\r\ntimecode: ${tc}\r\n\r\n`);
@@ -114,13 +119,14 @@ function tascam(port, password = 'DA-6400') {
 }
 
 // ---------- vMix TCP API (port 8099) ----------
-function vmix(port) {
+function vmix(ports) {
   let active = 1;
   const titles = { 1: 'Cam 1 &amp; Wide', 2: 'Cam 2 Dealer', 3: 'Lower Third' };
   const xml = () => `<vmix><version>27</version><inputs>${Object.entries(titles).map(([n, t]) => `<input key="k${n}" number="${n}" type="Capture" title="${t}" state="Running"/>`).join('')}</inputs><active>${active}</active></vmix>`;
   const clients = new Set();
-  net.createServer(s => {
-    s.on('error', () => {}); clients.add(s); s.on('close', () => clients.delete(s));
+  for (const port of ports) net.createServer(s => {
+    s.on('error', () => {}); clients.add(s); log(`vMix:${port} client connected`);
+    s.on('close', () => { clients.delete(s); log(`vMix:${port} client disconnected`); });
     let buf = '';
     s.on('data', d => {
       buf += d; let i, m;
@@ -133,6 +139,7 @@ function vmix(port) {
       }
     });
   }).listen(port, () => log(`vMix:${port} (cuts every 1.5 s)`));
+  // (the same vMix answers on every port in the list)
   const cut = n => {
     const prev = active; active = n;
     for (const s of clients) s.write(`ACTS OK Input ${prev} 0\r\nACTS OK Input ${active} 1\r\nTALLY OK ${[1, 2, 3].map(n => (n === active ? 1 : 0)).join('')}\r\n`);
@@ -158,5 +165,7 @@ function vmix(port) {
 
 hyperdeck(19901, true);
 hyperdeck(19902, false);
+hyperdeck(19903, true);
 tascam(19923);
-vmix(18099);
+tascam(19924);
+vmix([18099, 18100]);

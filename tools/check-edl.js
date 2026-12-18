@@ -128,7 +128,10 @@ for (let i = 0; i < events.length; i++) {
 }
 const first = events[0], last = events[events.length - 1];
 const pastMidnight = events.findIndex(e => +e.recInTc.slice(0, 2) >= 24 || +e.recOutTc.slice(0, 2) >= 24);
-console.log(`Record TC ${first.recInTc} -> ${last.recOutTc}, ${problems.some(x => x.includes('starts at')) ? 'NOT continuous' : 'every event starts where the one before ends'}`);
+if (!events.length) {
+  console.log('Record TC: the .edl has no events');
+  if (cuts.length > 1) problem(`the .txt has ${cuts.length} cuts but the .edl has no events: did line timecode move? (a line TC deck that isn't rolling gives every cut the same timecode)`);
+} else console.log(`Record TC ${first.recInTc} -> ${last.recOutTc}, ${problems.some(x => x.includes('starts at')) ? 'NOT continuous' : 'every event starts where the one before ends'}`);
 if (pastMidnight >= 0) console.log(`  passes midnight at cut ${events[pastMidnight].global}: record TC carries on as 24:00:00:00 and up`);
 
 // ---------- against the .txt ----------

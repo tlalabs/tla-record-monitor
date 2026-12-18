@@ -100,6 +100,9 @@
   .files .live { color: var(--rec); }
   .savebad { background: #2a1a08; border: 1px solid #f5a300; color: var(--warn); padding: 10px 12px; border-radius: 6px; font-size: 13px; line-height: 1.45; }
   .hint { font-size: 12px; color: var(--dim); line-height: 1.45; }
+  .hwarn { font: 800 12px var(--mono); letter-spacing: .06em; color: #140c00; background: var(--warn); padding: 6px 10px; border-radius: 5px; text-decoration: none; }
+  #grpBtns { display: contents; }
+  #pinIn { width: 160px; font-size: 18px; letter-spacing: .3em; text-align: center; }
 
   dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line-2); border-radius: 12px; padding: 0; width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 40px); }
   dialog::backdrop { background: rgba(0,0,0,.7); }
@@ -131,11 +134,12 @@
 <body>
 <header>
   <div class="title">RECORD <small>CONTROL</small></div>
-  <nav class="tabs"><a href="/">Monitor</a><a class="on" href="/control">Control</a></nav>
+  <nav class="tabs"><a href="/">Monitor</a><a class="on" href="/control">Control</a><a href="/settings">Settings</a></nav>
   <div class="demo" id="demo" hidden>DEMO</div>
   <label class="inline">Show <input id="showName" maxlength="40" placeholder="Show name"></label>
   <span id="showSafe" class="showsafe" title="How the show name appears in clip and file names"></span>
   <div class="spacer"></div>
+  <a class="hwarn" id="setErr" href="/settings" hidden></a>
 </header>
 
 <main>
@@ -143,8 +147,7 @@
     <h2>Devices</h2>
     <div class="bar">
       <button class="small" data-sel="all">All</button>
-      <button class="small" data-sel="Video">Video</button>
-      <button class="small" data-sel="Audio">Audio</button>
+      <span id="grpBtns"></span>
       <button class="small" data-sel="none">None</button>
       <span class="sep"></span>
       <button class="rec" id="bRoll" title="Start recording on the selected devices and start the EDL log together" style="background:#a3121b;border-color:#ff4d55;box-shadow:inset 0 0 0 1px #ff4d55">● Rec + EDL</button>
@@ -213,6 +216,16 @@
     <button id="fmtCancel">Cancel</button>
     <button class="danger solid" id="fmtGo" disabled>Format</button>
   </div>
+</dialog>
+
+<dialog id="dPin">
+  <h3>PIN needed</h3>
+  <div class="dbody">
+    <div class="hint" id="pinWhy">Format is behind the settings PIN.</div>
+    <input id="pinIn" type="password" inputmode="numeric" autocomplete="off" maxlength="8" aria-label="PIN">
+    <div class="skip" id="pinErr"></div>
+  </div>
+  <div class="dfoot"><button id="pinCancel">Cancel</button><button class="rec" id="pinGo" style="background:#2c5aa0;border-color:#2c5aa0">Unlock</button></div>
 </dialog>
 
 <script>
@@ -307,13 +320,16 @@ function startRename(tr) {
   if (!d || td.querySelector('input')) return;
   const n = td.querySelector('.n'), btn = td.querySelector('.ren');
   const inp = document.createElement('input'); inp.value = d.name; inp.maxLength = 24;
-  inp.title = 'Enter to save, Esc to cancel. Clear it to go back to the config.json name.';
+  inp.title = 'Enter to save, Esc to cancel.';
   n.hidden = true; btn.hidden = true; td.prepend(inp); inp.focus(); inp.select();
   let done = false;
   const finish = async save => {
     if (done) return; done = true;
     const v = inp.value.trim();
-    if (save && v !== d.name) { n.textContent = v || d.name; await post('/api/rename', { id, name: v }); }
+    const reel = x => safe(x).replace(/_/g, '').slice(0, 8) || 'AX';
+    if (save && v && v !== d.name && S.edl.active && d.vmixInput && reel(v) !== reel(d.name)
+      && !confirm(`The EDL is logging: ${d.name}'s reel name changes from ${reel(d.name)} to ${reel(v)} from the next cut, so the NLE sees two reels for that deck.\n\nRename anyway?`)) save = false;
+    if (save && v && v !== d.name) { n.textContent = v; await post('/api/rename', { id, name: v }); }
     inp.remove(); n.hidden = false; btn.hidden = false;
   };
   inp.onkeydown = e => { if (e.key === 'Enter') finish(true); if (e.key === 'Escape') finish(false); };
@@ -326,9 +342,17 @@ $('rows').addEventListener('click', e => {
   const id = tr.dataset.id; sel.has(id) ? sel.delete(id) : sel.add(id); saveSel(); updateRows();
 });
 $('selAll').onchange = e => { sel = new Set(e.target.checked ? S.devices.map(d => d.id) : []); saveSel(); updateRows(); };
-document.querySelectorAll('[data-sel]').forEach(b => b.onclick = () => {
-  const g = b.dataset.sel;
-  sel = new Set(g === 'none' ? [] : S.devices.filter(d => g === 'all' || d.group === g).map(d => d.id));
+let groupsKey = null;
+function groupButtons() {
+  const groups = [...new Set(S.devices.map(d => d.group).filter(Boolean))], key = groups.join('\u0000');
+  if (key === groupsKey) return;
+  groupsKey = key;
+  $('grpBtns').innerHTML = groups.map(g => `<button class="small" data-sel="${esc(g)}" data-group="1">${esc(g)}</button>`).join('');
+}
+document.querySelector('.bar').addEventListener('click', e => {
+  const b = e.target.closest('[data-sel]'); if (!b) return;
+  const g = b.dataset.sel, all = !b.dataset.group && g === 'all', none = !b.dataset.group && g === 'none';
+  sel = new Set(none ? [] : S.devices.filter(d => all || d.group === g).map(d => d.id));
   saveSel(); updateRows();
 });
 
@@ -338,7 +362,8 @@ function logLine(html, cls = '') { const l = $('log'); const div = document.crea
 async function run(action, targets, extra = {}) {
   logLine(`${action.toUpperCase()} → ${targets.length} device${targets.length > 1 ? 's' : ''}…`);
   try {
-    const r = await post('/api/cmd', Object.assign({ action, targets }, extra));
+    let r = await post('/api/cmd', Object.assign({ action, targets }, extra));
+    if (r.pin && await askPin('The PIN is needed to format (the unlock may have run out).')) r = await post('/api/cmd', Object.assign({ action, targets }, extra));
     if (r.error) return logLine(esc(r.error), 'bad');
     for (const x of r.results) logLine(`${esc(x.name)}: ${esc(x.msg)}`, x.ok ? 'ok' : 'bad');
   } catch (e) { logLine('request failed: ' + esc(e.message), 'bad'); }
@@ -352,7 +377,7 @@ $('bRoll').onclick = async () => {
   if (!t.length) return;
   const jobs = [run('record', t.map(d => ({ id: d.id })))];
   if (S.edl.active) logLine('EDL already logging — kept the current file');
-  else if (!S.vmix.configured) logLine('EDL not started: vMix is not set up in config.json', 'bad');
+  else if (!S.vmix.configured) logLine('EDL not started: vMix is not set up (Settings → Switcher)', 'bad');
   else jobs.push(post('/api/edl', { action: 'start' }).then(r => { logLine(`EDL started: ${esc(r.name)}`, 'ok'); setTimeout(loadFiles, 500); }, () => logLine('EDL failed to start', 'bad')));
   await Promise.all(jobs);
 };
@@ -424,7 +449,26 @@ function checkFmt() {
   const any = $('fmtRows').querySelectorAll('.fs:checked').length > 0;
   $('fmtGo').disabled = !(any && $('fmtConfirm').value.trim() === 'FORMAT');
 }
-$('bFormat').onclick = () => { $('fmtConfirm').value = ''; fmtRows(); $('dFormat').showModal(); };
+function askPin(why) {
+  return new Promise(resolve => {
+    $('pinWhy').textContent = why; $('pinErr').textContent = ''; $('pinIn').value = '';
+    $('dPin').showModal(); $('pinIn').focus();
+    let over = false;
+    const done = ok => { if (over) return; over = true; $('pinGo').onclick = $('pinCancel').onclick = $('pinIn').onkeydown = $('dPin').onclose = null; $('dPin').close(); resolve(ok); };
+    $('pinCancel').onclick = () => done(false);
+    $('dPin').onclose = () => done(false); // Esc
+    $('pinGo').onclick = async () => {
+      const r = await fetch('/api/unlock', { method: 'POST', body: JSON.stringify({ pin: $('pinIn').value }) }).then(r => r.json()).catch(() => ({ error: 'no answer from the monitor' }));
+      if (r.ok) done(true); else { $('pinErr').textContent = r.error || 'Wrong PIN'; $('pinIn').select(); }
+    };
+    $('pinIn').onkeydown = e => { if (e.key === 'Enter') $('pinGo').onclick(); };
+  });
+}
+$('bFormat').onclick = async () => {
+  const u = await fetch('/api/unlock').then(r => r.json()).catch(() => ({}));
+  if (u.required && !u.unlocked && !(await askPin('Format is behind the settings PIN.'))) return;
+  $('fmtConfirm').value = ''; fmtRows(); $('dFormat').showModal();
+};
 $('fmtFs').onchange = fmtRows; $('fmtTpl').oninput = fmtRows;
 $('fmtRows').addEventListener('change', checkFmt);
 $('fmtConfirm').oninput = checkFmt;
@@ -460,7 +504,7 @@ $('edlBtn').onclick = async () => {
     if (!confirm('Stop logging? The .txt and .edl files will be finalised.')) return;
     await post('/api/edl', { action: 'stop' }); loadFiles();
   } else {
-    if (!S.vmix.configured) return alert('vMix is not set up — add a "vmix" host to config.json.');
+    if (!S.vmix.configured) return alert('vMix is not set up: add it on the Settings page (Switcher).');
     await post('/api/edl', { action: 'start' }); setTimeout(loadFiles, 500);
   }
 };
@@ -512,7 +556,10 @@ function render(s) {
   if (!focused(sn) && sn.value !== (s.showName || '')) { sn.value = s.showName || ''; sn.scrollLeft = sn.scrollWidth; }
   showSafePreview();
   if (built !== s.devices.map(d => d.id).join(',')) buildRows();
-  updateRows(); renderEdl();
+  groupButtons(); updateRows(); renderEdl();
+  const w = $('setErr');
+  w.hidden = !s.settingsError;
+  if (s.settingsError) { w.textContent = 'SETTINGS NOT SAVED'; w.title = `config.json: ${s.settingsError}. The changes are live, and are saved as soon as the file can be written.`; }
 }
 const es = new EventSource('/events');
 es.onmessage = e => render(JSON.parse(e.data));

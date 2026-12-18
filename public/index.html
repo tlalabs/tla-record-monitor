@@ -32,6 +32,7 @@
   .pill.edl-on { background: var(--rec); color: #fff; }
   .pill.edl-on::before { content: "● "; animation: pulse 1.4s ease-in-out infinite; }
   .pill.bad { color: var(--warn); }
+  .pill.edl-bad { background: var(--warn); color: var(--alarm-ink); }
   .spacer { flex: 1; }
   .clock { font: 600 22px var(--mono); letter-spacing: .04em; color: var(--muted); }
   .ctrl { font: 700 12px var(--sans); letter-spacing: .1em; text-transform: uppercase; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted);
@@ -173,7 +174,9 @@ function render(s) {
     if (!v.online) { pg.className = 'pill bad'; pg.textContent = 'vMix OFFLINE'; }
     else { pg.className = 'pill pgm'; pg.innerHTML = `PGM <b>${esc(v.program ?? '—')}</b> ${esc(v.programTitle || '')}`; }
   }
-  const e = $('edl'); e.hidden = !s.edl.active; e.className = 'pill' + (s.edl.active ? ' edl-on' : ''); e.textContent = `EDL ${s.edl.count}`;
+  const e = $('edl'), bad = s.edl.saveError;
+  e.hidden = !s.edl.active && !bad; e.className = 'pill' + (bad ? ' edl-bad' : s.edl.active ? ' edl-on' : '');
+  e.textContent = bad ? `EDL ${s.edl.count} NOT SAVING` : `EDL ${s.edl.count}`; e.title = bad ? `Not saving: ${bad}` : '';
 
   const b = $('banner'), sm = s.summary;
   if (!s.armed) { b.className = 'idle'; b.innerHTML = `DISARMED <span class="sub">Not-recording alarms are muted · ${sm.recording}/${sm.active} recording</span>`; }

@@ -36,6 +36,15 @@ Ground rules for every change:
 **Done when:** a simulated 3,000-cut log produces a correct `.txt` and four `.edl` parts that each import
 into Resolve and Premiere, and the page shows "3000" without clipping.
 
+> **Decided:** one `.edl` file by default, carrying on past 999 cuts with 4-digit event numbers. The
+> 999-event parts are an option, off by default (`edl.splitAt999`). Timecode may pass midnight: record
+> timecode follows line timecode and carries on as 24:00:00:00 and up; `edl.recordStart` (for example
+> `01:00:00:00`) starts the timeline at a fixed timecode instead, for NLEs that won't take 24-hour-plus
+> timecode.
+>
+> **Done in code.** Still to check on the real kit: a 3,000-cut, past-midnight `.edl` imports into
+> Resolve and Premiere (one file, and the parts option), and ISO clips recorded across midnight relink.
+
 ---
 
 ## 2. Settings page (no more editing config.json)

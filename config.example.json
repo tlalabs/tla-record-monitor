@@ -19,7 +19,9 @@
   "edl": {
     "fps": 29.97,
     "dropFrame": null,
-    "folder": "edl"
+    "folder": "edl",
+    "splitAt999": false,
+    "recordStart": null
   },
   "devices": [
     {

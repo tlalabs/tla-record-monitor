@@ -4,7 +4,13 @@
 // They are NOT proof that real hardware behaves the same: always confirm on the real kit.
 //
 //   node tools/mock-devices.js
+//   node tools/mock-devices.js --tc 23:58:00:00   HyperDeck timecode starts there (to test midnight)
 //   node server.js tools/mock-config.json      (in a second window)
+//
+// Fast cutting, for testing long EDLs: type  fast 3000  and Enter in this window, and the mock
+// vMix cuts 3,000 times, one every 80 ms (fast 3000 50 for every 50 ms), then holds still until
+// you type  auto . Start logging first.
+// A test script can send the line FASTCUTS 3000 80 to the vMix port instead.
 //
 // Ports (all on 127.0.0.1):
 //   19901  HyperDeck, current firmware, USB drive in use (also reported as slot 3)
@@ -17,10 +23,19 @@ const net = require('net');
 const log = (...a) => console.log(new Date().toTimeString().slice(0, 8), ...a);
 const p2 = n => String(n).padStart(2, '0');
 
+// HyperDeck timecode: starts at --tc (default 11:00:00:00) and runs in real time while recording,
+// 29.97 frames a second labelled non-drop like a 29.97 NDF deck, going from 23:59:59:29 to 00:00:00:00.
+const tcArg = process.argv.indexOf('--tc');
+const START_TC = tcArg > 0 ? process.argv[tcArg + 1] || '' : '11:00:00:00';
+if (!/^\d\d[:;]\d\d[:;]\d\d[:;]\d\d$/.test(START_TC)) { console.error(`--tc needs a timecode like 23:58:00:00, not "${START_TC}"`); process.exit(1); }
+const TC_START = (([h, m, s, f]) => ((h * 60 + m) * 60 + s) * 30 + f)(START_TC.split(/[:;]/).map(Number));
+const tcString = fr => { fr %= 30 * 86400; return `${p2(Math.floor(fr / 108000))}:${p2(Math.floor(fr / 1800) % 60)}:${p2(Math.floor(fr / 30) % 60)}:${p2(fr % 30)}`; };
+
 // ---------- HyperDeck (TCP 9993 protocol) ----------
 function hyperdeck(port, modern) {
   const tag = `HD:${port}`;
-  let status = 'stopped', frames = 0, usbName = 'DCK01_LOAD1';
+  let status = 'stopped', tcBase = TC_START, recSince = 0, usbName = 'DCK01_LOAD1';
+  const frames = () => status === 'record' ? tcBase + Math.floor((Date.now() - recSince) * 0.02997) : tcBase;
   const usbDev = 'usb-SanDisk_Extreme_1';
   net.createServer(s => {
     s.on('error', () => {});
@@ -32,8 +47,7 @@ function hyperdeck(port, modern) {
         const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); let m;
         if (l === 'device info') s.write('204 device info:\r\nmodel: HyperDeck Studio HD Plus\r\nslot count: 3\r\n\r\n');
         else if (l === 'transport info') {
-          if (status === 'record') frames += 7;
-          const tc = `11:00:${p2(Math.floor(frames / 30) % 60)}:${p2(frames % 30)}`;
+          const tc = tcString(frames());
           s.write(`208 transport info:\r\nstatus: ${status}\r\nslot id: 3\r\n${modern ? `device name: ${usbDev}\r\n` : ''}display timecode: ${tc}\r\ntimecode: ${tc}\r\n\r\n`);
         } else if ((m = l.match(/^slot info: slot id: (\d)/))) {
           if (m[1] === '3') s.write(`202 slot info:\r\nslot id: 3\r\nslot name: external\r\n${modern ? `device name: ${usbDev}\r\n` : ''}status: mounted\r\nvolume name: ${usbName}\r\nrecording time: 12000\r\n\r\n`);
@@ -42,8 +56,8 @@ function hyperdeck(port, modern) {
           if (modern) s.write(`226 external drive info:\r\ndevice: ${usbDev}\r\n\r\n`); else s.write('100 syntax error\r\n');
         } else if ((m = l.match(/^slot info: device: (\S+)/))) {
           s.write(`202 slot info:\r\nslot id: 3\r\nslot name: external\r\ndevice name: ${m[1]}\r\nstatus: mounted\r\nvolume name: ${usbName}\r\nrecording time: 12000\r\n\r\n`);
-        } else if (l === 'record') { status = 'record'; s.write('200 ok\r\n'); log(tag, 'record'); }
-        else if (l === 'stop') { status = 'stopped'; s.write('200 ok\r\n'); log(tag, 'stop'); }
+        } else if (l === 'record') { if (status !== 'record') { tcBase = frames(); recSince = Date.now(); status = 'record'; } s.write('200 ok\r\n'); log(tag, 'record'); }
+        else if (l === 'stop') { tcBase = frames(); status = 'stopped'; s.write('200 ok\r\n'); log(tag, 'stop'); }
         else if (l.startsWith('configuration: record prefix:')) { s.write('200 ok\r\n'); log(tag, l); }
         else if (modern && (m = l.match(/^format: device: (\S+) prepare: (\S+) name: (.*)$/))) {
           if (status === 'record') { s.write('112 media in use\r\n'); continue; }
@@ -109,20 +123,37 @@ function vmix(port) {
     s.on('error', () => {}); clients.add(s); s.on('close', () => clients.delete(s));
     let buf = '';
     s.on('data', d => {
-      buf += d; let i;
+      buf += d; let i, m;
       while ((i = buf.indexOf('\n')) >= 0) {
         const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
         if (l === 'XML') { const x = Buffer.from(xml()); s.write(`XML ${x.length}\r\n`); s.write(x); }
         else if (l === 'XMLTEXT vmix/active') s.write(`XMLTEXT OK ${active}\r\n`);
         else if (l.startsWith('SUBSCRIBE')) s.write(`SUBSCRIBE OK ${l.split(' ')[1]}\r\n`);
+        else if ((m = l.match(/^FASTCUTS (\d+)(?: (\d+))?$/))) s.write(fastCuts(+m[1], +m[2] || 80) ? 'FASTCUTS OK\r\n' : 'FASTCUTS BUSY\r\n'); // mock only
       }
     });
   }).listen(port, () => log(`vMix:${port} (cuts every 1.5 s)`));
-  const seq = [2, 3, 1, 2]; let k = 0;
-  setInterval(() => {
-    const prev = active; active = seq[k++ % seq.length];
+  const cut = n => {
+    const prev = active; active = n;
     for (const s of clients) s.write(`ACTS OK Input ${prev} 0\r\nACTS OK Input ${active} 1\r\nTALLY OK ${[1, 2, 3].map(n => (n === active ? 1 : 0)).join('')}\r\n`);
-  }, 1500);
+  };
+  const seq = [2, 3, 1, 2]; let k = 0, fast = 0, auto = true;
+  setInterval(() => { if (auto && !fast) cut(seq[k++ % seq.length]); }, 1500);
+  // fast cutting: every cut goes to a different input, so each one is a real program change
+  const fastCuts = (n, ms) => {
+    if (fast || !(n > 0)) return false;
+    fast = n; log(`vMix: ${n} fast cuts, one every ${ms} ms`);
+    const iv = setInterval(() => {
+      cut(active % 3 + 1);
+      if (--fast <= 0) { clearInterval(iv); auto = false; log('vMix: fast cuts done. Cutting has stopped so the count holds: type  auto  to cut every 1.5 s again'); }
+    }, ms);
+    return true;
+  };
+  process.stdin.on('data', d => {
+    const l = String(d).trim(), m = l.match(/^fast (\d+)(?: (\d+))?$/i);
+    if (m) fastCuts(+m[1], +m[2] || 80);
+    else if (/^auto$/i.test(l)) { auto = true; log('vMix: cutting every 1.5 s again'); }
+  });
 }
 
 hyperdeck(19901, true);

@@ -13,6 +13,7 @@ const net = require('net');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 
 const args = process.argv.slice(2);
 const DEMO = args.includes('--demo');
@@ -28,8 +29,16 @@ const W = Object.assign({ lowRemainingMinutes: 30, criticalRemainingMinutes: 10,
 const POLL = cfg.pollMs || 250;
 const SLOW = cfg.slowPollMs || 5000;
 const TIMEOUT = cfg.timeoutMs || 4000;
-const EDL_CFG = Object.assign({ fps: 29.97, dropFrame: null, folder: 'edl' }, cfg.edl || {});
+const EDL_CFG = Object.assign({ fps: 29.97, dropFrame: null, folder: 'edl', splitAt999: false, recordStart: null }, cfg.edl || {});
 const EDL_DIR = path.resolve(path.dirname(cfgPath), EDL_CFG.folder);
+// edl.splitAt999: true writes the .edl in 999-event parts instead of one file.
+// edl.recordStart: "01:00:00:00" starts the EDL timeline there instead of following line timecode.
+const SPLIT = !!EDL_CFG.splitAt999;
+let REC_START = EDL_CFG.recordStart || null;
+if (REC_START && !/^\d\d[:;]\d\d[:;]\d\d[:;]\d\d$/.test(REC_START)) {
+  console.error(`\nconfig: edl.recordStart "${REC_START}" isn't a timecode like 01:00:00:00, so the EDL follows line timecode.\n`);
+  REC_START = null;
+}
 const RUNTIME = path.join(path.dirname(cfgPath), 'runtime-state.json');
 
 // ---------- persistent runtime state (armed, bypass, names, vMix mapping) ----------
@@ -67,6 +76,13 @@ function framesToTc(fr, df) {
   }
   const f = fr % NOM, s = Math.floor(fr / NOM) % 60, m = Math.floor(fr / (NOM * 60)) % 60, h = Math.floor(fr / (NOM * 3600));
   return `${pad(h)}:${pad(m)}:${pad(s)}${df ? ';' : ':'}${pad(f)}`;
+}
+const dayFrames = df => NOM * 86400 - (df ? (NOM / 15) * (1440 - 144) : 0);
+// like framesToTc, but past midnight it carries on (24:00:00:00, 24:00:01:00 …) instead of going back to 00
+function framesToTcLong(fr, df) {
+  fr = Math.max(0, Math.round(fr));
+  const day = dayFrames(df), days = Math.floor(fr / day), tc = framesToTc(fr - days * day, df);
+  return days ? pad(+tc.slice(0, 2) + 24 * days) + tc.slice(2) : tc;
 }
 const isDf = tc => EDL_CFG.dropFrame != null ? !!EDL_CFG.dropFrame : (tc ? tc.includes(';') : (NOM !== EDL_CFG.fps && NOM % 30 === 0));
 function todTc(ms, df) {
@@ -576,7 +592,7 @@ class VMix extends TcpDevice {
   setProgram(n, at = Date.now()) {
     if (!n || n === this.program) return;
     this.program = n;
-    edl.onCut(n, at);
+    try { edl.onCut(n, at); } catch (e) { log(`EDL: error logging the cut to vMix ${n}: ${e.message}`); } // never stop the server
   }
   title(n) { return this.inputs[n] || (n ? `Input ${n}` : ''); }
   info() {
@@ -588,9 +604,52 @@ class VMix extends TcpDevice {
   }
 }
 
+// ---------- EDL files: append-only, and a failed write never stops the server ----------
+// Text that can't be written (file open in Excel, network folder gone, disk full) waits in memory
+// and is saved with the next cut or the 3-second retry. If the file on disk isn't what was last
+// written (deleted, moved, or a write cut short), it is written again in full from memory.
+const WRITE_ERR = {
+  EBUSY: 'locked by another program (open in Excel?)', EPERM: 'locked or read-only (open in Excel?)',
+  EACCES: 'no permission to write there', ENOENT: 'folder not found', ENOSPC: 'disk full', EROFS: 'drive is read-only',
+};
+class LogFile {
+  constructor(file) { this.file = file; this.text = ''; this.savedChars = 0; this.savedBytes = 0; this.error = ''; }
+  get name() { return path.basename(this.file); }
+  get unsaved() { return this.savedChars < this.text.length; }
+  add(s) { this.text += s; this.flush(); }
+  flush() {
+    if (!this.unsaved) return true;
+    try {
+      let size = -1;
+      try { size = fs.statSync(this.file).size; } catch {}
+      if (size > 0 && size === this.savedBytes) {
+        const more = this.text.slice(this.savedChars);
+        fs.appendFileSync(this.file, more);
+        this.savedBytes += Buffer.byteLength(more);
+      } else {
+        fs.mkdirSync(path.dirname(this.file), { recursive: true });
+        fs.writeFileSync(this.file, this.text);
+        this.savedBytes = Buffer.byteLength(this.text);
+      }
+      this.savedChars = this.text.length;
+      if (this.error) { log(`EDL: ${this.name} is saving again, nothing lost`); this.error = ''; }
+      return true;
+    } catch (e) {
+      const why = WRITE_ERR[e.code] || e.code || e.message;
+      if (why !== this.error) log(`EDL: CAN'T SAVE ${this.name}: ${why}. Cuts are kept in memory and saved as soon as the file can be written.`);
+      this.error = why;
+      return false;
+    }
+  }
+}
+
 // ---------- EDL logger ----------
+// Record TC = line TC. Past midnight it carries on as 24:00:00:00, 24:00:01:00 … so the timeline
+// stays in order (or the timeline starts at edl.recordStart, if set). One .edl per show, with
+// 4-digit event numbers after 999 (or 999-event parts with edl.splitAt999). Each event is written
+// once, when the next cut gives it an out point; the last one at Stop. Nothing is rewritten.
 const edl = {
-  active: false, events: [], name: '', startedAt: 0,
+  active: false, events: [], name: '', startedAt: 0, txt: null, cmx: [], open: [], df: false, days: 0,
   deckFor(input) { return devices.filter(d => +runtime.vmixMap[d.c.id] === +input); },
   refDeck() { return devices.find(d => d.c.id === runtime.edlRef && d.s.online && d._tc); },
   stamp(ms) {
@@ -602,14 +661,19 @@ const edl = {
     if (off) lineTc = framesToTc(tcToFrames(lineTc, df) + off, df);
     return { lineTc, df, refStill: !!(ref && !ref.s.recording) };
   },
+  newFile(name) { const f = new LogFile(path.join(EDL_DIR, name)); this.open.push(f); return f; },
   start() {
     if (this.active) return;
-    fs.mkdirSync(EDL_DIR, { recursive: true });
     const t = new Date();
-    this.name = `${safeName(runtime.showName) || 'SHOW'}_${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}_${pad(t.getHours())}${pad(t.getMinutes())}${pad(t.getSeconds())}`;
-    this.events = []; this.active = true; this.startedAt = Date.now();
+    const stem = `${safeName(runtime.showName) || 'SHOW'}_${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}_${pad(t.getHours())}${pad(t.getMinutes())}${pad(t.getSeconds())}`;
+    let name = stem;
+    for (let i = 2; fs.existsSync(path.join(EDL_DIR, name + '.txt')); i++) name = `${stem}-${i}`; // never overwrite a log
+    this.name = name; this.events = []; this.cmx = []; this.days = 0; this.df = false;
+    this.active = true; this.startedAt = Date.now();
+    this.open = this.open.filter(f => f.unsaved); // an earlier log that still couldn't be saved keeps retrying
+    this.txt = this.newFile(name + '.txt');
     const ref = this.refDeck();
-    fs.writeFileSync(this.txtPath(), [
+    this.txt.add([
       `EDIT LOG — ${runtime.showName}`,
       `Started ${t.toLocaleString()}`,
       `Line TC source: ${ref ? ref.c.name + ' timecode' : 'computer time of day'}${runtime.edlOffset ? `  (offset ${runtime.edlOffset} frames)` : ''}`,
@@ -621,24 +685,58 @@ const edl = {
       ['#', 'TIME OF DAY ', 'LINE TC    ', 'ISO TC     ', 'vMIX', 'vMIX INPUT TITLE        ', 'ISO DECK(S)'].join('\t'),
       '',
     ].join('\r\n'));
-    log(`EDL: logging to ${this.txtPath()}`);
+    log(`EDL: logging to ${this.txt.file}`);
     if (vmix && vmix.program) this.onCut(vmix.program, Date.now(), true);
   },
   stop() {
     if (!this.active) return;
     const now = Date.now();
     this.active = false;
-    fs.appendFileSync(this.txtPath(), `\r\nEND\t${new Date(now).toTimeString().slice(0, 8)}\t${this.stamp(now).lineTc}\r\n`);
-    this.writeCmx(now);
-    log(`EDL: stopped (${this.events.length} events)`);
+    const { lineTc } = this.stamp(now);
+    const last = this.events[this.events.length - 1];
+    if (last) this.writeEvent(last, this.place(lineTc).abs);
+    this.txt.add(`\r\nEND\t${new Date(now).toTimeString().slice(0, 8)}\t${lineTc}\r\n`);
+    const unsaved = this.open.filter(f => f.unsaved).map(f => f.name);
+    log(`EDL: stopped (${this.events.length} events)${unsaved.length ? `. NOT SAVED YET: ${unsaved.join(', ')}; still retrying` : ''}`);
   },
-  txtPath() { return path.join(EDL_DIR, this.name + '.txt'); },
+  flushAll() { for (const f of this.open) f.flush(); },
+  // at shutdown, anything still unsaved goes into a _recovered copy, so nothing is lost
+  rescue() {
+    for (const f of this.open) {
+      if (f.flush()) continue;
+      const copy = f.name.replace(/\.(txt|edl)$/, '_recovered.$1');
+      const where = [path.join(path.dirname(f.file), copy), path.join(__dirname, copy)].find(p => { try { fs.writeFileSync(p, f.text); return true; } catch { return false; } });
+      log(where ? `EDL: ${f.name} could not be saved; a full copy is in ${where}` : `EDL: ${f.name} COULD NOT BE SAVED ANYWHERE`);
+    }
+  },
+  // position on the EDL timeline, in frames: line TC, counting on past midnight
+  place(lineTc) {
+    const DAY = dayFrames(this.df), prev = this.events[this.events.length - 1];
+    let abs = tcToFrames(lineTc, this.df) + this.days * DAY, midnight = false;
+    if (prev && abs < prev.abs - DAY / 2) { this.days++; abs += DAY; midnight = true; }
+    if (prev && abs < prev.abs && prev.abs - abs <= NOM) abs = prev.abs; // a frame of jitter backwards: hold still
+    return { abs, midnight };
+  },
+  recPos(abs) { return REC_START ? tcToFrames(REC_START, this.df) + abs - this.events[0].abs : abs; },
+  part(n) { return SPLIT ? Math.ceil(n / 999) : 1; },
+  cmxFor(n) {
+    const k = this.part(n);
+    if (!this.cmx[k - 1]) {
+      const f = this.cmx[k - 1] = this.newFile(`${this.name}${SPLIT ? '_part' + pad(k, 2) : ''}.edl`);
+      f.add(`TITLE: ${safeName(runtime.showName) || 'SHOW'}${SPLIT ? ' PART ' + pad(k, 2) : ''}\r\nFCM: ${this.df ? 'DROP FRAME' : 'NON-DROP FRAME'}\r\n\r\n`);
+      if (k > 1) log(`EDL: part ${pad(k - 1, 2)} complete (999 events), now writing ${f.name}`);
+    }
+    return this.cmx[k - 1];
+  },
   onCut(input, at, initial = false) {
     if (!this.active) return;
     const decks = this.deckFor(input);
     const { lineTc, refStill } = this.stamp(at);
+    if (!this.events.length) this.df = isDf(lineTc);
+    const { abs, midnight } = this.place(lineTc);
+    const prev = this.events[this.events.length - 1];
     const ev = {
-      n: this.events.length + 1, at, input, title: vmix ? vmix.title(input) : `Input ${input}`,
+      n: this.events.length + 1, at, abs, input, title: vmix ? vmix.title(input) : `Input ${input}`,
       lineTc, decks: decks.map(d => ({ id: d.c.id, name: d.c.name, label: runtime.labels[d.c.id] || '', tc: d.tcAt(at), recording: d.s.recording })),
     };
     this.events.push(ev);
@@ -646,37 +744,98 @@ const edl = {
     const tod = `${t.toTimeString().slice(0, 8)}.${pad(t.getMilliseconds(), 3)}`;
     const p = ev.decks[0];
     const deckTxt = ev.decks.length ? ev.decks.map(d => d.name + (d.label ? ` [${d.label}]` : '') + (d.recording ? '' : ' (NOT RECORDING)')).join(', ') : '— no ISO —';
-    fs.appendFileSync(this.txtPath(), [pad(ev.n, 3), tod, lineTc, (p && p.tc) || '--:--:--:--', String(input).padStart(4), ev.title.padEnd(24), deckTxt + (refStill ? '   [line TC deck not rolling]' : '')].join('\t') + '\r\n');
-    this.writeCmx(null);
-    if (!initial) log(`EDL ${pad(ev.n, 3)}: vMix ${input} ${ev.title} → ${deckTxt}`);
+    let txt = '';
+    if (midnight) txt += `-- MIDNIGHT${REC_START ? '' : ': in the .edl, record timecode carries on past 23:59:59:29 as 24:00:00:00 and up'}\r\n`;
+    if (SPLIT && ev.n % 999 === 1 && ev.n > 1) txt += `-- EDL PART ${pad(this.part(ev.n), 2)} STARTS: cut ${pad(ev.n, 4)} is event 001 in ${this.name}_part${pad(this.part(ev.n), 2)}.edl\r\n`;
+    txt += [pad(ev.n, 4), tod, lineTc, (p && p.tc) || '--:--:--:--', String(input).padStart(4), ev.title.padEnd(24), deckTxt + (refStill ? '   [line TC deck not rolling]' : '')].join('\t') + '\r\n';
+    this.txt.add(txt);
+    if (prev) this.writeEvent(prev, abs); // the previous cut now has its out point
+    this.cmxFor(ev.n);                    // the .edl (or a new part) exists from its first cut
+    if (!initial) log(`EDL ${pad(ev.n, 4)}: vMix ${input} ${ev.title} → ${deckTxt}`);
+    if (midnight) log(`EDL: passed midnight; record timecode carries on as ${framesToTcLong(this.recPos(abs), this.df)}`);
   },
-  // CMX 3600: record TC = line timecode, source TC = ISO deck timecode; rewritten on every cut
-  writeCmx(endAt) {
-    if (!this.events.length) return;
-    const df = isDf(this.events[0].lineTc);
-    const out = [`TITLE: ${safeName(runtime.showName) || 'SHOW'}`, `FCM: ${df ? 'DROP FRAME' : 'NON-DROP FRAME'}`, ''];
-    const lastOut = this.stamp(endAt || Date.now()).lineTc;
-    this.events.forEach((e, i) => {
-      const recIn = tcToFrames(e.lineTc, df);
-      const recOut = i + 1 < this.events.length ? tcToFrames(this.events[i + 1].lineTc, df) : tcToFrames(lastOut, df);
-      const dur = Math.max(1, recOut - recIn);
-      const p = e.decks[0];
-      const reel = p ? safeName(p.name).replace(/_/g, '').slice(0, 8) || 'AX' : 'AX';
-      const srcIn = p && p.tc ? tcToFrames(p.tc, df) : recIn;
-      out.push(`${pad(i + 1, 3)}  ${reel.padEnd(8)} V     C        ${framesToTc(srcIn, df)} ${framesToTc(srcIn + dur, df)} ${framesToTc(recIn, df)} ${framesToTc(recIn + dur, df)}`);
-      out.push(`* FROM CLIP NAME: ${p ? p.name : 'vMix ' + e.input}`);
-      out.push(`* COMMENT: vMix input ${e.input} ${e.title}${p ? '' : ' (no ISO recording)'}${e.decks.length > 1 ? ' — also on ' + e.decks.slice(1).map(d => d.name).join(', ') : ''}`);
-      out.push('');
-    });
-    fs.writeFileSync(path.join(EDL_DIR, this.name + '.edl'), out.join('\r\n'));
+  // CMX 3600: record TC = line TC, source TC = ISO deck TC. Up to 999 the event number is 3 digits
+  // and two spaces; from 1000 it's 4 digits and one space, so every other column stays in place.
+  writeEvent(e, endAbs) {
+    const df = this.df, dur = endAbs - e.abs;
+    if (dur < 1) return; // cut away again within the same frame: nothing to put on the timeline
+    const recIn = this.recPos(e.abs), p = e.decks[0];
+    const reel = p ? safeName(p.name).replace(/_/g, '').slice(0, 8) || 'AX' : 'AX';
+    const srcIn = p && p.tc ? tcToFrames(p.tc, df) : recIn;
+    const num = SPLIT ? (e.n - 1) % 999 + 1 : e.n;
+    const tc = f => framesToTcLong(f, df);
+    this.cmxFor(e.n).add([
+      `${num < 1000 ? pad(num, 3) + '  ' : pad(num, 4) + ' '}${reel.padEnd(8)} V     C        ${tc(srcIn)} ${tc(srcIn + dur)} ${tc(recIn)} ${tc(recIn + dur)}`,
+      `* FROM CLIP NAME: ${p ? p.name : 'vMix ' + e.input}`,
+      `* COMMENT: ${SPLIT ? `CUT ${pad(e.n, 4)}: ` : ''}vMix input ${e.input} ${e.title}${p ? '' : ' (no ISO recording)'}${e.decks.length > 1 ? ' — also on ' + e.decks.slice(1).map(d => d.name).join(', ') : ''}`,
+      '', '',
+    ].join('\r\n'));
   },
   info() {
+    const bad = this.open.find(f => f.error), cur = this.cmx[this.cmx.length - 1];
     return {
       active: this.active, name: this.name, startedAt: this.startedAt, count: this.events.length,
+      edlFile: cur ? cur.name : this.name ? `${this.name}${SPLIT ? '_part01' : ''}.edl` : '',
+      saveError: bad ? `${bad.name}: ${bad.error}` : '',
       recent: this.events.slice(-15).reverse().map(e => ({ n: e.n, at: e.at, input: e.input, title: e.title, lineTc: e.lineTc, decks: e.decks })),
     };
   },
 };
+setInterval(() => edl.flushAll(), 3000);
+
+// ---------- EDL file list (grouped by show) and .zip downloads ----------
+const showOf = f => f.replace(/\.(txt|edl)$/, '').replace(/_recovered$/, '').replace(/_part\d+$/, '');
+const cutCache = new Map();
+function cutCount(file) { // cuts in a .txt log, re-counted only when the file changes
+  const st = fs.statSync(file), k = `${st.size}:${st.mtimeMs}`, c = cutCache.get(file);
+  if (c && c.k === k) return c.n;
+  const n = (fs.readFileSync(file, 'latin1').match(/^\d+\t/gm) || []).length;
+  cutCache.set(file, { k, n });
+  return n;
+}
+function edlShows() {
+  let names = [];
+  try { names = fs.readdirSync(EDL_DIR).filter(f => /\.(txt|edl)$/.test(f)); } catch { return []; }
+  const shows = new Map();
+  for (const name of names) {
+    let st; try { st = fs.statSync(path.join(EDL_DIR, name)); } catch { continue; }
+    const base = showOf(name);
+    if (!shows.has(base)) shows.set(base, { base, mtime: 0, cuts: null, active: false, files: [] });
+    const s = shows.get(base), part = name.match(/_part(\d+)/);
+    s.files.push({ name, size: st.size, mtime: st.mtimeMs, kind: name.slice(-3), part: part ? +part[1] : null, recovered: /_recovered\./.test(name) });
+    s.mtime = Math.max(s.mtime, st.mtimeMs);
+  }
+  for (const s of shows.values()) {
+    s.files.sort((a, b) => (a.kind === 'txt' ? 0 : 1) - (b.kind === 'txt' ? 0 : 1) || (a.part || 0) - (b.part || 0) || a.recovered - b.recovered);
+    const txt = s.files.find(f => f.kind === 'txt' && !f.recovered);
+    s.active = edl.active && s.base === edl.name;
+    try { s.cuts = s.base === edl.name ? edl.events.length : txt ? cutCount(path.join(EDL_DIR, txt.name)) : null; } catch {}
+  }
+  return [...shows.values()].sort((a, b) => b.mtime - a.mtime);
+}
+// minimal .zip writer: deflate from Node's built-in zlib, so still no dependencies
+const CRC = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+const crc32 = buf => { let c = 0xffffffff; for (const b of buf) c = CRC[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+function zipFiles(files) {
+  const local = [], central = [];
+  let offset = 0;
+  for (const f of files) {
+    const name = Buffer.from(f.name), packed = zlib.deflateRawSync(f.data), crc = crc32(f.data), t = new Date(f.mtime || Date.now());
+    const time = (t.getHours() << 11) | (t.getMinutes() << 5) | (t.getSeconds() >> 1);
+    const date = ((t.getFullYear() - 1980) << 9) | ((t.getMonth() + 1) << 5) | t.getDate();
+    const h = Buffer.alloc(30);
+    h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt16LE(8, 8); h.writeUInt16LE(time, 10); h.writeUInt16LE(date, 12);
+    h.writeUInt32LE(crc, 14); h.writeUInt32LE(packed.length, 18); h.writeUInt32LE(f.data.length, 22); h.writeUInt16LE(name.length, 26);
+    const c = Buffer.alloc(46);
+    c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6); c.writeUInt16LE(8, 10); c.writeUInt16LE(time, 12); c.writeUInt16LE(date, 14);
+    c.writeUInt32LE(crc, 16); c.writeUInt32LE(packed.length, 20); c.writeUInt32LE(f.data.length, 24); c.writeUInt16LE(name.length, 28); c.writeUInt32LE(offset, 42);
+    local.push(h, name, packed); central.push(c, name);
+    offset += 30 + name.length + packed.length;
+  }
+  const dir = Buffer.concat(central), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10); end.writeUInt32LE(dir.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...local, dir, end]);
+}
 
 // ---------- demo simulators ----------
 class Sim extends Device {
@@ -823,9 +982,17 @@ const server = http.createServer(async (req, res) => {
       if (url === '/api/cmd') return json(res, 200, { results: await runCommand(b) });
     }
     if (url === '/api/edl/files') {
-      let files = [];
-      try { files = fs.readdirSync(EDL_DIR).filter(f => /\.(txt|edl)$/.test(f)).map(f => ({ name: f, size: fs.statSync(path.join(EDL_DIR, f)).size, mtime: fs.statSync(path.join(EDL_DIR, f)).mtimeMs })).sort((a, b) => b.mtime - a.mtime); } catch {}
-      return json(res, 200, { folder: EDL_DIR, files });
+      const shows = edlShows();
+      return json(res, 200, { folder: EDL_DIR, shows: shows.slice(0, 25), more: Math.max(0, shows.length - 25) });
+    }
+    if (url.startsWith('/edl-zip/')) { // everything for one show in one download
+      const base = path.basename(url.slice(9)).replace(/\.zip$/, '');
+      const show = /^[A-Za-z0-9_-]+$/.test(base) && edlShows().find(s => s.base === base);
+      if (!show) { res.writeHead(404); return res.end(); }
+      edl.flushAll();
+      const buf = zipFiles(show.files.map(f => ({ name: f.name, mtime: f.mtime, data: fs.readFileSync(path.join(EDL_DIR, f.name)) })));
+      res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': buf.length, 'Content-Disposition': `attachment; filename="${base}.zip"` });
+      return res.end(buf);
     }
     if (url.startsWith('/edl/')) {
       const f = path.basename(url.slice(5));
@@ -840,6 +1007,7 @@ const server = http.createServer(async (req, res) => {
   } catch (e) { json(res, 400, { error: e.message }); }
 }).listen(cfg.httpPort || 3000, () => {
   log(`${cfg.title || 'Record monitor'} ${DEMO ? '(DEMO MODE) ' : ''}${DEBUG ? '(DEBUG) ' : ''}— monitor http://localhost:${cfg.httpPort || 3000}   control http://localhost:${cfg.httpPort || 3000}/control  (${devices.length} devices${vmix ? ', vMix' : ''})`);
+  if (SPLIT || REC_START) log(`EDL: ${[SPLIT && 'split into 999-event parts', REC_START && `timeline starts at ${REC_START}`].filter(Boolean).join(', ')}`);
 });
 server.on('error', e => {
   if (e.code === 'EADDRINUSE') { console.error(`\nPort ${cfg.httpPort || 3000} is already in use — the monitor is probably already running in another window. Close that one first.\n`); process.exit(1); }
@@ -847,5 +1015,5 @@ server.on('error', e => {
 });
 
 // close sessions cleanly on Ctrl+C: finish the EDL, free the TASCAM's telnet slot
-const shutdown = () => { try { edl.stop(); } catch {} devices.forEach(d => d.stop && d.stop()); if (vmix) vmix.stop(); setTimeout(() => process.exit(0), 200); };
+const shutdown = () => { try { edl.stop(); } catch {} try { edl.rescue(); } catch {} devices.forEach(d => d.stop && d.stop()); if (vmix) vmix.stop(); setTimeout(() => process.exit(0), 200); };
 process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);

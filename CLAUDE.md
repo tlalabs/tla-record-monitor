@@ -35,7 +35,12 @@ node server.js --demo                  everything simulated, including vMix
 node server.js --debug                 print raw TASCAM / vMix traffic
 node tools/mock-devices.js             mock HyperDecks, TASCAM and vMix on 127.0.0.1
 node server.js tools/mock-config.json  the real drivers against those mocks (port 3009)
+node tools/mock-devices.js --tc 23:58:00:00   mock deck timecode starts there (midnight tests)
+node tools/check-edl.js tools/mock-edl         check the newest show's .txt and .edl
 ```
+
+In the mock-devices window, `fast 3000` + Enter makes the mock vMix cut 3,000 times, 80 ms
+apart, then hold still (`auto` resumes normal cutting). Start logging first.
 
 Pages: `/` monitor, `/control` control. Ctrl+C shuts down cleanly (closes the EDL, logs out of the TASCAM).
 
@@ -55,16 +60,27 @@ Pages: `/` monitor, `/control` control. Ctrl+C shuts down cleanly (closes the ED
   - `Reaper`: REAPER web interface, `GET /_/TRANSPORT`, record `/_/1013`, stop `/_/1016`.
   - `VMix`: vMix TCP API on 8099. `SUBSCRIBE ACTS` for program changes, `XMLTEXT vmix/active` polled
     every 500 ms as a backstop, `XML` every 5 s for input titles.
-  - `edl`: the EDL logger. Writes a `.txt` cut list (appended per cut) and a CMX 3600 `.edl`.
+  - `LogFile`: every EDL file write. Append-only; a failed write never throws (it would crash the
+    server from inside the vMix socket handler): the text waits in memory, is retried on the next
+    cut and every 3 s, and `edl.rescue()` writes `_recovered` copies at shutdown.
+  - `edl`: the EDL logger. Appends to a `.txt` cut list and a CMX 3600 `.edl`; each .edl event is
+    written once, when the next cut sets its out point (the last one at Stop). One file by default,
+    4-digit event numbers from 1000 (one space after, so the other columns don't move);
+    `edl.splitAt999` writes 999-event parts instead. Record TC = line TC, counted on past midnight
+    as 24:00:00:00+ (`place()`); `edl.recordStart` starts the timeline at a fixed TC instead.
+  - `edlShows()` / `zipFiles()`: the EDL file list grouped by show, and its .zip download (deflate
+    from Node's own zlib).
   - `Sim` / `SimVMix`: demo-mode simulators.
-  - HTTP server: `/events` (server-sent events, full snapshot 4×/s), `/api/*` endpoints.
+  - HTTP server: `/events` (server-sent events, full snapshot 4×/s), `/api/*` endpoints,
+    `/edl/<file>`, `/edl-zip/<show>.zip`.
 - `public/index.html`: monitor page. Rebuilt from the snapshot on every update.
 - `public/control.html`: control page. The table is built once and updated in place, so typing in
   a field isn't wiped by the 4×/s updates. Keep that property for any new inputs.
 - `config.example.json`: config template. The user's real `config.json` is not in git.
 - `runtime-state.json` (created at run time): armed, bypass, show name, deck names, source labels,
   vMix mapping, clip prefixes, EDL reference deck and offset.
-- `tools/`: mock devices and their config. Mock output goes to `tools/mock-edl/`.
+- `tools/`: mock devices and their config (mock output goes to `tools/mock-edl/`), and
+  `check-edl.js`, which checks a show's .txt and .edl against each other (read-only).
 
 ## Conventions
 
@@ -76,6 +92,11 @@ Pages: `/` monitor, `/control` control. Ctrl+C shuts down cleanly (closes the ED
 - The user runs Windows. Give command-prompt instructions, not bash.
 - After any change: `node --check server.js`, run demo mode, run against the mocks, and look at the
   pages. Use a headless browser for screenshots if one is installed; otherwise ask the user to look.
+- Run demo mode with a config file in another folder (a copy of `config.example.json` in a temp
+  folder). `node server.js --demo` on its own loads the real `config.json` and saves any change
+  made in demo into the real `runtime-state.json`, and puts demo logs in the real `edl` folder.
+- EDL files are written only through `LogFile`. Nothing that can throw may run in the cut path
+  (`VMix.setProgram` → `edl.onCut`): an exception there stops the whole server mid-show.
 
 ## Verified vs unverified
 
@@ -92,5 +113,5 @@ disconnected repeatedly (fixed in v2.1 by the login sequence above, but not yet 
 
 ## Known limits being fixed in v3
 
-See `NEXT_VERSION.md`. Most urgent: CMX 3600 event numbers are three digits, so the `.edl` is
-invalid past 999 cuts, and shows run 1,000–2,500+.
+See `NEXT_VERSION.md`. Item 1 (EDL past 999 cuts, and past midnight) is done in code; its
+Resolve and Premiere import checks on the real kit are still open.

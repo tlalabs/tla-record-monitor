@@ -84,13 +84,21 @@
   .cuts { max-height: 340px; overflow: auto; border-top: 1px solid var(--line); }
   .cuts table { table-layout: fixed; }
   .cuts td { font: 11.5px var(--mono); padding: 5px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .cuts td:nth-child(1) { width: 34px; } .cuts td:nth-child(2) { width: 76px; } .cuts td:nth-child(3) { width: 92px; }
+  .cuts td:nth-child(1) { width: 52px; } .cuts td:nth-child(2) { width: 76px; } .cuts td:nth-child(3) { width: 92px; }
   .cuts td:nth-child(5) { width: 150px; }
   .cuts td.t { color: var(--muted); }
   .cuts td.noiso { color: var(--dim); }
   .cuts tr:first-child td { color: var(--text); background: #1d1416; }
-  .files { padding: 10px 14px; border-top: 1px solid var(--line); font: 12px var(--mono); display: grid; gap: 4px; max-height: 180px; overflow: auto; }
+  .files { padding: 10px 14px; border-top: 1px solid var(--line); font: 12px var(--mono); display: grid; gap: 8px; max-height: 260px; overflow: auto; }
   .files a { color: #8fb4ff; text-decoration: none; } .files a:hover { text-decoration: underline; }
+  .files .show { display: grid; gap: 3px; padding-bottom: 7px; border-bottom: 1px solid #1c2027; }
+  .files .show:last-child { border-bottom: 0; }
+  .files .sh { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .files .sh b { color: var(--text); font-weight: 600; word-break: break-all; }
+  .files .sh .zip { margin-left: auto; white-space: nowrap; }
+  .files .fl { display: flex; gap: 14px; flex-wrap: wrap; padding-left: 2px; }
+  .files .live { color: var(--rec); }
+  .savebad { background: #2a1a08; border: 1px solid #f5a300; color: var(--warn); padding: 10px 12px; border-radius: 6px; font-size: 13px; line-height: 1.45; }
   .hint { font-size: 12px; color: var(--dim); line-height: 1.45; }
 
   dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line-2); border-radius: 12px; padding: 0; width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 40px); }
@@ -169,6 +177,7 @@
       </div>
       <button class="bigbtn" id="edlBtn">Start logging</button>
       <div class="edl-file" id="edlFile"></div>
+      <div class="savebad" id="edlSave" hidden></div>
       <div class="hint">Map each ISO deck to its vMix input in the Devices table. Decks with no input (line cut, graphics, delays, duplicates) are simply left out. Every cut is written to a .txt log and a CMX 3600 .edl as it happens.</div>
     </div>
     <div class="cuts"><table><tbody id="cuts"></tbody></table></div>
@@ -475,16 +484,23 @@ function renderEdl() {
   const b = $('edlBtn');
   b.textContent = e.active ? `■ Stop logging  (${e.count} cut${e.count === 1 ? '' : 's'})` : '● Start logging';
   b.className = 'bigbtn ' + (e.active ? 'stop' : 'rec');
-  $('edlFile').textContent = e.name ? `${e.active ? 'Writing' : 'Last log'}: ${e.name}.txt / .edl` : '';
+  $('edlFile').textContent = e.name ? `${e.active ? 'Writing' : 'Last log'}: ${e.name}.txt / ${e.edlFile}` : '';
+  $('edlSave').hidden = !e.saveError;
+  if (e.saveError) $('edlSave').innerHTML = `<b>EDL NOT SAVING</b> — ${esc(e.saveError)}.<br>No cuts are lost: they're kept in memory and saved as soon as the file can be written.`;
   $('cuts').innerHTML = e.recent.map(c => {
     const p = c.decks[0];
-    return `<tr><td>${String(c.n).padStart(3, '0')}</td><td class="t">${new Date(c.at).toLocaleTimeString([], { hour12: false })}</td><td>${esc(c.lineTc)}</td><td>${esc(c.input)} ${esc(c.title)}</td><td class="${p ? '' : 'noiso'}">${p ? esc(c.decks.map(d => d.name).join(', ')) + ' ' + esc(p.tc || '') : 'no ISO'}</td></tr>`;
+    return `<tr><td>${String(c.n).padStart(4, '0')}</td><td class="t">${new Date(c.at).toLocaleTimeString([], { hour12: false })}</td><td>${esc(c.lineTc)}</td><td>${esc(c.input)} ${esc(c.title)}</td><td class="${p ? '' : 'noiso'}">${p ? esc(c.decks.map(d => d.name).join(', ')) + ' ' + esc(p.tc || '') : 'no ISO'}</td></tr>`;
   }).join('');
 }
 async function loadFiles() {
   try {
     const r = await fetch('/api/edl/files').then(r => r.json());
-    $('files').innerHTML = r.files.length ? r.files.slice(0, 30).map(f => `<a href="/edl/${encodeURIComponent(f.name)}">${esc(f.name)}</a>`).join('') : '<span class="hint">No logs yet. Files are saved in the edl folder next to config.json.</span>';
+    const label = f => (f.kind === 'txt' ? 'Log .txt' : f.part ? 'EDL part ' + String(f.part).padStart(2, '0') : 'EDL .edl') + (f.recovered ? ' (recovered copy)' : '');
+    $('files').innerHTML = r.shows.length ? r.shows.map(s => `<div class="show">
+      <div class="sh"><b>${esc(s.base)}</b><span class="hint">${s.cuts == null ? '' : s.cuts + (s.cuts === 1 ? ' cut' : ' cuts')}${s.active ? ' <span class="live">● logging</span>' : ''}</span><a class="zip" href="/edl-zip/${encodeURIComponent(s.base)}.zip">Download all (.zip)</a></div>
+      <div class="fl">${s.files.map(f => `<a href="/edl/${encodeURIComponent(f.name)}" title="${esc(f.name)}">${esc(label(f))}</a>`).join('')}</div>
+    </div>`).join('') + (r.more ? `<span class="hint">${r.more} older log${r.more === 1 ? '' : 's'} in ${esc(r.folder)}</span>` : '')
+      : '<span class="hint">No logs yet. Files are saved in the edl folder next to config.json.</span>';
   } catch {}
 }
 

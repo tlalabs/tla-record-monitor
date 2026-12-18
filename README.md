@@ -38,6 +38,8 @@ Your existing `config.json` keeps working. Add these to it (see `config.example.
 - `vmix.host`: the vMix machine's IP address. The TCP API on port 8099 is always on; nothing to enable.
 - `edl.fps`: your show frame rate. `dropFrame`: `true`/`false`, or `null` to detect it from
   the decks' timecode (`;` means drop frame).
+- `edl.splitAt999` and `edl.recordStart` are optional; leave them out unless your NLE needs them
+  (see *Long shows* and *Past midnight* below).
 - `allowFormat`: set to `false` to disable formatting from this tool entirely (for example,
   on a laptop at the client's desk).
 
@@ -85,10 +87,11 @@ Select devices with the checkboxes (or All / Video / Audio), then:
    *Computer time of day*, the PC's clock is used, which only matches if your decks are on
    time-of-day timecode and the PC's clock is accurate.
 3. Press **Start logging** before the show; press **Stop logging** after. Every program change
-   in vMix is written immediately, so nothing is lost if the PC crashes.
+   in vMix goes into the .txt immediately, and into the .edl as soon as the next cut gives it an
+   out point. If the PC crashes, the .txt has every cut and the .edl has all but the shot on air.
 
-Two files are written to the `edl` folder next to `config.json` (also downloadable from the
-Control page):
+Two files are written to the `edl` folder next to `config.json`. The Control page lists each
+show's files together, with its cut count and a **Download all (.zip)** link:
 
 - **`SHOW_date_time.txt`**: a readable cut list: time of day, line timecode, the ISO deck's
   own timecode at the cut, vMix input number and title, and which deck(s) hold that camera.
@@ -96,6 +99,33 @@ Control page):
 - **`SHOW_date_time.edl`**: CMX 3600 for Resolve / Premiere / Avid. Record timecode = line
   timecode, source timecode = ISO deck timecode, reel = deck name (`HD01`, `HD02`…), and
   unmapped inputs come in as AX events with a comment.
+
+**Long shows.** The .edl stays one file all show. Events 001–999 are standard CMX 3600; from
+cut 1000 the event number has four digits (`1000 HD01 …`) and every other column stays in its
+usual place. Strict CMX 3600 stops at 999, so check your NLE takes a long file before show day.
+If it doesn't, add `"splitAt999": true` to the `edl` section of config.json: the .edl is then
+written as `SHOW_date_time_part01.edl`, `_part02.edl` …, 999 events each, numbered 001–999,
+lining up end to end on one timeline. Each event's comment gives its cut number in the .txt
+(`CUT 1000:`), and the .txt marks where each part starts.
+
+**Past midnight.** Record timecode follows line timecode, so when line timecode passes midnight
+the .edl carries on as 24:00:00:00, 24:00:01:00 … to keep the timeline in order. The .txt marks
+the spot with a MIDNIGHT line. If your NLE won't take timecode past 24 hours, add
+`"recordStart": "01:00:00:00"` to the `edl` section: the timeline then starts at 01:00:00:00
+at the first cut and runs on from there, and line timecode stays in the .txt. ISO clips that
+were themselves recorded across midnight on time-of-day timecode may not relink in Resolve
+whatever the EDL says; test that on the kit.
+
+**If a log can't be saved** (open in Excel, network folder gone, disk full), logging carries on.
+Every cut is kept in memory and saved as soon as the file can be written; meanwhile the Control
+page shows **EDL NOT SAVING** with the reason, and the monitor's EDL pill turns amber. If it
+still can't be saved when the monitor is closed with Ctrl+C, a full copy is written next to it
+as `…_recovered.txt` / `…_recovered.edl`. Excel can lock a file it has open, so during the show
+open a downloaded copy, or use Notepad.
+
+**Checking a log.** `node tools/check-edl.js edl` checks the newest show in the `edl` folder:
+the .txt numbering, the .edl layout, that every event starts where the last one ends, and that
+the .edl's timecodes match the .txt. It only reads the files.
 
 **Accuracy.** Deck timecode is read four times a second and projected forward to the moment
 vMix reports the cut, so expect each event to be within a frame or two. vMix also takes a

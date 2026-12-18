@@ -1,0 +1,186 @@
+{
+  "title": "WPT RECORD MONITOR",
+  "showName": "WPT",
+  "httpPort": 3000,
+  "pollMs": 250,
+  "slowPollMs": 5000,
+  "timeoutMs": 4000,
+  "startArmed": true,
+  "allowFormat": true,
+  "warnings": {
+    "lowRemainingMinutes": 30,
+    "criticalRemainingMinutes": 10,
+    "staleTimecodeSeconds": 3
+  },
+  "vmix": {
+    "host": "192.168.10.50",
+    "port": 8099
+  },
+  "edl": {
+    "fps": 29.97,
+    "dropFrame": null,
+    "folder": "edl"
+  },
+  "devices": [
+    {
+      "id": "hd01",
+      "name": "HD 01",
+      "type": "hyperdeck",
+      "host": "192.168.10.101",
+      "port": 9993,
+      "group": "Video",
+      "vmixInput": 1
+    },
+    {
+      "id": "hd02",
+      "name": "HD 02",
+      "type": "hyperdeck",
+      "host": "192.168.10.102",
+      "port": 9993,
+      "group": "Video",
+      "vmixInput": 2
+    },
+    {
+      "id": "hd03",
+      "name": "HD 03",
+      "type": "hyperdeck",
+      "host": "192.168.10.103",
+      "port": 9993,
+      "group": "Video",
+      "vmixInput": 3
+    },
+    {
+      "id": "hd04",
+      "name": "HD 04",
+      "type": "hyperdeck",
+      "host": "192.168.10.104",
+      "port": 9993,
+      "group": "Video",
+      "vmixInput": 4
+    },
+    {
+      "id": "hd05",
+      "name": "HD 05",
+      "type": "hyperdeck",
+      "host": "192.168.10.105",
+      "port": 9993,
+      "group": "Video",
+      "vmixInput": 5
+    },
+    {
+      "id": "hd06",
+      "name": "HD 06",
+      "type": "hyperdeck",
+      "host": "192.168.10.106",
+      "port": 9993,
+      "group": "Video",
+      "vmixInput": 6
+    },
+    {
+      "id": "hd07",
+      "name": "HD 07",
+      "type": "hyperdeck",
+      "host": "192.168.10.107",
+      "port": 9993,
+      "group": "Video",
+      "vmixInput": 7
+    },
+    {
+      "id": "hd08",
+      "name": "HD 08",
+      "type": "hyperdeck",
+      "host": "192.168.10.108",
+      "port": 9993,
+      "group": "Video",
+      "vmixInput": 8
+    },
+    {
+      "id": "hd09",
+      "name": "HD 09",
+      "type": "hyperdeck",
+      "host": "192.168.10.109",
+      "port": 9993,
+      "group": "Video"
+    },
+    {
+      "id": "hd10",
+      "name": "HD 10",
+      "type": "hyperdeck",
+      "host": "192.168.10.110",
+      "port": 9993,
+      "group": "Video"
+    },
+    {
+      "id": "hd11",
+      "name": "HD 11",
+      "type": "hyperdeck",
+      "host": "192.168.10.111",
+      "port": 9993,
+      "group": "Video"
+    },
+    {
+      "id": "hd12",
+      "name": "HD 12",
+      "type": "hyperdeck",
+      "host": "192.168.10.112",
+      "port": 9993,
+      "group": "Video"
+    },
+    {
+      "id": "hd13",
+      "name": "HD 13",
+      "type": "hyperdeck",
+      "host": "192.168.10.113",
+      "port": 9993,
+      "group": "Video"
+    },
+    {
+      "id": "hd14",
+      "name": "HD 14",
+      "type": "hyperdeck",
+      "host": "192.168.10.114",
+      "port": 9993,
+      "group": "Video"
+    },
+    {
+      "id": "hd15",
+      "name": "HD 15",
+      "type": "hyperdeck",
+      "host": "192.168.10.115",
+      "port": 9993,
+      "group": "Video"
+    },
+    {
+      "id": "hd16",
+      "name": "HD 16",
+      "type": "hyperdeck",
+      "host": "192.168.10.116",
+      "port": 9993,
+      "group": "Video"
+    },
+    {
+      "id": "tascam",
+      "name": "TASCAM",
+      "type": "tascam",
+      "host": "192.168.10.120",
+      "port": 23,
+      "password": "DA-6400",
+      "group": "Audio"
+    },
+    {
+      "id": "reaper",
+      "name": "REAPER",
+      "type": "reaper",
+      "host": "192.168.10.130",
+      "port": 8080,
+      "group": "Audio",
+      "username": "",
+      "password": "",
+      "recordPath": "",
+      "channels": 64,
+      "sampleRate": 48000,
+      "bitDepth": 24,
+      "fps": 30
+    }
+  ]
+}

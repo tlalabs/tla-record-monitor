@@ -1,0 +1,506 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Record Control</title>
+<style>
+  :root {
+    --bg: #0b0d10; --panel: #14171c; --panel-2: #1b1f26; --line: #262b33; --line-2: #333a45;
+    --text: #e8ebef; --muted: #8a93a0; --dim: #59616c;
+    --rec: #e5242f; --ok: #1fbf6a; --warn: #f5a300; --danger: #ff4d4d;
+    --mono: "JetBrains Mono", "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+    --sans: "Inter", "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 14px var(--sans); }
+  header { display: flex; align-items: center; gap: 14px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: #0e1115; position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
+  .title { font-weight: 800; letter-spacing: .14em; font-size: 15px; }
+  .title small { color: var(--rec); margin-left: 8px; }
+  .demo { font: 700 11px var(--mono); color: #140c00; background: var(--warn); padding: 3px 7px; border-radius: 3px; }
+  .spacer { flex: 1; }
+  .tabs { display: inline-flex; border: 1px solid var(--line-2, #333a45); border-radius: 8px; overflow: hidden; }
+  .tabs a { font: 800 13px var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); text-decoration: none; padding: 10px 18px; background: var(--panel-2); }
+  .tabs a + a { border-left: 1px solid var(--line-2, #333a45); }
+  .tabs a:hover { color: var(--text); }
+  .tabs a.on { background: var(--text); color: var(--bg); }
+  .nav { font: 700 12px var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); text-decoration: none; padding: 9px 12px; border-radius: 6px; border: 1px solid var(--line); }
+  .nav:hover { color: var(--text); }
+  #showName { width: 380px; max-width: 46vw; }
+  .showsafe { font: 600 12px var(--mono); color: var(--dim); white-space: nowrap; }
+  label.inline { display: flex; align-items: center; gap: 8px; font: 700 11px var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
+  input, select { font: 600 13px var(--mono); background: var(--panel-2); color: var(--text); border: 1px solid var(--line-2); border-radius: 5px; padding: 7px 9px; min-width: 0; }
+  input:focus, select:focus { outline: 2px solid #4a6fa5; outline-offset: -1px; }
+  main { padding: 16px 20px 40px; display: grid; gap: 18px; grid-template-columns: minmax(0, 1fr) 460px; align-items: start; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  section h2 { margin: 0; padding: 12px 14px; font: 800 12px var(--sans); letter-spacing: .16em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); background: #11141a; }
+  .bar .sep { width: 1px; height: 24px; background: var(--line-2); margin: 0 4px; }
+  button { font: 700 12px var(--sans); letter-spacing: .08em; text-transform: uppercase; border: 1px solid var(--line-2); background: var(--panel-2); color: var(--text); padding: 9px 13px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+  button:hover:not(:disabled) { border-color: #4a5466; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  button.small { padding: 6px 9px; font-size: 11px; color: var(--muted); }
+  button.rec { background: var(--rec); border-color: var(--rec); color: #fff; }
+  button.stop { background: #e8ebef; border-color: #e8ebef; color: #0b0d10; }
+  button.danger { border-color: #6b2424; color: var(--danger); background: #1f1012; }
+  button.danger.solid { background: var(--danger); color: #fff; border-color: var(--danger); }
+  .count { font: 600 12px var(--mono); color: var(--muted); margin-left: auto; }
+
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font: 700 10px var(--sans); letter-spacing: .14em; text-transform: uppercase; color: var(--dim); padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 6px 10px; border-bottom: 1px solid #1c2027; vertical-align: middle; }
+  tr.sel td { background: #161c26; }
+  tr:hover td { background: #171b22; }
+  td.nm { font-weight: 800; white-space: nowrap; }
+  .ren { background: none; border: 0; padding: 2px 6px; color: var(--dim); font-size: 13px; cursor: pointer; opacity: .55; letter-spacing: 0; }
+  tr:hover .ren { opacity: 1; } .ren:hover { color: var(--text); }
+  .nm input { width: 130px; padding: 4px 6px; font: 700 13px var(--sans); }
+  .rolled { font: 600 10px var(--mono); color: var(--dim); margin-left: 4px; }
+  td.tc { font: 700 14px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.mono { font: 600 12px var(--mono); color: var(--muted); white-space: nowrap; }
+  td.media { font-size: 12px; color: var(--muted); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { display: inline-block; font: 800 11px var(--mono); letter-spacing: .06em; padding: 3px 7px; border-radius: 4px; background: var(--panel-2); color: var(--muted); white-space: nowrap; }
+  .badge.rec { background: var(--rec); color: #fff; }
+  .badge.off { color: var(--warn); }
+  .pgmdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--rec); margin-left: 6px; box-shadow: 0 0 8px var(--rec); }
+  input[type=checkbox] { width: 17px; height: 17px; accent-color: #4a7fd4; }
+  td select { width: 100%; max-width: 210px; padding: 5px 6px; font-size: 12px; }
+  td input.lbl { width: 150px; padding: 5px 7px; font: 700 12px var(--sans); letter-spacing: .04em; text-transform: uppercase; background: transparent; border-color: transparent; }
+  td input.lbl:hover { border-color: var(--line-2); } td input.lbl:focus { background: var(--panel-2); border-color: var(--line-2); }
+  td input.lbl::placeholder { color: var(--dim); text-transform: none; font-weight: 600; }
+
+  .log { max-height: 160px; overflow: auto; padding: 8px 14px; font: 12px var(--mono); color: var(--muted); border-top: 1px solid var(--line); }
+  .log div { padding: 2px 0; }
+  .log .ok { color: #6fe0a2; } .log .bad { color: var(--danger); }
+  .log:empty { display: none; }
+
+  .edl-body { padding: 12px 14px; display: grid; gap: 12px; }
+  .kv { display: grid; grid-template-columns: 130px 1fr; gap: 8px 10px; align-items: center; font-size: 13px; }
+  .kv > span:nth-child(odd) { font: 700 10px var(--sans); letter-spacing: .14em; text-transform: uppercase; color: var(--dim); }
+  .vmix-pgm { font: 700 15px var(--mono); }
+  .vmix-pgm.on { color: #ff8a8f; }
+  .bigbtn { width: 100%; padding: 14px; font-size: 14px; }
+  .edl-file { font: 12px var(--mono); color: var(--muted); word-break: break-all; }
+  .cuts { max-height: 340px; overflow: auto; border-top: 1px solid var(--line); }
+  .cuts table { table-layout: fixed; }
+  .cuts td { font: 11.5px var(--mono); padding: 5px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cuts td:nth-child(1) { width: 34px; } .cuts td:nth-child(2) { width: 76px; } .cuts td:nth-child(3) { width: 92px; }
+  .cuts td:nth-child(5) { width: 150px; }
+  .cuts td.t { color: var(--muted); }
+  .cuts td.noiso { color: var(--dim); }
+  .cuts tr:first-child td { color: var(--text); background: #1d1416; }
+  .files { padding: 10px 14px; border-top: 1px solid var(--line); font: 12px var(--mono); display: grid; gap: 4px; max-height: 180px; overflow: auto; }
+  .files a { color: #8fb4ff; text-decoration: none; } .files a:hover { text-decoration: underline; }
+  .hint { font-size: 12px; color: var(--dim); line-height: 1.45; }
+
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line-2); border-radius: 12px; padding: 0; width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 40px); }
+  dialog::backdrop { background: rgba(0,0,0,.7); }
+  dialog h3 { margin: 0; padding: 16px 18px; font: 800 14px var(--sans); letter-spacing: .1em; text-transform: uppercase; border-bottom: 1px solid var(--line); }
+  dialog h3.danger { color: var(--danger); background: #1f1012; }
+  .dbody { padding: 14px 18px; display: grid; gap: 12px; overflow: auto; max-height: calc(100vh - 200px); }
+  .dfoot { display: flex; gap: 10px; justify-content: flex-end; padding: 12px 18px; border-top: 1px solid var(--line); align-items: center; }
+  .dfoot .left { margin-right: auto; }
+  .rows { display: grid; gap: 6px; }
+  .rows .r { display: grid; grid-template-columns: 90px 1fr; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid #1c2027; }
+  .skip { font: 12px var(--mono); color: var(--warn); }
+  .rows .r b { font-size: 13px; }
+  .slotline { display: grid; gap: 6px; }
+  .slot { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .slotline label { display: flex; gap: 6px; align-items: center; font: 12px var(--mono); color: var(--muted); }
+  .slotline input[type=text] { width: 130px; }
+  .warnbox { background: #2a1a08; border: 1px solid #5a3a0a; color: var(--warn); padding: 10px 12px; border-radius: 6px; font-size: 13px; line-height: 1.45; }
+  .dangerbox { background: #1f1012; border: 1px solid #5a2020; color: #ffb3b3; padding: 10px 12px; border-radius: 6px; font-size: 13px; line-height: 1.45; }
+  #fmtConfirm { width: 160px; font-size: 15px; letter-spacing: .1em; }
+
+  @media (max-width: 1250px) { main { grid-template-columns: 1fr; } }
+  @media (max-width: 700px) {
+    header, main { padding-left: 16px; padding-right: 16px; } #showName { width: 100%; max-width: none; } .showsafe { display: none; } .tabs a { padding: 8px 12px; font-size: 12px; }
+    .hide-sm { display: none; }
+    td, th { padding: 6px 6px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="title">RECORD <small>CONTROL</small></div>
+  <nav class="tabs"><a href="/">Monitor</a><a class="on" href="/control">Control</a></nav>
+  <div class="demo" id="demo" hidden>DEMO</div>
+  <label class="inline">Show <input id="showName" maxlength="40" placeholder="Show name"></label>
+  <span id="showSafe" class="showsafe" title="How the show name appears in clip and file names"></span>
+  <div class="spacer"></div>
+</header>
+
+<main>
+  <section>
+    <h2>Devices</h2>
+    <div class="bar">
+      <button class="small" data-sel="all">All</button>
+      <button class="small" data-sel="Video">Video</button>
+      <button class="small" data-sel="Audio">Audio</button>
+      <button class="small" data-sel="none">None</button>
+      <span class="sep"></span>
+      <button class="rec" id="bRoll" title="Start recording on the selected devices and start the EDL log together" style="background:#a3121b;border-color:#ff4d55;box-shadow:inset 0 0 0 1px #ff4d55">● Rec + EDL</button>
+      <button class="stop" id="bEnd" title="Stop recording on the selected devices and close the EDL log together" style="box-shadow:inset 0 0 0 2px #ff4d55">■ Stop + EDL</button>
+      <span class="sep"></span>
+      <button class="rec" id="bRec">● Record</button>
+      <button class="stop" id="bStop">■ Stop</button>
+      <span class="sep"></span>
+      <button id="bName">Name clips…</button>
+      <button class="danger" id="bFormat">Format…</button>
+      <span class="count" id="selCount">0 selected</span>
+    </div>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr><th style="width:30px"><input type="checkbox" id="selAll" aria-label="Select all"></th><th>Device</th><th>State</th><th>Timecode</th><th class="hide-sm">Remain</th><th class="hide-sm">Media</th><th class="hide-sm">Clip name</th><th>Source</th><th>vMix input</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div class="log" id="log"></div>
+  </section>
+
+  <section>
+    <h2>Edit decision list</h2>
+    <div class="edl-body">
+      <div class="kv">
+        <span>vMix</span><span id="vmixState">—</span>
+        <span>Program</span><span class="vmix-pgm" id="vmixPgm">—</span>
+        <span>Line TC from</span><select id="edlRef"></select>
+        <span>Offset (frames)</span><input id="edlOffset" type="number" min="-300" max="300" step="1" style="width:90px">
+      </div>
+      <button class="bigbtn" id="edlBtn">Start logging</button>
+      <div class="edl-file" id="edlFile"></div>
+      <div class="hint">Map each ISO deck to its vMix input in the Devices table. Decks with no input (line cut, graphics, delays, duplicates) are simply left out. Every cut is written to a .txt log and a CMX 3600 .edl as it happens.</div>
+    </div>
+    <div class="cuts"><table><tbody id="cuts"></tbody></table></div>
+    <div class="files" id="files"></div>
+  </section>
+</main>
+
+<dialog id="dName">
+  <h3>Name clips</h3>
+  <div class="dbody">
+    <label class="inline">Template <input id="nameTpl" style="flex:1" value="{show}_{deck}"></label>
+    <div class="hint">Tokens: {show} {deck} {date}. Spaces become underscores (CAM 1 WIDE → CAM_1_WIDE). HyperDecks use this as the record prefix and add their own clip numbers. The TASCAM uses it as the file-name user word. Applies to the next clip recorded, not the current one.</div>
+    <div class="rows" id="nameRows"></div>
+  </div>
+  <div class="dfoot"><button id="nameCancel">Cancel</button><button class="rec" id="nameGo" style="background:#2c5aa0;border-color:#2c5aa0">Apply</button></div>
+</dialog>
+
+<dialog id="dFormat">
+  <h3 class="danger">Format media</h3>
+  <div class="dbody">
+    <div class="dangerbox"><b>This erases everything on the selected media.</b> Make sure the footage on these drives has been offloaded and verified.</div>
+    <div class="warnbox" id="fmtBlock" hidden></div>
+    <div style="display:flex;gap:14px;flex-wrap:wrap">
+      <label class="inline">Filesystem <select id="fmtFs"><option>exFAT</option><option>HFS+</option></select></label>
+      <label class="inline">Name template <input id="fmtTpl" value="{deck}_{slot}" style="width:150px"></label>
+    </div>
+    <div class="hint" id="fmtHint">Volume names: letters, numbers, _ and - only. exFAT allows 11 characters.</div>
+    <div class="rows" id="fmtRows"></div>
+  </div>
+  <div class="dfoot">
+    <span class="left hint">Type <b style="color:var(--text)">FORMAT</b> to confirm</span>
+    <input id="fmtConfirm" autocomplete="off">
+    <button id="fmtCancel">Cancel</button>
+    <button class="danger solid" id="fmtGo" disabled>Format</button>
+  </div>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const safe = (s, max = 64) => String(s || '').replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, max);
+const fmtRem = s => { if (s == null) return '—'; s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return h ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m ${String(s % 60).padStart(2, '0')}s`; };
+const post = (url, body) => fetch(url, { method: 'POST', body: JSON.stringify(body) }).then(r => r.json());
+const focused = el => document.activeElement === el;
+
+let S = null, sel = new Set(), built = '', inputsKey = '';
+try { sel = new Set(JSON.parse(localStorage.getItem('rc-sel') || '[]')); } catch {}
+const saveSel = () => { try { localStorage.setItem('rc-sel', JSON.stringify([...sel])); } catch {} };
+
+// ---------- devices table: built once, then updated in place ----------
+function buildRows() {
+  $('rows').innerHTML = S.devices.map(d => `
+    <tr data-id="${esc(d.id)}">
+      <td><input type="checkbox" class="pick"></td>
+      <td class="nm"><span class="n">${esc(d.name)}</span><button class="ren" title="Rename" aria-label="Rename ${esc(d.name)}">✎</button><span class="pd"></span></td>
+      <td><span class="badge st"></span></td>
+      <td class="tc"></td>
+      <td class="mono rm hide-sm"></td>
+      <td class="media hide-sm"></td>
+      <td class="mono px hide-sm"></td>
+      <td><input class="lbl" maxlength="32" aria-label="Source label for ${esc(d.name)}"></td>
+      <td>${d.caps ? '<select class="map"></select>' : ''}</td>
+    </tr>`).join('');
+  built = S.devices.map(d => d.id).join(',');
+  inputsKey = '';
+}
+function vmixOptions() {
+  const ins = S.vmix.inputs || [];
+  const max = Math.max(20, ...ins.map(i => i.n));
+  const titles = Object.fromEntries(ins.map(i => [i.n, i.title]));
+  let h = '<option value="0">— none —</option>';
+  for (let n = 1; n <= max; n++) h += `<option value="${n}">${n}${titles[n] ? ' · ' + esc(titles[n]) : ''}</option>`;
+  return h;
+}
+function updateRows() {
+  const key = JSON.stringify(S.vmix.inputs || []);
+  const opts = key !== inputsKey ? vmixOptions() : null;
+  const pgm = S.vmix.online ? S.vmix.program : null;
+  for (const d of S.devices) {
+    const tr = $('rows').querySelector(`tr[data-id="${CSS.escape(d.id)}"]`); if (!tr) continue;
+    tr.classList.toggle('sel', sel.has(d.id));
+    tr.querySelector('.pick').checked = sel.has(d.id);
+    const st = tr.querySelector('.st');
+    st.textContent = d.online ? d.stateLabel : 'OFFLINE';
+    st.className = 'badge st' + (d.online && d.recording ? ' rec' : '') + (!d.online ? ' off' : '');
+    const nEl = tr.querySelector('.n');
+    if (nEl && nEl.textContent !== d.name) nEl.textContent = d.name;
+    tr.querySelector('.pd').innerHTML = pgm && d.vmixInput === pgm ? '<span class="pgmdot" title="On vMix program"></span>' : '';
+    tr.querySelector('.tc').textContent = d.timecode || '--:--:--:--';
+    tr.querySelector('.rm').textContent = fmtRem(d.remainingSec);
+    tr.querySelector('.media').textContent = d.slots && d.slots.length ? d.slots.filter(s => s.mounted).map(s => `${s.ext ? 'USB' : s.slot}:${s.name || '—'}`).join('  ') || 'no media' : (d.remainingNote || '');
+    tr.querySelector('.px').textContent = d.prefix || '—';
+    const lb = tr.querySelector('.lbl');
+    if (lb && !focused(lb)) {
+      if (lb.value !== d.label) lb.value = d.label;
+      const vt = d.vmixInput ? ((S.vmix.inputs || []).find(i => i.n === d.vmixInput) || {}).title : '';
+      lb.placeholder = vt || 'e.g. PGM DIRTY';
+    }
+    const m = tr.querySelector('.map');
+    if (m && !focused(m)) { if (opts) m.innerHTML = opts; m.value = String(d.vmixInput || 0); }
+  }
+  if (opts) inputsKey = key;
+  $('selCount').textContent = `${sel.size} selected`;
+  $('selAll').checked = sel.size && sel.size === S.devices.length;
+  const any = sel.size > 0;
+  ['bRec', 'bStop', 'bName', 'bFormat', 'bRoll'].forEach(id => $(id).disabled = !any);
+  $('bEnd').disabled = !any && !S.edl.active;
+  $('bRoll').title = S.edl.active ? 'EDL is already logging: this starts recording on the selected devices' : 'Start recording on the selected devices and start the EDL log together';
+}
+
+const saveLabel = el => { const id = el.closest('tr').dataset.id, d = S.devices.find(x => x.id === id); const v = el.value.trim(); if (d && v !== d.label) post('/api/label', { id, label: v }); };
+$('rows').addEventListener('keydown', e => {
+  if (!e.target.classList.contains('lbl')) return;
+  if (e.key === 'Enter') e.target.blur();
+  if (e.key === 'Escape') { const d = S.devices.find(x => x.id === e.target.closest('tr').dataset.id); e.target.value = d ? d.label : ''; e.target.blur(); }
+});
+$('rows').addEventListener('focusout', e => { if (e.target.classList && e.target.classList.contains('lbl')) saveLabel(e.target); });
+$('rows').addEventListener('dblclick', e => { if (e.target.closest('.n')) startRename(e.target.closest('tr')); });
+$('rows').addEventListener('change', e => {
+  const tr = e.target.closest('tr'); if (!tr || e.target.closest('.nm') || e.target.classList.contains('lbl')) return;
+  const id = tr.dataset.id;
+  if (e.target.classList.contains('pick')) { e.target.checked ? sel.add(id) : sel.delete(id); saveSel(); updateRows(); }
+  if (e.target.classList.contains('map')) post('/api/map', { id, input: +e.target.value });
+});
+function startRename(tr) {
+  const id = tr.dataset.id, d = S.devices.find(x => x.id === id), td = tr.querySelector('.nm');
+  if (!d || td.querySelector('input')) return;
+  const n = td.querySelector('.n'), btn = td.querySelector('.ren');
+  const inp = document.createElement('input'); inp.value = d.name; inp.maxLength = 24;
+  inp.title = 'Enter to save, Esc to cancel. Clear it to go back to the config.json name.';
+  n.hidden = true; btn.hidden = true; td.prepend(inp); inp.focus(); inp.select();
+  let done = false;
+  const finish = async save => {
+    if (done) return; done = true;
+    const v = inp.value.trim();
+    if (save && v !== d.name) { n.textContent = v || d.name; await post('/api/rename', { id, name: v }); }
+    inp.remove(); n.hidden = false; btn.hidden = false;
+  };
+  inp.onkeydown = e => { if (e.key === 'Enter') finish(true); if (e.key === 'Escape') finish(false); };
+  inp.onblur = () => finish(true);
+}
+$('rows').addEventListener('click', e => {
+  if (e.target.closest('.ren')) return startRename(e.target.closest('tr'));
+  if (e.target.closest('input,select,button')) return;
+  const tr = e.target.closest('tr'); if (!tr) return;
+  const id = tr.dataset.id; sel.has(id) ? sel.delete(id) : sel.add(id); saveSel(); updateRows();
+});
+$('selAll').onchange = e => { sel = new Set(e.target.checked ? S.devices.map(d => d.id) : []); saveSel(); updateRows(); };
+document.querySelectorAll('[data-sel]').forEach(b => b.onclick = () => {
+  const g = b.dataset.sel;
+  sel = new Set(g === 'none' ? [] : S.devices.filter(d => g === 'all' || d.group === g).map(d => d.id));
+  saveSel(); updateRows();
+});
+
+// ---------- commands ----------
+const selected = () => S.devices.filter(d => sel.has(d.id));
+function logLine(html, cls = '') { const l = $('log'); const div = document.createElement('div'); div.className = cls; div.innerHTML = `${new Date().toLocaleTimeString([], { hour12: false })}  ${html}`; l.prepend(div); }
+async function run(action, targets, extra = {}) {
+  logLine(`${action.toUpperCase()} → ${targets.length} device${targets.length > 1 ? 's' : ''}…`);
+  try {
+    const r = await post('/api/cmd', Object.assign({ action, targets }, extra));
+    if (r.error) return logLine(esc(r.error), 'bad');
+    for (const x of r.results) logLine(`${esc(x.name)}: ${esc(x.msg)}`, x.ok ? 'ok' : 'bad');
+  } catch (e) { logLine('request failed: ' + esc(e.message), 'bad'); }
+}
+$('bRec').onclick = () => {
+  const t = selected().filter(d => d.caps.includes('record'));
+  if (t.length) run('record', t.map(d => ({ id: d.id })));
+};
+$('bRoll').onclick = async () => {
+  const t = selected().filter(d => d.caps.includes('record'));
+  if (!t.length) return;
+  const jobs = [run('record', t.map(d => ({ id: d.id })))];
+  if (S.edl.active) logLine('EDL already logging — kept the current file');
+  else if (!S.vmix.configured) logLine('EDL not started: vMix is not set up in config.json', 'bad');
+  else jobs.push(post('/api/edl', { action: 'start' }).then(r => { logLine(`EDL started: ${esc(r.name)}`, 'ok'); setTimeout(loadFiles, 500); }, () => logLine('EDL failed to start', 'bad')));
+  await Promise.all(jobs);
+};
+$('bEnd').onclick = async () => {
+  const t = selected().filter(d => d.caps.includes('stop'));
+  const rolling = t.filter(d => d.recording);
+  const what = [];
+  if (t.length) what.push(`stop recording on ${rolling.length ? rolling.map(d => d.name).join(', ') : t.length + ' devices'}`);
+  if (S.edl.active) what.push(`close the EDL log (${S.edl.count} cut${S.edl.count === 1 ? '' : 's'})`);
+  if (!what.length) return;
+  if (!confirm(what.join('\nand ') .replace(/^./, x => x.toUpperCase()) + '?')) return;
+  const jobs = [];
+  if (S.edl.active) jobs.push(post('/api/edl', { action: 'stop' }).then(r => { logLine(`EDL closed: ${esc(r.name)} (${r.count} cut${r.count === 1 ? '' : 's'})`, 'ok'); loadFiles(); }, () => logLine('EDL failed to stop', 'bad')));
+  else logLine('EDL was not logging');
+  if (t.length) jobs.push(run('stop', t.map(d => ({ id: d.id }))));
+  await Promise.all(jobs);
+};
+$('bStop').onclick = () => {
+  const t = selected().filter(d => d.caps.includes('stop'));
+  const rolling = t.filter(d => d.recording);
+  if (!t.length) return;
+  if (!confirm(`Stop recording on ${rolling.length ? rolling.map(d => d.name).join(', ') : t.length + ' devices'}?`)) return;
+  run('stop', t.map(d => ({ id: d.id })));
+};
+
+// name clips
+const tplFill = (tpl, d, slot) => {
+  const t = new Date(), date = `${String(t.getFullYear()).slice(2)}${String(t.getMonth() + 1).padStart(2, '0')}${String(t.getDate()).padStart(2, '0')}`;
+  return tpl.replace(/\{show\}/g, safe(S.showName)).replace(/\{deck\}/g, safe(d.name)).replace(/\{date\}/g, date).replace(/\{slot\}/g, slot ?? '');
+};
+function nameRows() {
+  const tpl = $('nameTpl').value;
+  $('nameRows').innerHTML = selected().filter(d => d.caps.includes('prefix')).map(d =>
+    `<div class="r"><b>${esc(d.name)}</b><input data-id="${esc(d.id)}" value="${esc(safe(tplFill(tpl, d), d.type === 'tascam' ? 31 : 64))}"></div>`).join('')
+    || '<div class="hint">None of the selected devices support clip naming (REAPER names files from its project settings).</div>';
+}
+$('bName').onclick = () => { nameRows(); $('dName').showModal(); };
+$('nameTpl').oninput = nameRows;
+$('nameCancel').onclick = () => $('dName').close();
+$('nameGo').onclick = () => {
+  const t = [...$('nameRows').querySelectorAll('input')].map(i => ({ id: i.dataset.id, name: safe(i.value) })).filter(x => x.name);
+  $('dName').close();
+  if (t.length) run('prefix', t);
+};
+
+// format
+function fmtRows() {
+  const fs = $('fmtFs').value, max = fs === 'exFAT' ? 11 : 27, tpl = $('fmtTpl').value;
+  $('fmtHint').textContent = `Volume names: letters, numbers, _ and - only. ${fs} allows ${max} characters — longer names are cut off.`;
+  const t = selected().filter(d => d.caps.includes('format'));
+  $('fmtRows').innerHTML = t.map(d => {
+    if (d.recording || d.state === '82') return `<div class="r"><b>${esc(d.name)}</b><span class="skip">recording — skipped</span></div>`;
+    if (!d.online) return `<div class="r"><b>${esc(d.name)}</b><span class="hint">offline — skipped</span></div>`;
+    if (d.type === 'tascam') return `<div class="r"><b>${esc(d.name)}</b><div class="slotline"><label class="slot"><input type="checkbox" class="fs" data-id="${esc(d.id)}" data-slot="ssd" checked> SSD — quick format (the TASCAM has no volume name)</label></div></div>`;
+    const slots = (d.slots || []).filter(s => s.mounted);
+    if (!slots.length) return `<div class="r"><b>${esc(d.name)}</b><span class="hint">no media mounted</span></div>`;
+    const anyActive = slots.some(s => s.active);
+    return `<div class="r"><b>${esc(d.name)}</b><div class="slotline">${slots.map(s => {
+      const k = esc(s.key), on = s.active || !anyActive;
+      return `<div class="slot"><label><input type="checkbox" class="fs" data-id="${esc(d.id)}" data-key="${k}" data-slot="${s.slot ?? ''}" data-device="${esc(s.device || '')}" data-ext="${s.ext ? 1 : 0}"${on ? ' checked' : ''}> ${esc(s.ext ? 'USB' : 'Slot ' + s.slot)} <span style="color:var(--dim)">(${esc(s.name || 'unnamed')}${s.active ? ', recording target' : ''})</span> →</label><input type="text" class="vn" data-id="${esc(d.id)}" data-key="${k}" value="${esc(safe(tplFill(tpl, d, s.ext ? 'USB' : s.slot), max))}" maxlength="${max}"></div>`;
+    }).join('')}</div></div>`;
+  }).join('') || '<div class="hint">None of the selected devices can be formatted from here.</div>';
+  const rolling = t.filter(d => d.recording || d.state === '82');
+  $('fmtBlock').hidden = !rolling.length;
+  $('fmtBlock').innerHTML = rolling.length ? `<b>${rolling.length} recording device${rolling.length > 1 ? 's are' : ' is'} skipped:</b> ${rolling.map(d => esc(d.name)).join(', ')}. Recording media can't be formatted.` : '';
+  checkFmt();
+}
+function checkFmt() {
+  const any = $('fmtRows').querySelectorAll('.fs:checked').length > 0;
+  $('fmtGo').disabled = !(any && $('fmtConfirm').value.trim() === 'FORMAT');
+}
+$('bFormat').onclick = () => { $('fmtConfirm').value = ''; fmtRows(); $('dFormat').showModal(); };
+$('fmtFs').onchange = fmtRows; $('fmtTpl').oninput = fmtRows;
+$('fmtRows').addEventListener('change', checkFmt);
+$('fmtConfirm').oninput = checkFmt;
+$('fmtCancel').onclick = () => $('dFormat').close();
+$('fmtGo').onclick = () => {
+  const by = {};
+  $('fmtRows').querySelectorAll('.fs:checked').forEach(c => {
+    const id = c.dataset.id, slot = c.dataset.slot;
+    by[id] ||= { id, slots: [] };
+    if (slot === 'ssd') return;
+    const name = ($('fmtRows').querySelector(`.vn[data-id="${CSS.escape(id)}"][data-key="${CSS.escape(c.dataset.key)}"]`) || {}).value || '';
+    by[id].slots.push(c.dataset.ext === '1' ? { device: c.dataset.device, name } : { slot: +slot, name });
+  });
+  const targets = Object.values(by);
+  const names = targets.map(t => S.devices.find(d => d.id === t.id).name).join(', ');
+  if (!confirm(`Last check: erase media on ${names}?`)) return;
+  $('dFormat').close();
+  run('format', targets, { confirm: 'FORMAT', filesystem: $('fmtFs').value });
+};
+
+// ---------- show name + EDL ----------
+function showSafePreview() {
+  const v = $('showName').value, f = safe(v);
+  $('showSafe').textContent = f && f !== v ? `→ ${f}` : '';
+}
+$('showName').oninput = showSafePreview;
+$('showName').onchange = e => post('/api/show', { showName: e.target.value });
+$('showName').onblur = e => { e.target.scrollLeft = e.target.scrollWidth; };
+$('edlRef').onchange = e => post('/api/edl', { ref: e.target.value });
+$('edlOffset').onchange = e => post('/api/edl', { offset: e.target.value });
+$('edlBtn').onclick = async () => {
+  if (S.edl.active) {
+    if (!confirm('Stop logging? The .txt and .edl files will be finalised.')) return;
+    await post('/api/edl', { action: 'stop' }); loadFiles();
+  } else {
+    if (!S.vmix.configured) return alert('vMix is not set up — add a "vmix" host to config.json.');
+    await post('/api/edl', { action: 'start' }); setTimeout(loadFiles, 500);
+  }
+};
+let refKey = '';
+function renderEdl() {
+  const v = S.vmix, e = S.edl;
+  $('vmixState').innerHTML = !v.configured ? '<span style="color:var(--warn)">not configured</span>'
+    : v.online ? `<span style="color:var(--ok)">connected</span> <span class="hint">${esc(v.host)}</span>` : `<span style="color:var(--warn)">offline</span> <span class="hint">${esc(v.error || '')}</span>`;
+  const pg = $('vmixPgm');
+  pg.className = 'vmix-pgm' + (v.online && v.program ? ' on' : '');
+  if (v.online && v.program) {
+    const decks = S.devices.filter(d => d.vmixInput === v.program).map(d => d.name);
+    pg.innerHTML = `${esc(v.program)} · ${esc(v.programTitle)} <span class="hint">${decks.length ? '→ ' + esc(decks.join(', ')) : '(no ISO)'}</span>`;
+  } else pg.textContent = '—';
+  const rk = S.devices.map(d => d.id).join() + S.edlRef;
+  if (rk !== refKey && !focused($('edlRef'))) {
+    $('edlRef').innerHTML = `<option value="">Computer time of day</option>` + S.devices.map(d => `<option value="${esc(d.id)}">${esc(d.name)} timecode</option>`).join('');
+    $('edlRef').value = S.edlRef || ''; refKey = rk;
+  }
+  if (!focused($('edlOffset'))) $('edlOffset').value = S.edlOffset || 0;
+  const b = $('edlBtn');
+  b.textContent = e.active ? `■ Stop logging  (${e.count} cut${e.count === 1 ? '' : 's'})` : '● Start logging';
+  b.className = 'bigbtn ' + (e.active ? 'stop' : 'rec');
+  $('edlFile').textContent = e.name ? `${e.active ? 'Writing' : 'Last log'}: ${e.name}.txt / .edl` : '';
+  $('cuts').innerHTML = e.recent.map(c => {
+    const p = c.decks[0];
+    return `<tr><td>${String(c.n).padStart(3, '0')}</td><td class="t">${new Date(c.at).toLocaleTimeString([], { hour12: false })}</td><td>${esc(c.lineTc)}</td><td>${esc(c.input)} ${esc(c.title)}</td><td class="${p ? '' : 'noiso'}">${p ? esc(c.decks.map(d => d.name).join(', ')) + ' ' + esc(p.tc || '') : 'no ISO'}</td></tr>`;
+  }).join('');
+}
+async function loadFiles() {
+  try {
+    const r = await fetch('/api/edl/files').then(r => r.json());
+    $('files').innerHTML = r.files.length ? r.files.slice(0, 30).map(f => `<a href="/edl/${encodeURIComponent(f.name)}">${esc(f.name)}</a>`).join('') : '<span class="hint">No logs yet. Files are saved in the edl folder next to config.json.</span>';
+  } catch {}
+}
+
+// ---------- live data ----------
+function render(s) {
+  S = s;
+  $('demo').hidden = !s.demo;
+  const sn = $('showName');
+  if (!focused(sn) && sn.value !== (s.showName || '')) { sn.value = s.showName || ''; sn.scrollLeft = sn.scrollWidth; }
+  showSafePreview();
+  if (built !== s.devices.map(d => d.id).join(',')) buildRows();
+  updateRows(); renderEdl();
+}
+const es = new EventSource('/events');
+es.onmessage = e => render(JSON.parse(e.data));
+loadFiles(); setInterval(loadFiles, 10000);
+</script>
+</body>
+</html>

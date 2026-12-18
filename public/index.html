@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Record Monitor</title>
+<style>
+  :root {
+    --bg: #0b0d10; --panel: #14171c; --panel-2: #1b1f26; --line: #262b33;
+    --text: #e8ebef; --muted: #8a93a0; --dim: #59616c;
+    --rec: #e5242f; --ok: #1fbf6a; --warn: #f5a300; --alarm: #f5a300; --alarm-ink: #140c00;
+    --mono: "JetBrains Mono", "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+    --sans: "Inter", "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); }
+  body { min-height: 100vh; display: flex; flex-direction: column; }
+
+  header { display: flex; align-items: center; gap: 14px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: #0e1115; }
+  .title { font-weight: 800; letter-spacing: .14em; font-size: 15px; white-space: nowrap; }
+  .demo { font: 700 11px var(--mono); color: var(--alarm-ink); background: var(--warn); padding: 3px 7px; border-radius: 3px; letter-spacing: .08em; }
+  .tabs { display: inline-flex; border: 1px solid var(--line-2, #333a45); border-radius: 8px; overflow: hidden; }
+  .tabs a { font: 800 13px var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); text-decoration: none; padding: 10px 18px; background: var(--panel-2); }
+  .tabs a + a { border-left: 1px solid var(--line-2, #333a45); }
+  .tabs a:hover { color: var(--text); }
+  .tabs a.on { background: var(--text); color: var(--bg); }
+  .nav { font: 700 12px var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); text-decoration: none; padding: 9px 12px; border-radius: 6px; border: 1px solid var(--line); }
+  .nav:hover { color: var(--text); border-color: #3a414c; }
+  .pill { font: 700 12px var(--mono); letter-spacing: .04em; padding: 6px 10px; border-radius: 6px; background: var(--panel-2); color: var(--muted); white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+  .pill.pgm { background: #3b0d10; color: #ff8a8f; }
+  .pill.pgm b { color: #fff; }
+  .pill.edl-on { background: var(--rec); color: #fff; }
+  .pill.edl-on::before { content: "● "; animation: pulse 1.4s ease-in-out infinite; }
+  .pill.bad { color: var(--warn); }
+  .spacer { flex: 1; }
+  .clock { font: 600 22px var(--mono); letter-spacing: .04em; color: var(--muted); }
+  .ctrl { font: 700 12px var(--sans); letter-spacing: .1em; text-transform: uppercase; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted);
+          padding: 9px 14px; border-radius: 6px; cursor: pointer; }
+  .ctrl:hover { color: var(--text); border-color: #3a414c; }
+  .ctrl.on { background: var(--rec); border-color: var(--rec); color: #fff; }
+  .ctrl.sound.on { background: #2b3340; border-color: #4a5466; color: var(--text); }
+
+  #banner { padding: 14px 20px; font-weight: 800; font-size: 22px; letter-spacing: .06em; display: flex; gap: 14px; align-items: baseline; }
+  #banner .sub { font-weight: 600; font-size: 15px; letter-spacing: .02em; opacity: .85; }
+  #banner.ok { background: #0f2a1c; color: #5ff0a0; border-bottom: 1px solid #1c4a32; }
+  #banner.warn { background: #2a2108; color: var(--warn); border-bottom: 1px solid #4d3b0a; }
+  #banner.alarm { background: var(--alarm); color: var(--alarm-ink); animation: flash 1s steps(1) infinite; }
+  #banner.idle { background: var(--panel); color: var(--muted); border-bottom: 1px solid var(--line); }
+  @keyframes flash { 50% { background: #3a2700; color: var(--alarm); } }
+
+  main { flex: 1; padding: 16px 20px 20px; display: flex; flex-direction: column; gap: 14px; }
+  .group-h { font: 700 11px var(--sans); letter-spacing: .18em; color: var(--dim); text-transform: uppercase; margin: 2px 0 -4px; }
+  .grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(205px, 1fr)); }
+
+  .tile { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 12px 10px; display: flex; flex-direction: column; gap: 8px; min-height: 168px; overflow: hidden; }
+  .tile .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .name { font-weight: 800; font-size: 18px; letter-spacing: .04em; display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .name .nt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .name .vin { flex: none; }
+  .rem, .row > span { white-space: nowrap; }
+  .src { font: 700 12px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: #9fb3d1; margin-top: -4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 14px; }
+  .src.from-vmix { color: var(--dim); }
+  .tile.alarm .src { color: rgba(20,12,0,.75); }
+  .vin { font: 700 10px var(--mono); color: var(--muted); border: 1px solid var(--line); border-radius: 3px; padding: 1px 4px; letter-spacing: .04em; }
+  .badge { font: 800 12px var(--mono); letter-spacing: .08em; padding: 4px 8px; border-radius: 4px; background: var(--panel-2); color: var(--muted); white-space: nowrap; }
+  .tile.rec .badge { background: var(--rec); color: #fff; }
+  .tile.rec .badge::before { content: "● "; animation: pulse 1.4s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .25; } }
+  .tc { font: 700 26px var(--mono); letter-spacing: .02em; line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .row { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 12px; color: var(--muted); }
+  .rem { font: 700 16px var(--mono); color: var(--text); font-variant-numeric: tabular-nums; }
+  .rem.low { color: var(--warn); } .rem.crit { color: #ff5a5a; }
+  .lbl { font-size: 10px; font-weight: 700; letter-spacing: .14em; color: var(--dim); text-transform: uppercase; }
+  .detail { font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .issues { font: 800 12px var(--sans); letter-spacing: .08em; min-height: 15px; color: var(--warn); }
+  .bypass-btn { position: absolute; right: 8px; bottom: 7px; font: 700 9px var(--sans); letter-spacing: .12em; text-transform: uppercase; background: none; border: 0; color: var(--dim); cursor: pointer; opacity: 0; padding: 2px; }
+  .tile:hover .bypass-btn { opacity: 1; }
+
+  /* program tally: the deck feeding vMix program */
+  .tile.pgm::after { content: "PGM"; position: absolute; left: 0; right: 0; top: 0; height: 4px; background: var(--rec); font-size: 0; }
+  .tile.pgm { border-color: #7a1a20; }
+  .tile.pgm .vin { background: var(--rec); border-color: var(--rec); color: #fff; }
+
+  .tile.warn { border-color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn); }
+  .tile.alarm { background: var(--alarm); border-color: var(--alarm); color: var(--alarm-ink); animation: tflash 1s steps(1) infinite; }
+  .tile.alarm .badge { background: var(--alarm-ink); color: var(--alarm); }
+  .tile.alarm .tc, .tile.alarm .rem { color: inherit; }
+  .tile.alarm .row, .tile.alarm .detail, .tile.alarm .lbl, .tile.alarm .bypass-btn, .tile.alarm .vin { color: rgba(20,12,0,.7); border-color: rgba(20,12,0,.3); }
+  .tile.alarm .issues { color: var(--alarm-ink); font-size: 15px; }
+  @keyframes tflash { 50% { background: #2e2000; color: var(--alarm); border-color: var(--alarm); } }
+  .tile.offline.alarm { background-image: repeating-linear-gradient(135deg, transparent 0 12px, rgba(0,0,0,.12) 12px 24px); }
+  .tile.offline .tc, .tile.offline .rem { opacity: .45; }
+  .tile.idle .tc { color: var(--muted); }
+  .tile.bypass { opacity: .38; filter: grayscale(1); }
+  .tile.bypass .issues { color: var(--muted); }
+
+  #lost { position: fixed; inset: 0; display: none; place-items: center; background: rgba(8,9,11,.88); z-index: 10; text-align: center; }
+  #lost.show { display: grid; }
+  #lost b { display: block; font-size: 42px; letter-spacing: .12em; color: var(--warn); }
+  #lost span { color: var(--muted); }
+
+  @media (min-width: 1700px) { .grid.video { grid-template-columns: repeat(8, 1fr); } .grid.audio { grid-template-columns: repeat(4, 1fr); } }
+  @media (min-width: 1700px) and (min-height: 1000px) { .tile { min-height: 196px; padding: 14px 14px 12px; gap: 10px; } .tc { font-size: 28px; } .name { font-size: 20px; } .rem { font-size: 18px; } }
+  @media (max-width: 1100px) { .pill.pgm { max-width: 180px; } }
+  @media (max-width: 640px) {
+    header { flex-wrap: wrap; padding: 10px 16px; } .tabs a { padding: 8px 12px; font-size: 12px; } .clock { font-size: 16px; } .pill { display: none; }
+    #banner { font-size: 17px; padding: 12px 16px; flex-direction: column; gap: 2px; } main { padding: 12px 16px; }
+    .grid { grid-template-columns: repeat(2, 1fr); } .tc { font-size: 21px; } .name { font-size: 15px; }
+    .tile { min-height: 0; padding: 10px; gap: 6px; } .row > span:last-child { display: none; } .rem { white-space: nowrap; font-size: 14px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="title" id="title">RECORD MONITOR</div>
+  <nav class="tabs"><a class="on" href="/">Monitor</a><a href="/control">Control</a></nav>
+  <div class="demo" id="demo" hidden>DEMO</div>
+  <div class="pill" id="pgm" hidden></div>
+  <div class="pill" id="edl" hidden>EDL</div>
+  <div class="spacer"></div>
+  <div class="clock" id="clock">--:--:--</div>
+  <button class="ctrl sound" id="sound" title="Audible alarm while any device is in alarm">Sound off</button>
+  <button class="ctrl" id="arm" title="When armed, any device not recording raises an alarm">Armed</button>
+</header>
+<div id="banner" class="idle">CONNECTING…</div>
+<main id="main"></main>
+<div id="lost"><div><b>MONITOR LINK LOST</b><span>No data from the monitor server — status shown may be stale.</span></div></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let state = null, lastMsg = 0, soundOn = false, actx = null;
+try { soundOn = localStorage.getItem('rm-sound') === '1'; } catch {}
+
+const fmtRem = s => {
+  if (s == null) return '—';
+  s = Math.max(0, Math.floor(s));
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, sec = s % 60;
+  if (h) return `${h}h ${String(m).padStart(2, '0')}m`;
+  return `${m}m ${String(sec).padStart(2, '0')}s`;
+};
+const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+let vtitles = {};
+const vtitle = n => n ? (vtitles[n] || `vMix ${n}`) : '';
+function tileHtml(d, W, pgm) {
+  const onPgm = pgm && d.vmixInput === pgm;
+  const cls = ['tile', d.level, d.recording && d.online ? 'rec' : '', !d.online ? 'offline' : '', onPgm ? 'pgm' : ''].join(' ');
+  const remCls = d.remainingSec == null ? '' : d.remainingSec / 60 < W.criticalRemainingMinutes ? 'crit' : d.remainingSec / 60 < W.lowRemainingMinutes ? 'low' : '';
+  const issues = d.bypassed ? 'BYPASSED' : d.issues.join(' · ');
+  const sub = !d.online ? (d.error || 'no connection') : (d.detail || d.model || '');
+  return `<div class="${cls}" data-id="${esc(d.id)}">
+    <div class="top"><span class="name"><span class="nt" title="${esc(d.name)}">${esc(d.name)}</span>${d.vmixInput ? `<span class="vin" title="vMix input">V${d.vmixInput}</span>` : ''}</span><span class="badge">${esc(d.stateLabel)}</span></div>
+    <div class="src${d.label ? '' : ' from-vmix'}">${esc(d.label || vtitle(d.vmixInput))}</div>
+    <div class="tc">${esc(d.timecode || '--:--:--:--')}</div>
+    <div class="row"><span><span class="lbl">Remain</span> <span class="rem ${remCls}">${fmtRem(d.remainingSec)}</span></span><span>${esc(d.remainingNote)}</span></div>
+    <div class="detail">${esc(d.host)}${sub ? ' · ' + esc(sub) : ''}</div>
+    <div class="issues">${esc(issues)}</div>
+    <button class="bypass-btn" data-bypass="${esc(d.id)}" data-on="${d.bypassed ? 0 : 1}">${d.bypassed ? 'Restore' : 'Bypass'}</button>
+  </div>`;
+}
+
+function render(s) {
+  state = s;
+  document.title = (s.summary.alarms.length ? `⚠ ${s.summary.alarms.length} — ` : '') + s.title;
+  $('title').textContent = s.title;
+  $('demo').hidden = !s.demo;
+  const arm = $('arm'); arm.textContent = s.armed ? 'Armed' : 'Disarmed'; arm.classList.toggle('on', s.armed);
+
+  const v = s.vmix, pg = $('pgm');
+  vtitles = Object.fromEntries((v.inputs || []).map(i => [i.n, i.title]));
+  pg.hidden = !v.configured;
+  if (v.configured) {
+    if (!v.online) { pg.className = 'pill bad'; pg.textContent = 'vMix OFFLINE'; }
+    else { pg.className = 'pill pgm'; pg.innerHTML = `PGM <b>${esc(v.program ?? '—')}</b> ${esc(v.programTitle || '')}`; }
+  }
+  const e = $('edl'); e.hidden = !s.edl.active; e.className = 'pill' + (s.edl.active ? ' edl-on' : ''); e.textContent = `EDL ${s.edl.count}`;
+
+  const b = $('banner'), sm = s.summary;
+  if (!s.armed) { b.className = 'idle'; b.innerHTML = `DISARMED <span class="sub">Not-recording alarms are muted · ${sm.recording}/${sm.active} recording</span>`; }
+  else if (sm.alarms.length) { b.className = 'alarm'; b.innerHTML = `${sm.alarms.length} DEVICE${sm.alarms.length > 1 ? 'S' : ''} IN ALARM <span class="sub">${sm.alarms.map(esc).join(' · ')}</span>`; }
+  else if (sm.warns.length) { b.className = 'warn'; b.innerHTML = `ALL ${sm.recording} RECORDING — CHECK <span class="sub">${sm.warns.map(esc).join(' · ')}</span>`; }
+  else { b.className = 'ok'; b.innerHTML = `ALL ${sm.recording} RECORDING <span class="sub">${sm.total - sm.active ? (sm.total - sm.active) + ' bypassed' : ''}</span>`; }
+
+  const groups = {};
+  s.devices.forEach(d => (groups[d.group || 'Devices'] ||= []).push(d));
+  const pgm = v.configured && v.online ? v.program : null;
+  $('main').innerHTML = Object.entries(groups).map(([g, list]) =>
+    `<div class="group-h">${esc(g)} · ${list.length}</div><div class="grid ${esc(g.toLowerCase())}">${list.map(d => tileHtml(d, s.warnings, pgm)).join('')}</div>`).join('');
+}
+
+function connect() {
+  const es = new EventSource('/events');
+  es.onmessage = e => { lastMsg = Date.now(); render(JSON.parse(e.data)); };
+}
+connect();
+setInterval(() => {
+  $('lost').classList.toggle('show', Date.now() - lastMsg > 2500);
+  $('clock').textContent = new Date().toLocaleTimeString([], { hour12: false });
+}, 250);
+
+$('arm').onclick = () => {
+  if (!state) return;
+  const next = !state.armed;
+  if (!next && !confirm('Disarm? Devices that stop recording will no longer raise an alarm.')) return;
+  fetch('/api/arm', { method: 'POST', body: JSON.stringify({ armed: next }) });
+};
+$('main').onclick = e => {
+  const btn = e.target.closest('[data-bypass]'); if (!btn) return;
+  const on = btn.dataset.on === '1', id = btn.dataset.bypass;
+  const name = state?.devices.find(d => d.id === id)?.name || id;
+  if (on && !confirm(`Bypass ${name}? It will be ignored by all alarms until restored.`)) return;
+  fetch('/api/bypass', { method: 'POST', body: JSON.stringify({ id, bypass: on }) });
+};
+const setSound = v => { soundOn = v; $('sound').textContent = v ? 'Sound on' : 'Sound off'; $('sound').classList.toggle('on', v); try { localStorage.setItem('rm-sound', v ? '1' : '0'); } catch {} };
+setSound(soundOn);
+$('sound').onclick = () => { actx ||= new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); setSound(!soundOn); };
+
+setInterval(() => {
+  if (!soundOn || !actx || !state || !state.summary.alarms.length || Date.now() - lastMsg > 2500) return;
+  [0, 0.18].forEach((t, i) => {
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.frequency.value = i ? 660 : 880; o.type = 'square';
+    g.gain.setValueAtTime(0.0001, actx.currentTime + t);
+    g.gain.exponentialRampToValueAtTime(0.12, actx.currentTime + t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + t + 0.15);
+    o.connect(g).connect(actx.destination); o.start(actx.currentTime + t); o.stop(actx.currentTime + t + 0.16);
+  });
+}, 2000);
+</script>
+</body>
+</html>

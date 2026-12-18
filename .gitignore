@@ -1,0 +1,12 @@
+# The user's real settings: deck IPs and the TASCAM password
+config.json
+config.backup.json
+runtime-state.json
+
+# Generated logs
+edl/
+tools/mock-edl/
+tools/runtime-state.json
+*.log
+
+node_modules/

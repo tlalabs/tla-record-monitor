@@ -1,0 +1,229 @@
+# WPT Record Monitor — changes for v3
+
+Current version: 2.4. Items are in priority order. Each has the problem, the change, and
+how to check it's done.
+
+Ground rules for every change:
+- Test against real hardware on the show network between shows, with blank media in the decks.
+  Nothing on this list should be tested during a show.
+- Keep the server dependency-free (plain Node 18+) unless there's a strong reason not to. The one
+  planned exception is the ATEM library in item 4.
+- Put the project under git before starting, and commit after each item.
+
+---
+
+## 1. EDL must handle 1,000–2,500+ cuts (bug, do first)
+
+**Problem**
+- The Control page's recent-cuts list cuts off the event number past 999 (the column is 34 px wide).
+- The CMX 3600 `.edl` writer formats event numbers as three digits (`pad(i + 1, 3)` in `writeCmx`).
+  Event 1000 breaks the fixed-column layout CMX 3600 depends on, so an NLE may reject or misread the file.
+- `writeCmx` rewrites the whole `.edl` on every cut. That's fine at 2,500 events, but it shouldn't keep growing.
+- The `.txt` log pads event numbers to 3 digits, so columns misalign after 999.
+
+**Change**
+- **Split the CMX output every 999 events:** `SHOW_date_time_part01.edl`, `_part02.edl`, …, each
+  numbered 001–999 and each a complete, importable EDL. Record timecode carries on across parts, so the
+  parts line up on one timeline in the NLE.
+- Add a setting for "single file, 4-digit event numbers" for NLEs known to accept it. Default off.
+- Only rewrite the current part file on each cut. Finished parts are written once and left alone.
+- `.txt` log and server log: pad event numbers to 4 digits (5 once a show passes 9,999).
+- Control page: widen the event-number column to fit 5 digits. Show the cut count in full everywhere:
+  the button, the monitor's EDL pill, the file list.
+- File list: group a show's `.txt` and all of its `.edl` parts together. Add a "download all" (zip or
+  one-click per show).
+
+**Done when:** a simulated 3,000-cut log produces a correct `.txt` and four `.edl` parts that each import
+into Resolve and Premiere, and the page shows "3000" without clipping.
+
+---
+
+## 2. Settings page (no more editing config.json)
+
+**Problem:** IP addresses, the TASCAM password, vMix host, frame rate and thresholds can only be changed
+by editing `config.json` and restarting.
+
+**Change:** add a third tab, **Monitor | Control | Settings**, with:
+
+- **Devices table:** add, remove, reorder and edit each device's name, type (HyperDeck / TASCAM /
+  REAPER), IP address, port, group, and type-specific fields (TASCAM password, REAPER record path,
+  channels, sample rate, bit depth).
+- **Test button** per device: connects once and reports OK, model and firmware, or the exact error.
+- **Switcher / tally source:** type (vMix now, TSL later, see item 4), IP address, port.
+- **Show:** title, show name, frame rate, drop frame (auto / on / off), EDL folder.
+- **Alarms:** low and critical media minutes, stalled-timecode seconds, start armed.
+- **Advanced:** poll intervals, timeout, HTTP port (change takes effect on restart; the page says so),
+  allow format on/off.
+
+Behaviour:
+- **Save writes `config.json`** after validating it (unique IDs, valid IP and port, known type). Keep the
+  previous file as `config.backup.json` before every save.
+- **Changes apply live** without restarting the server. Only devices whose settings changed reconnect;
+  everything else keeps polling. The EDL keeps logging through a settings save.
+- **Refuse unsafe saves while the EDL is logging.** For example, removing a deck that's mapped to a vMix
+  input mid-log asks for confirmation.
+- Password fields are masked, with a show/hide toggle.
+- **Show profiles:** Save As / Load / Export / Import, so each show's config can be kept and swapped
+  ("WPT kit", "Other show with Carbonite"). Export and import as a .json download/upload.
+- **Optional settings PIN:** anyone on the production network can reach these pages, so the Settings
+  page (and Format) can sit behind a PIN set in the config. Off by default.
+- Move deck names, source labels, vMix mappings and drive-name settings (item 3) into this page as well,
+  so they're all in one place. They currently live in `runtime-state.json` and are only editable from
+  the Control page; keep them editable there too.
+
+**Done when:** a fresh install starts with no `config.json`, opens straight to Settings, and every
+setting can be entered there with no file editing.
+
+---
+
+## 3. Drive names separate from deck names: `DCKXX_LOADX`
+
+**Problem:** the format dialog builds drive names from the deck's display name, so names like
+`DCK01_LOAD2` have to be typed by hand for every deck, every reload.
+
+**How loads work on this show:** a load is a whole set of drives, one per deck. 16 drives go in as
+Load 1, and the next 16 as Load 2. The load number belongs to the set, not to each deck, so every deck
+in a reload gets the same load number.
+
+**Change**
+- Give each device a **drive ID** setting, separate from its display name. It defaults from the device's
+  position (`hd01` → `01`), so HD 01 is `01` even after it's renamed "CAM 1 WIDE".
+- **One show-wide load number**, not one per deck. It's remembered between restarts and set in the
+  format dialog.
+- **A drive name template for each filesystem**, set in Settings. The format dialog switches to the
+  matching one when the filesystem changes:
+  - **exFAT** (11-character limit): default `DCK{drive}_LOAD{load}`, giving `DCK01_LOAD1` (11).
+  - **HFS+** (27-character limit): default `Deck{drive}_Load{load}`, giving `Deck01_Load1`.
+  - Tokens: `{drive}` `{load}` `{slot}` `{show}` `{date}`.
+- **Load is always a single digit, 1–9.** The Load box only accepts 1–9, so every name stays within the
+  limit (`DCK16_LOAD9` is 11 characters) and no deck ever needs a shortened name.
+- **Filesystem choice:** the dialog keeps both **exFAT** and **HFS+** and remembers the last one
+  used, so whichever the show uses is pre-selected next time.
+- **Format dialog:**
+  - One **Load** box at the top, with +/- buttons, that applies to every selected deck. It's
+    pre-filled with the next load: one higher than the last load formatted, wrapping from 9 back to 1.
+  - Per-deck names fill in from the template and the Load box, and can still be edited one-off
+    (for example, to replace a single failed drive within a load).
+  - Show each name's length against the filesystem limit as you type, and warn whenever a name won't
+    fit instead of silently cutting it.
+  - **Load check:** read the load number from each drive's current volume name when it matches the
+    template. If the drives in the selected decks show different loads (say 15 drives read
+    `LOAD1` and one reads `LOAD2`), or the Load box is set to a load that's already in the decks, warn
+    before formatting. That catches a drive from the wrong set, or formatting the wrong load.
+- The clip-name template stays separate (`{show}_{deck}` from v2.4), so drives and files are named
+  independently.
+
+> **Decided:** exFAT drives are named `DCKXX_LOADX` (11 characters) with a single-digit load. HFS+ stays
+> available, with longer names.
+>
+> Check on a real HyperDeck: that an 11-character exFAT name is accepted in full, and that HFS+
+> formatting works on USB drives as well as card slots.
+
+**Done when:** with Load 1 last formatted, selecting all 16 decks and pressing Format with exFAT
+pre-fills `DCK01_LOAD2` … `DCK16_LOAD2` with no typing; switching to HFS+ changes them to
+`Deck01_Load2` … `Deck16_Load2`; and one drive left from a different load triggers the warning.
+
+---
+
+## 4. Switcher-independent EDL: vMix, Blackmagic ATEM, Ross Carbonite and other TSL switchers
+
+**Problem:** the EDL only works with vMix.
+
+**Change**
+- Turn the vMix code into a general **tally source** with adapters. The EDL logic only consumes
+  "source X went to program at time T" plus source names.
+  - **vMix:** the existing TCP API on port 8099.
+  - **TSL UMD 3.1 and 5.0** over UDP or TCP. The monitor listens and the switcher sends to it. This covers
+    Carbonite (all models do 3.1; Ultra and Ultrix Carbonite also do 5.0), Acuity, Ultrix routed tally,
+    and other switchers that output TSL.
+  - **Blackmagic ATEM** over the network (see 4a below).
+- **Mapping:** on the Control page, decks map to a source from whichever switcher is active (a vMix
+  input, or a TSL ID). The dropdown shows the names the switcher sends, for example the Carbonite's
+  16-character source names.
+- **Program tally rules (TSL only):** TSL program tally is on for every source on air, including keys,
+  DSKs, boxes and both sources during a dissolve. Settings:
+  - **Only mapped sources count as cuts**, so a graphics key isn't logged as a camera change.
+  - **Dissolves:** log the cut when the new source comes on (default), or when the old one goes off.
+  - **Two or more cameras on air** (box or split): log all of them in the event, so the editor sees it
+    was a multi-camera shot.
+- **Routed sources through an Ultrix:** support listening to the Ultrix's routed-tally TSL output
+  instead of the Carbonite's, so tally follows the camera, not the switcher input, if routes change
+  during the show.
+- **Debug view:** a live list of incoming tally messages (ID, name, program/preview), so mapping a new
+  switcher takes minutes.
+
+**Done when:** recorded TSL packets from a real Carbonite (captured with `--debug`) produce the same
+EDL as the operator's actual cuts on a test show, including dissolves and a box effect.
+
+
+### 4a. ATEM adapter
+
+**Connection**
+- Use the open-source **`atem-connection`** library (npm, from the Sofie TV automation project) instead
+  of writing the ATEM protocol from scratch. Blackmagic's control protocol isn't published, and this
+  library is widely used and tested across ATEM models. Pin the exact version in `package.json`, and
+  ship `node_modules` (or run `npm install` once) so the show PC doesn't need internet access.
+- **Network only.** The library doesn't support USB control, so the ATEM needs an IP address on the
+  show network.
+- **Firmware:** new ATEM firmware sometimes needs a library update. Note the ATEM firmware the kit
+  was tested on, and re-test after any ATEM update.
+- **Connection count:** ATEMs accept a limited number of simultaneous network control connections.
+  The monitor uses one, alongside ATEM Software Control, Companion and any hardware panel. Test on
+  each model with everything else connected, and show a clear "ATEM refused connection" error.
+- Settings: switcher type **ATEM**, IP address, and which **M/E is program** (default M/E 1).
+
+**What it reads**
+- **Program input per M/E directly.** Unlike TSL, the ATEM reports which input is on the program bus,
+  just as vMix reports its active input. Keys, DSKs and supersources don't look like cuts, so the
+  "only mapped sources count" rule isn't needed for basic cuts.
+- **Input names:** the ATEM's long names go in the mapping dropdown and the EDL, and short names where
+  space is tight.
+- **M/E re-entry:** on bigger ATEMs, if the program M/E has another M/E's output on it, follow it
+  through and log that M/E's program input (setting, default on). Otherwise the EDL would just say
+  "M/E 2".
+- **SuperSource / box effects:** if SuperSource is on program, log the cameras in its boxes as a
+  multi-camera event, the same as the TSL "two or more cameras on air" rule.
+- **Transitions:** during a mix or wipe, the ATEM only changes the program input when the transition
+  finishes. Use the transition-in-progress state to log the cut **when the transition starts** (the
+  incoming source is the preview input at that moment), with the same start/end setting as TSL. Default:
+  at the start.
+- **Keys and DSKs (optional, off by default):** log when an upstream key or DSK goes on or off air as a
+  comment line in the `.txt` log, for example "DSK1 on: Lower Third". These are not cuts and never go
+  into the `.edl`.
+
+**Mapping:** decks map to ATEM inputs (Camera 1–40, plus media players and others) by name, from the
+same Control page dropdown used for vMix and TSL.
+
+**Demo mode:** add a simulated ATEM that cuts, dissolves and uses a key, so the logic can be checked
+without a switcher.
+
+**Done when:**
+- A test show on a real ATEM produces a `.txt` and `.edl` that match the operator's cuts, including
+  cuts, mixes (logged at transition start), a key on and off, and M/E re-entry if the model has a
+  second M/E.
+- The monitor stays connected for a full show alongside ATEM Software Control and Companion.
+---
+
+## 5. Smaller fixes and polish
+
+- **Show the version** in the page header and server startup line.
+- **Name-length warnings everywhere they apply:** the TASCAM's 31-character file name limit (show it in
+  Name clips before applying), exFAT 11 / HFS+ 27 for drives.
+- **Easier start-up on Windows.** Double-clicking `server.js` opens Windows Script Host, and Smart App
+  Control blocks unsigned `.bat` launchers. Investigate a signed launcher, a Windows service, or a
+  Start-menu shortcut that runs `node server.js` in the right folder.
+- **Real-hardware checks still outstanding** from v2:
+  - TASCAM DA-6400 login sequence (`--debug` traffic) and whether it allows more than one control session.
+  - The exact device names HyperDecks report for USB drives (`external drive list`), including names with
+    spaces, and that `format: device:` works with them.
+  - That the HyperDeck format token reply matches the parser.
+  - vMix ACTS vs XMLTEXT polling: check no cuts are missed or doubled on a fast-cut test.
+- **Stop + EDL with nothing selected:** confirm the wording makes clear only the EDL is being closed.
+
+---
+
+## Not changing
+
+- Monitor alarms, Armed/Bypass, sound, link-lost overlay.
+- Record / Stop / Rec + EDL / Stop + EDL / Name clips behaviour.
+- `runtime-state.json` keeps working, so an upgrade doesn't lose names, labels or mappings.

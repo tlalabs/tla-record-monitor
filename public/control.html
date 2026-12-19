@@ -205,6 +205,8 @@
       <div class="edl-file" id="edlFile"></div>
       <div class="savebad" id="edlSave" hidden></div>
       <div class="savebad" id="edlLine" hidden></div>
+      <div class="savebad" id="edlIso" hidden></div>
+      <div class="savebad" id="tcWarn" hidden></div>
       <div class="hint" id="edlHint">Map each ISO deck to the switcher source it records in the Devices table. Decks with no source (line cut, graphics, delays, duplicates) are simply left out. Every cut is written to a .txt log and a CMX 3600 .edl as it happens.</div>
     </div>
     <div class="cuts"><table><tbody id="cuts"></tbody></table></div>
@@ -704,10 +706,21 @@ function renderEdl() {
   if (e.saveError) $('edlSave').innerHTML = `<b>EDL NOT SAVING</b> — ${esc(e.saveError)}.<br>No cuts are lost: they're kept in memory and saved as soon as the file can be written.`;
   const lw = e.line && e.line.warn;
   $('edlLine').hidden = !lw;
-  if (lw) $('edlLine').innerHTML = `<b>${e.line.state === 'waiting' ? 'WAITING FOR LINE TC' : 'LINE TC: ' + esc(e.line.deck) + ' NOT REPORTING'}</b> — ${esc(lw)}`;
+  if (lw) $('edlLine').innerHTML = `<b>${e.line.state === 'waiting' ? (e.line.what === 'decks' ? 'WAITING FOR DECKS' : 'WAITING FOR LINE TC') : 'LINE TC: ' + esc(e.line.deck) + ' NOT REPORTING'}</b> — ${esc(lw)}`;
+  const tw = (S.tcCheck && S.tcCheck.off) || [];
+  $('tcWarn').hidden = !tw.length;
+  if (tw.length) $('tcWarn').innerHTML = `<b>TIMECODE CHECK</b> — ${tw.map(o => `${esc(o.name)} is ${esc(o.text)} ${esc(S.tcCheck.ref)} (reads ${esc(o.tc)} where ${esc(S.tcCheck.ref)} reads ${esc(o.refTc)})`).join('; ')}. Check ${tw.length > 1 ? 'their' : 'its'} timecode feed: ${tw.length > 1 ? 'their' : 'its'} clips won't line up with the other decks by timecode in the edit.`;
+  const iso = e.iso || [];
+  $('edlIso').hidden = !iso.length;
+  if (iso.length) $('edlIso').innerHTML = `<b>ISO TC COUNTED ON: ${esc(iso.join(', '))} NOT REPORTING</b> — ${iso.length > 1 ? 'they were' : 'it was'} recording when ${iso.length > 1 ? 'they' : 'it'} dropped off, so cuts to ${iso.length > 1 ? 'them' : 'it'} are logged with the timecode counted on from the last reading (amber, with a *). The .txt says whether it matched when ${iso.length > 1 ? "they're" : "it's"} back.`;
+  // the ISO deck cell: the deck that gives the reel (recording, or counted on: amber *), or the decks that weren't recording / reporting (a gap in the .edl)
+  const why = { stopped: 'NOT RECORDING', offline: 'OFFLINE', notc: 'NO TIMECODE' };
   $('cuts').innerHTML = e.recent.map(c => {
-    const p = c.decks[0];
-    return `<tr><td>${String(c.n).padStart(4, '0')}</td><td class="t">${new Date(c.at).toLocaleTimeString([], { hour12: false })}</td><td${c.mark ? ` class="ltw" title="${esc(c.mark)}"` : ''}>${esc(c.lineTc)}${c.mark ? '*' : ''}</td><td>${esc(c.input)} ${esc(c.title)}</td><td class="${p ? '' : 'noiso'}">${p ? (c.multi ? 'BOX ' : '') + esc(c.decks.map(d => d.name).join(c.multi ? ' + ' : ', ')) + ' ' + esc(p.tc || '') : 'no ISO'}</td></tr>`;
+    const p = c.decks.find(d => d.state === 'rec' || d.state === 'count' || (!d.state && d.tc));
+    const names = esc(c.decks.map(d => d.name + (p && d !== p && why[d.state] ? ' (' + why[d.state].toLowerCase() + ')' : '')).join(c.multi ? ' + ' : ', '));
+    const cell = p ? `<td${p.state === 'count' ? ` class="ltw" title="${esc(p.name)} wasn't reporting: timecode counted on from its last reading"` : ''}>${c.multi ? 'BOX ' : ''}${names} ${esc(p.tc || '')}${p.state === 'count' ? '*' : ''}</td>`
+      : c.decks.length ? `<td class="ltw" title="No ISO recording for this cut: a gap in the .edl">${esc(c.decks.map(d => `${d.name} ${why[d.state] || ''}`).join(', '))}</td>` : '<td class="noiso">no ISO</td>';
+    return `<tr><td>${String(c.n).padStart(4, '0')}</td><td class="t">${new Date(c.at).toLocaleTimeString([], { hour12: false })}</td><td${c.mark ? ` class="ltw" title="${esc(c.mark)}"` : ''}>${esc(c.lineTc)}${c.mark ? '*' : ''}</td><td>${esc(c.input)} ${esc(c.title)}</td>${cell}</tr>`;
   }).join('');
 }
 async function loadFiles() {

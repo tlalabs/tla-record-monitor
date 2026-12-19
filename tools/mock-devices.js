@@ -19,7 +19,9 @@
 //
 // A deck dropping off the network (it keeps recording): type  deck 1 drop  and Enter, and deck 1 closes
 // its connection and refuses new ones until  deck 1 up . A test script can send MOCKDROP 8000 to the
-// deck's port instead (back after 8 s), to test the EDL's line TC counting on while its deck is gone.
+// deck's port instead (back after 8 s), to test the EDL's line TC counting on while its deck is gone
+// (MOCKDROP 8000 STOP: it also stops recording while it's gone). MOCKTC 11:05:00:00 to a deck's port
+// jumps its timecode there, as a deck on other timecode would be (the timecode check).
 //
 // Fast cutting, for testing long EDLs: type  fast 3000  and Enter in this window, and the mock
 // vMix cuts 3,000 times, one every 80 ms (fast 3000 50 for every 50 ms), then holds still until
@@ -120,7 +122,13 @@ function hyperdeck(port, modern) {
         }
         // mock only: rename a drive, or make this deck shorten the names it formats
         else if ((m = l.match(/^MOCKNAME (?:slot (\d) )?(\S+)$/))) { if (m[1] && +m[1] !== 3) sd[+m[1]] = m[2]; else usbName = m[2]; s.write('200 ok\r\n'); log(tag, 'drive renamed', m[1] ? `slot ${m[1]}` : 'USB', m[2]); }
-        else if ((m = l.match(/^MOCKDROP (\d+)$/))) { s.write('200 ok\r\n'); setTimeout(() => drop(+m[1] || 5000), 50); }
+        else if ((m = l.match(/^MOCKDROP (\d+)( STOP)?$/))) { // STOP: it also stops recording a second after it drops
+          s.write('200 ok\r\n'); setTimeout(() => drop(+m[1] || 5000), 50);
+          if (m[2]) setTimeout(() => { if (status === 'record') { tcBase = frames(); status = 'stopped'; log(tag, 'stopped recording while off the network'); } }, 1050);
+        }
+        else if ((m = l.match(/^MOCKTC (\d\d)[:;](\d\d)[:;](\d\d)[:;](\d\d)$/))) { // jump its timecode (a deck on other timecode)
+          tcBase = ((+m[1] * 60 + +m[2]) * 60 + +m[3]) * 30 + +m[4]; recSince = Date.now(); s.write('200 ok\r\n'); log(tag, `timecode set to ${tcString(tcBase)}`);
+        }
         else if ((m = l.match(/^MOCKCUT (\d+)$/))) { cutTo = +m[1]; s.write('200 ok\r\n'); log(tag, cutTo ? `formats keep only ${cutTo} characters of a name` : 'formats keep the whole name'); }
         else s.write('100 syntax error\r\n');
       }

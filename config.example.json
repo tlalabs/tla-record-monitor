@@ -11,7 +11,8 @@
   "warnings": {
     "lowRemainingMinutes": 30,
     "criticalRemainingMinutes": 10,
-    "staleTimecodeSeconds": 3
+    "staleTimecodeSeconds": 3,
+    "tcCheck": true
   },
   "switcher": {
     "type": "vmix",

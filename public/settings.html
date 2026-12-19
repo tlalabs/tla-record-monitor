@@ -267,6 +267,7 @@ const F = {
     { k: 'warnings.lowRemainingMinutes', label: 'Low media', type: 'num', unit: 'minutes left' },
     { k: 'warnings.criticalRemainingMinutes', label: 'Critical media', type: 'num', unit: 'minutes left' },
     { k: 'warnings.staleTimecodeSeconds', label: 'Timecode stalled', type: 'num', unit: 'seconds', hint: 'A recording deck whose timecode stops for this long shows TC NOT ADVANCING.' },
+    { k: 'warnings.tcCheck', label: 'Timecode check', type: 'bool', text: "Warn when a deck's timecode differs from the line TC deck's", hint: 'For decks fed the same timecode (a generator looped through them). A recording HyperDeck more than 10 frames from the line TC deck (chosen on the Control page) shows TC … vs that deck on its tile, on the Control page, and in the EDL log. Off: no check.' },
     { k: 'startArmed', label: 'Start armed', type: 'bool', text: 'Armed when the server starts' },
   ],
   drives: [

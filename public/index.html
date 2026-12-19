@@ -180,7 +180,7 @@ function render(s) {
   }
   const e = $('edl'), bad = s.edl.saveError, lw = s.edl.line && s.edl.line.warn;
   e.hidden = !s.edl.active && !bad; e.className = 'pill' + (bad || lw ? ' edl-bad' : s.edl.active ? ' edl-on' : '');
-  e.textContent = bad ? `EDL ${s.edl.count} NOT SAVING` : lw ? `EDL ${s.edl.count} · CHECK LINE TC` : `EDL ${s.edl.count}`;
+  e.textContent = bad ? `EDL ${s.edl.count} NOT SAVING` : lw ? `EDL ${s.edl.count} · ${s.edl.line.what === 'decks' ? 'WAITING FOR DECKS' : 'CHECK LINE TC'}` : `EDL ${s.edl.count}`;
   e.title = bad ? `Not saving: ${bad}` : lw ? `Line TC: ${lw}` : '';
 
   const b = $('banner'), sm = s.summary;

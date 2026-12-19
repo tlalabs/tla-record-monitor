@@ -177,7 +177,7 @@ const writeAtomic = (file, text) => { const tmp = file + '.tmp'; fs.writeFileSyn
 const DEFAULTS = {
   title: 'RECORD MONITOR', showName: 'WPT', httpPort: 3000, pollMs: 250, slowPollMs: 5000, timeoutMs: 4000,
   startArmed: true, allowFormat: true,
-  warnings: { lowRemainingMinutes: 30, criticalRemainingMinutes: 10, staleTimecodeSeconds: 3 },
+  warnings: { lowRemainingMinutes: 30, criticalRemainingMinutes: 10, staleTimecodeSeconds: 3, tcCheck: true },
   switcher: { type: 'vmix', transitionAt: 'start' },
   vmix: { host: '', port: 8099 },
   tsl: { port: 40001, version: 'auto', tally31: 1, side: 'any', color: 'red', from: '', longestDissolve: 5 },
@@ -324,6 +324,7 @@ function validate(c) {
   if (!num(w.criticalRemainingMinutes, 0, 1440)) bad(['warnings', 'criticalRemainingMinutes'], 'Critical media: 0 to 1440 minutes');
   else if (lowOk && w.criticalRemainingMinutes > w.lowRemainingMinutes) bad(['warnings', 'criticalRemainingMinutes'], 'Critical media must be no more than low media');
   if (!num(w.staleTimecodeSeconds, 1, 60)) bad(['warnings', 'staleTimecodeSeconds'], 'Timecode stalled: 1 to 60 seconds');
+  if (typeof w.tcCheck !== 'boolean') bad(['warnings', 'tcCheck'], 'Timecode check: on or off');
   if (!SW_TYPES[c.switcher.type]) bad(['switcher', 'type'], `Switcher: one of ${Object.values(SW_TYPES).join(', ')}`);
   if (!['start', 'end'].includes(c.switcher.transitionAt)) bad(['switcher', 'transitionAt'], 'Log a mix: at the start or at the end');
   const ts = c.tsl;
@@ -525,12 +526,15 @@ class Device {
     };
     this._tc = null; this._tcAt = Date.now(); this._tcRxAt = 0;
   }
-  set(patch) { Object.assign(this.s, patch); if (patch.online === false) this._tcFresh = false; }
+  // _settled: it has reported, or failed to connect, at least once since the monitor started (a cut in the
+  // first seconds waits for unsettled decks on air, so it isn't logged as offline while they connect)
+  set(patch) { Object.assign(this.s, patch); if (patch.online === false) { this._tcFresh = false; this._settled = true; } }
   noteTc(tc) {
     if (tc !== this._tc) { this._tc = tc; this._tcAt = Date.now(); }
     this._tcRxAt = Date.now();
     this._tcRolling = !!this.s.recording; // for counting on if the deck drops off (line TC)
     this._tcFresh = true;                   // read since it last came online
+    this._settled = true;
     this.s.timecode = tc;
   }
   // timecode at a given moment, extrapolated from the last reading while rolling
@@ -571,6 +575,8 @@ class Device {
       else if (m < W.lowRemainingMinutes) { issues.push('MEDIA LOW'); bump('warn'); }
     }
     if (s.tcStale) { issues.push('TC NOT ADVANCING'); bump('warn'); }
+    s.tcOff = s.online && this._tcOff ? this._tcOff : null; // the timecode check (item 6)
+    if (s.tcOff) { issues.push(`TC ${s.tcOff.short} vs ${s.tcOff.ref}`); bump('warn'); }
     if (!runtime.armed && s.online && !s.recording && level === 'ok') level = 'idle';
     if (s.bypassed) level = 'bypass';
     s.level = level; s.issues = issues;
@@ -1600,9 +1606,20 @@ const COL = { vmix: ['vMIX', 'vMIX INPUT TITLE        '], tsl: ['TSL ', 'TSL SOU
 // stays in order (or the timeline starts at edl.recordStart, if set). One .edl per show, with
 // 4-digit event numbers after 999 (or 999-event parts with edl.splitAt999). Each event is written
 // once, when the next cut gives it an out point; the last one at Stop. Nothing is rewritten.
+// An ISO deck's state at a cut (item 6): rec (recording: its timecode), count (stopped reporting while it was
+// recording, during this log: its timecode counted on from its last reading), stopped (reporting, not
+// recording), offline (not reporting, nothing to count from), notc (recording, but no timecode). Only rec and
+// count give an event its reel; a cut whose decks are all stopped or offline is a gap (AX) naming them.
+const ISO_TAG = { rec: '', count: ' (OFFLINE: TC counted on)', stopped: ' (NOT RECORDING)', offline: ' (OFFLINE)', notc: ' (NO TIMECODE)' };
+const ISO_WHY = { stopped: 'NOT RECORDING', offline: 'OFFLINE', notc: 'NO TIMECODE' };
+const ISO_WHY_LONG = { stopped: 'was not recording', offline: 'was off the network, not checked', notc: 'sent no timecode' };
+const isoOk = d => d.state === 'rec' || d.state === 'count';
+const primeDeck = ev => ev.decks.find(isoOk); // the deck that gives the event its reel and source TC
+const nameList = a => a.length > 3 ? `${a.slice(0, 3).join(', ')} and ${a.length - 3} more` : a.join(', ');
+const hms = ms => new Date(ms).toTimeString().slice(0, 8);
 const edl = {
   active: false, events: [], name: '', startedAt: 0, txt: null, cmx: [], open: [], df: false, days: 0, kind: 'vmix', swMoved: false,
-  waitUntil: 0, held: [], seenRef: '', lineKey: '', countFrom: null, waited: 0,
+  waitUntil: 0, held: [], seenRef: '', lineKey: '', countFrom: null, waited: 0, waitIso: [], isoGone: {},
   // the decks recording a switcher source (by the active switcher's mapping field)
   deckFor(id) { const f = srcField(); return f ? devices.filter(d => d.c[f] != null && +d.c[f] === +id) : []; },
   refDeck() { return devices.find(d => d.c.id === runtime.edlRef && d.s.online && d._tc && d._tcFresh); },
@@ -1668,29 +1685,89 @@ const edl = {
       log(`EDL: ${text}`);
     } catch (e) { log(`EDL: error noting a line TC change: ${e.message}`); }
   },
-  // logging started while the line TC deck wasn't reporting: cuts wait (up to 5 s) for it, then go in
-  // stamped at the moment they happened
+  // the decks mapped to a source on the active switcher
+  mapped() { const f = srcField(); return f ? devices.filter(d => d.c[f] != null) : []; },
+  // what logging is waiting for at the start: the line TC deck not reporting yet, and mapped decks that
+  // haven't connected (or failed to) since the monitor started
+  waitingFor() {
+    const out = [], c = this.chosen();
+    if (c && !this.refDeck()) out.push({ d: c, line: true });
+    for (const d of this.mapped()) if (!d._settled && !out.some(x => x.d === d)) out.push({ d, line: false });
+    return out;
+  },
+  // logging started while the line TC deck wasn't reporting, or decks were still connecting: cuts wait
+  // (up to 5 s) for them, then go in stamped at the moment they happened
   hold(fn) { if (!this.waitUntil) return false; this.held.push(fn); return true; },
   release(force) {
-    if (!this.waitUntil || (!force && this.chosen() && !this.refDeck() && Date.now() < this.waitUntil)) return;
+    if (!this.waitUntil || (!force && this.waitingFor().length && Date.now() < this.waitUntil)) return;
     clearInterval(this._wait);
-    this.waited = this.refDeck() ? Date.now() - this.startedAt : 0;
+    const now = Date.now(), still = this.waitingFor().filter(x => !x.line).map(x => x.d.c.name);
+    this.waited = this.refDeck() ? now - this.startedAt : 0;
     this.waitUntil = 0;
     const held = this.held; this.held = [];
     this.lineCheck(this.startedAt);
+    if (this.waitIso.length) try {
+      this.isoLine(this.startedAt, `logging waited ${((now - this.startedAt) / 1000).toFixed(1)} s for ${nameList(this.waitIso)} to connect` +
+        (still.length ? `; ${nameList(still)} still not connected, so cuts to ${still.length > 1 ? 'them' : 'it'} are logged as OFFLINE until ${still.length > 1 ? "they're" : "it's"} back` : '') +
+        '. Cuts in that time are stamped at the moment they happened.');
+    } catch (e) { log(`EDL: error noting the wait: ${e.message}`); }
+    this.waitIso = [];
     for (const fn of held) try { fn(); } catch (e) { log(`EDL: error logging a held cut: ${e.message}`); }
   },
   // for the Control page and the monitor: a warning while line TC isn't coming from the chosen deck
   lineInfo() {
     if (!this.active) return null;
-    if (this.waitUntil) {
-      const c = this.chosen(), left = Math.max(0, Math.ceil((this.waitUntil - Date.now()) / 1000));
-      return { state: 'waiting', deck: c ? c.c.name : '', warn: `Waiting for ${c ? c.c.name : 'the line TC deck'}'s timecode before logging the first cut (up to ${left} s more)` };
+    const w = this.waitUntil ? this.waitingFor() : [];
+    if (w.length) {
+      const left = Math.max(0, Math.ceil((this.waitUntil - Date.now()) / 1000)), line = w.find(x => x.line), iso = w.filter(x => !x.line).map(x => x.d.c.name);
+      return line ? { state: 'waiting', what: 'line', deck: line.d.c.name, warn: `Waiting for ${line.d.c.name}'s timecode${iso.length ? ` and for ${nameList(iso)} to connect` : ''} before logging the first cut (up to ${left} s more)` }
+        : { state: 'waiting', what: 'decks', deck: nameList(iso), warn: `Waiting for ${nameList(iso)} to connect before logging the first cut (up to ${left} s more)` };
     }
     const { src, d } = this.lineSrc(), name = d ? d.c.name : '';
     const warn = src === 'count' ? `${name} isn't reporting: line TC ${d._tcRolling ? 'is counted on from' : 'holds at'} its last reading until it's back. Those cuts are marked in the .txt.`
       : src === 'clock' ? `${name} isn't reporting: line TC comes from the PC clock (time of day), so record timecode jumps when it's back. Those cuts are marked in the .txt.` : '';
     return { state: src, deck: name, warn };
+  },
+  // an ISO deck's state at a cut (see ISO_TAG). Counting on needs a reading from this log (or just before)
+  deckAt(d, src, at) {
+    let state = 'offline', tc = null;
+    if (d.s.online && d._tcFresh) { if (!d.s.recording) state = 'stopped'; else { tc = d.tcAt(at); state = tc ? 'rec' : 'notc'; } }
+    else if (d._tc && d._tcRolling && d._tcRxAt >= this.startedAt - LINE_WAIT_MS) { tc = d.tcCountOn(at); state = 'count'; }
+    return { id: d.c.id, src, name: d.c.name, label: d.c.label || '', tc, state, recording: state === 'rec' };
+  },
+  // the first cut to a deck being counted on: remember where the count started (until it reports again)
+  isoNote(x, at) {
+    const d = devices.find(y => y.c.id === x.id);
+    if (x.state !== 'count' || this.isoGone[x.id] || !d) return '';
+    const g = this.isoGone[x.id] = { tc: d._tc, rx: d._tcRxAt, name: x.name, since: at };
+    return `${x.name} isn't reporting, but was recording when it stopped: its timecode is counted on from its last reading (${g.tc} at ${hms(g.rx)}) until it's back. Its cuts say (OFFLINE: TC counted on).`;
+  },
+  isoLine(at, text) {
+    const t = new Date(at);
+    this.txt.add(`-- ISO TC\t${t.toTimeString().slice(0, 8)}.${pad(t.getMilliseconds(), 3)}\t${this.stamp(at).lineTc}\t${text}\r\n`);
+    log(`EDL: ${text}`);
+  },
+  // a deck counted on is back (each cut, and every 250 ms): does its timecode match the count?
+  isoCheck(at = Date.now()) {
+    if (!this.active || this.waitUntil) return;
+    for (const id of Object.keys(this.isoGone)) {
+      try {
+        const g = this.isoGone[id], d = devices.find(x => x.c.id === id);
+        if (d && !(d.s.online && d._tcFresh)) continue;
+        delete this.isoGone[id];
+        let text;
+        if (!d) text = `${g.name} was removed in Settings: its cuts marked (OFFLINE: TC counted on) weren't checked.`;
+        else if (!d.s.recording) text = `${g.name} reporting again, but not recording: it may have stopped while it was gone, so its cuts marked (OFFLINE: TC counted on) since ${hms(g.since)} may not have been recorded. Check them in the edit.`;
+        else {
+          const df = isDf(d._tc), now = tcToFrames(d.tcAt(at), df), DAY = dayFrames(df);
+          const counted = tcToFrames(g.tc, isDf(g.tc)) + Math.round((at - g.rx) / 1000 * EDL_CFG.fps);
+          const diff = ((now - counted) % DAY + DAY + DAY / 2) % DAY - DAY / 2; // either side of midnight
+          text = `${g.name} reporting again: its timecode reads ${d.tcAt(at)} and the count had reached ${framesToTc(counted, df)}` +
+            (Math.abs(diff) <= 2 ? ' (they match).' : ` (${framesToTc(Math.abs(diff), false)} ${diff > 0 ? 'ahead of' : 'behind'} the count: its cuts marked (OFFLINE: TC counted on) since ${hms(g.since)} may be off by up to that. Check them in the edit.)`);
+        }
+        this.isoLine(at, text);
+      } catch (e) { log(`EDL: error checking an ISO deck: ${e.message}`); }
+    }
   },
   newFile(name) { const f = new LogFile(path.join(EDL_DIR, name)); this.open.push(f); return f; },
   start() {
@@ -1707,7 +1784,7 @@ const edl = {
     this.open = this.open.filter(f => f.unsaved); // an earlier log that still couldn't be saved keeps retrying
     this.txt = this.newFile(name + '.txt');
     const ref = this.refDeck(), chosen = this.chosen();
-    this.seenRef = ref ? ref.c.id : ''; this.countFrom = null; this.waited = 0; this.held = [];
+    this.seenRef = ref ? ref.c.id : ''; this.countFrom = null; this.waited = 0; this.held = []; this.isoGone = {};
     this.lineKey = ref ? `deck:${ref.c.id}` : chosen ? `wait:${chosen.c.id}` : 'pc:';
     this.txt.add([
       `EDIT LOG — ${cfg.showName}`,
@@ -1723,10 +1800,18 @@ const edl = {
       '',
     ].join('\r\n'));
     log(`EDL: logging to ${this.txt.file}`);
-    if (chosen && !ref) { // its timecode isn't in yet (the server has just started, or the deck is reconnecting)
+    for (const d of devices) if (d._tcOff) try {
+      const o = d._tcOff;
+      this.txt.add(`-- TC CHECK\t${t.toTimeString().slice(0, 8)}.${pad(t.getMilliseconds(), 3)}\t${this.stamp(this.startedAt).lineTc}\t${d.c.name}'s timecode is ${o.text} ${o.ref} (line TC) as logging starts. Check its timecode feed: its clips won't line up with the other decks by timecode in the edit (its cuts in this log still use its own timecode).\r\n`);
+    } catch (e) { log(`EDL: error noting the timecode check: ${e.message}`); }
+    // the line TC deck's timecode isn't in yet (the server has just started, or the deck is reconnecting),
+    // or decks are still connecting after the server started
+    const waitFor = this.waitingFor();
+    this.waitIso = waitFor.filter(x => !x.line).map(x => x.d.c.name);
+    if (waitFor.length) {
       this.waitUntil = this.startedAt + LINE_WAIT_MS;
       this._wait = setInterval(() => this.release(), 100);
-      log(`EDL: waiting up to ${LINE_WAIT_MS / 1000} s for ${chosen.c.name}'s timecode (line TC) before logging the first cut`);
+      log(`EDL: waiting up to ${LINE_WAIT_MS / 1000} s for ${waitFor.map(x => x.line ? `${x.d.c.name}'s timecode (line TC)` : x.d.c.name).join(', ')} before logging the first cut`);
     }
     if (sw && sw.pic) this.onPicture(sw.pic, this.startedAt, true);
   },
@@ -1734,6 +1819,11 @@ const edl = {
     if (!this.active) return;
     this.release(true); // cuts still waiting for the line TC deck go in first
     const now = Date.now();
+    this.isoCheck(now);
+    for (const g of Object.values(this.isoGone)) try {
+      this.isoLine(now, `${g.name} still not reporting when logging stopped: its cuts since ${hms(g.since)} are counted on, not checked. Check them in the edit.`);
+    } catch (e) { log(`EDL: error noting ${g.name}: ${e.message}`); }
+    this.isoGone = {};
     this.active = false;
     const { lineTc } = this.stamp(now);
     const last = this.events[this.events.length - 1];
@@ -1777,11 +1867,12 @@ const edl = {
   onPicture(pic, at, initial = false) {
     if (!this.active || this.hold(() => this.onPicture(pic, at, initial))) return;
     this.lineCheck(at);
+    this.isoCheck(at);
     const prev = this.events[this.events.length - 1];
     if (prev && at < prev.at) at = prev.at; // a backdated cut never goes before the one before it
     const decks = [];
     for (const id of pic.ids) for (const d of this.deckFor(id))
-      if (!decks.some(x => x.id === d.c.id)) decks.push({ id: d.c.id, src: id, name: d.c.name, label: d.c.label || '', tc: d.tcAt(at), recording: d.s.recording });
+      if (!decks.some(x => x.id === d.c.id)) decks.push(this.deckAt(d, id, at));
     // the switcher was changed in Settings while logging: the new one's first picture is only a cut if it's different decks
     if (this.swMoved && prev) {
       this.swMoved = false;
@@ -1800,10 +1891,11 @@ const edl = {
     this.events.push(ev);
     const t = new Date(at);
     const tod = `${t.toTimeString().slice(0, 8)}.${pad(t.getMilliseconds(), 3)}`;
-    const p = ev.decks[0], deckTxt = this.deckText(ev);
+    const p = primeDeck(ev), deckTxt = this.deckText(ev);
     let txt = '';
     if (midnight) txt += `-- MIDNIGHT${REC_START ? '' : ': in the .edl, record timecode carries on past 23:59:59:29 as 24:00:00:00 and up'}\r\n`;
     if (SPLIT && ev.n % 999 === 1 && ev.n > 1) txt += `-- EDL PART ${pad(this.part(ev.n), 2)} STARTS: cut ${pad(ev.n, 4)} is event 001 in ${this.name}_part${pad(this.part(ev.n), 2)}.edl\r\n`;
+    for (const x of decks) { const note = this.isoNote(x, at); if (note) { txt += `-- ISO TC\t${tod}\t${lineTc}\t${note}\r\n`; log(`EDL: ${note}`); } }
     txt += [pad(ev.n, 4), tod, lineTc, (p && p.tc) || '--:--:--:--', ev.input.padStart(4), ev.title.padEnd(24), deckTxt + ev.mark].join('\t') + '\r\n';
     this.txt.add(txt);
     if (prev) this.writeEvent(prev, abs); // the previous cut now has its out point
@@ -1821,11 +1913,12 @@ const edl = {
     for (const id of pic.ids) for (const d of this.deckFor(id)) {
       if (decks.some(x => x.id === d.c.id)) continue;
       const had = ev.decks.find(x => x.id === d.c.id);
-      decks.push(had || { id: d.c.id, src: id, name: d.c.name, label: d.c.label || '', tc: d.tcAt(ev.at), recording: d.s.recording });
+      decks.push(had || this.deckAt(d, id, ev.at));
     }
     const cams = pic.ids.filter(id => decks.some(d => d.src === id));
     Object.assign(ev, { ids: pic.ids.slice(), names: pic.names.slice(), input: pic.ids.join('+'), title: pic.names.join(' + '), decks, multi: cams.length > 1 });
-    const p = decks[0], deckTxt = this.deckText(ev);
+    const p = primeDeck(ev), deckTxt = this.deckText(ev);
+    for (const x of decks) { const note = this.isoNote(x, ev.at); if (note) this.isoLine(Date.now(), note); }
     this.txt.add(`-- BOX (cut ${pad(ev.n, 4)}) ISO TC ${(p && p.tc) || '--:--:--:--'}: ${ev.input} ${ev.title} → ${deckTxt}. In the .edl, cut ${pad(ev.n, 4)} is one event on ${p ? reelOf(p.name) : 'AX'}'s reel\r\n`);
     log(`EDL ${pad(ev.n, 4)}: is a box: ${SW_TYPES[ev.kind]} ${ev.input} ${ev.title} → ${deckTxt}`);
   },
@@ -1838,7 +1931,7 @@ const edl = {
     } catch (e) { log(`EDL: error noting "${text}": ${e.message}`); } // runs just before a cut is worked out: never throws
   },
   deckText(ev) {
-    const one = d => d.name + (d.label ? ` [${d.label}]` : '') + (d.recording ? '' : ' (NOT RECORDING)');
+    const one = d => d.name + (d.label ? ` [${d.label}]` : '') + (ISO_TAG[d.state] || '');
     if (!ev.decks.length) return '— no ISO —';
     if (!ev.multi) return ev.decks.map(one).join(', ');
     return 'BOX: ' + ev.ids.map(id => ev.decks.filter(d => d.src === id).map(one).join(', ')).filter(Boolean).join(' + ');
@@ -1848,21 +1941,25 @@ const edl = {
   writeEvent(e, endAbs) {
     const df = this.df, dur = endAbs - e.abs;
     if (dur < 1) return; // cut away again within the same frame: nothing to put on the timeline
-    const recIn = this.recPos(e.abs), p = e.decks[0];
+    // the reel: the first deck on air that was recording (or counted on); none: a gap (AX) naming the decks
+    const recIn = this.recPos(e.abs), p = primeDeck(e), others = e.decks.filter(d => d !== p);
     const reel = p ? safeName(p.name).replace(/_/g, '').slice(0, 8) || 'AX' : 'AX';
-    const srcIn = p && p.tc ? tcToFrames(p.tc, df) : recIn;
+    const srcIn = p ? tcToFrames(p.tc, df) : recIn;
+    const tag = d => d.state === 'count' ? ' (TC counted on)' : ISO_WHY[d.state] ? ` (${ISO_WHY[d.state].toLowerCase()})` : '';
+    const noIso = e.decks.map(d => `${d.name} ${ISO_WHY_LONG[d.state]}`).join(', ');
     const num = SPLIT ? (e.n - 1) % 999 + 1 : e.n;
     const tc = f => framesToTcLong(f, df);
     const cut = SPLIT ? `CUT ${pad(e.n, 4)}: ` : '';
     const src = (id, name) => `${SRC_WORD[e.kind] || 'vMix input'} ${id} ${name}`;
     const lines = [
       `${num < 1000 ? pad(num, 3) + '  ' : pad(num, 4) + ' '}${reel.padEnd(8)} V     C        ${tc(srcIn)} ${tc(srcIn + dur)} ${tc(recIn)} ${tc(recIn + dur)}`,
-      `* FROM CLIP NAME: ${p ? p.name : e.kind === 'vmix' ? 'vMix ' + e.input : e.title}`,
+      `* FROM CLIP NAME: ${p ? p.name : e.decks.length ? `${e.title} - ${e.decks.map(d => `${d.name} ${ISO_WHY[d.state]}`).join(', ')}` : e.kind === 'vmix' ? 'vMix ' + e.input : e.title}`,
     ];
     if (e.multi) {
       lines.push(`* COMMENT: ${cut}BOX: ${e.ids.map((id, i) => src(id, e.names[i])).join(' + ')}`);
-      lines.push(`* COMMENT: ALSO ON AIR: ${e.decks.slice(1).map(d => `${d.name}${d.tc ? ' ' + d.tc : ''}`).join(', ')}`);
-    } else lines.push(`* COMMENT: ${cut}${e.ids && e.ids.length > 1 ? e.ids.map((id, i) => src(id, e.names[i])).join(' + ') : src(e.input, e.title)}${p ? '' : ' (no ISO recording)'}${e.decks.length > 1 ? ' — also on ' + e.decks.slice(1).map(d => d.name).join(', ') : ''}`);
+      lines.push(p ? `* COMMENT: ALSO ON AIR: ${others.map(d => `${d.name}${d.tc ? ' ' + d.tc : ''}${tag(d)}`).join(', ')}` : `* COMMENT: NO ISO: ${noIso}`);
+    } else lines.push(`* COMMENT: ${cut}${e.ids && e.ids.length > 1 ? e.ids.map((id, i) => src(id, e.names[i])).join(' + ') : src(e.input, e.title)}${p ? '' : e.decks.length ? ` (no ISO: ${noIso})` : ' (no ISO recording)'}${p && others.length ? ' — also on ' + others.map(d => d.name + tag(d)).join(', ') : ''}`);
+    if (p && p.state === 'count') lines.push(`* COMMENT: ISO TC COUNTED ON: ${p.name} wasn't reporting, so its timecode is counted on from its last reading`);
     this.cmxFor(e.n).add([...lines, '', ''].join('\r\n'));
   },
   info() {
@@ -1872,12 +1969,58 @@ const edl = {
       edlFile: cur ? cur.name : this.name ? `${this.name}${SPLIT ? '_part01' : ''}.edl` : '',
       saveError: bad ? `${bad.name}: ${bad.error}` : '',
       line: this.lineInfo(),
+      iso: this.active ? Object.values(this.isoGone).map(g => g.name) : [],
       recent: this.events.slice(-15).reverse().map(e => ({ n: e.n, at: e.at, kind: e.kind, input: e.input, title: e.title, lineTc: e.lineTc, mark: e.mark.trim().replace(/^\[|\]$/g, ''), decks: e.decks, multi: e.multi })),
     };
   },
 };
 setInterval(() => edl.flushAll(), 3000);
-setInterval(() => edl.lineCheck(), 250); // notes a line TC deck dropping off or coming back, between cuts too
+// ---------- timecode check (item 6) ----------
+// The decks are fed the same timecode (a generator looped through them), so every HyperDeck that's
+// recording should read what the line TC deck reads. More than TC_CHECK_FRAMES apart, twice running,
+// is a warning: on the deck's tile, on the Control page, and as a -- TC CHECK line in the EDL log.
+// A broken timecode loop or a deck on internal timecode shows up here before it shows up in the edit.
+const TC_CHECK_FRAMES = 10;
+const offText = fr => { const a = Math.abs(fr), s = Math.floor(a / NOM), f = a % NOM; return s >= 60 ? framesToTc(a, false) : `${s ? s + ' s ' : ''}${f} fr`; };
+const tcCheck = {
+  pending: {}, // deck id → frames off at the last check (out once it's off twice running)
+  run(now = Date.now()) {
+    const ref = runtime.edlRef ? devices.find(d => d.c.id === runtime.edlRef) : null;
+    const live = d => d.s.online && d._tcFresh && d.s.recording && d._tc;
+    const on = W.tcCheck !== false && ref && live(ref);
+    for (const d of devices) {
+      try {
+        let off = null;
+        if (on && d !== ref && d.c.type === 'hyperdeck' && live(d) && isDf(d._tc) === isDf(ref._tc)) {
+          const df = isDf(d._tc), DAY = dayFrames(df);
+          const diff = ((tcToFrames(d.tcAt(now), df) - tcToFrames(ref.tcAt(now), df)) % DAY + DAY + DAY / 2) % DAY - DAY / 2;
+          if (Math.abs(diff) > TC_CHECK_FRAMES) off = diff;
+        }
+        const was = d._tcOff;
+        if (off == null) { delete this.pending[d.c.id]; if (was) { d._tcOff = null; this.note(d, `${d.c.name}'s timecode matches ${was.ref} (line TC) again.`, now); } continue; }
+        if (!was && this.pending[d.c.id] == null) { this.pending[d.c.id] = off; continue; } // once could be a late reading
+        delete this.pending[d.c.id];
+        const text = `${offText(off)} ${off > 0 ? 'ahead of' : 'behind'}`, short = `${off > 0 ? '+' : '−'}${offText(off)}`;
+        const moved = !was || Math.abs(was.frames - off) > TC_CHECK_FRAMES;
+        d._tcOff = { frames: off, short, text, ref: ref.c.name, tc: d.tcAt(now), refTc: ref.tcAt(now), since: was ? was.since : now };
+        if (moved) this.note(d, `${d.c.name}'s timecode is ${text} ${ref.c.name} (line TC): it reads ${d._tcOff.tc} where ${ref.c.name} reads ${d._tcOff.refTc}. Check its timecode feed: its clips won't line up with the other decks by timecode in the edit (its cuts in this log still use its own timecode).`, now);
+      } catch (e) { log(`timecode check: ${d.c.name}: ${e.message}`); }
+    }
+    if (!on) for (const d of devices) if (d._tcOff) { d._tcOff = null; delete this.pending[d.c.id]; }
+  },
+  note(d, text, at) {
+    log(`TC CHECK: ${text}`);
+    if (!edl.active) return;
+    const t = new Date(at);
+    edl.txt.add(`-- TC CHECK\t${t.toTimeString().slice(0, 8)}.${pad(t.getMilliseconds(), 3)}\t${edl.stamp(at).lineTc}\t${text}\r\n`);
+  },
+  info() {
+    const ref = edl.chosen();
+    return { on: W.tcCheck !== false, ref: ref ? ref.c.name : '', off: devices.filter(d => d._tcOff && d.s.online).map(d => ({ id: d.c.id, name: d.c.name, text: d._tcOff.text, tc: d._tcOff.tc, refTc: d._tcOff.refTc })) };
+  },
+};
+setInterval(() => tcCheck.run(), 1000);
+setInterval(() => { edl.lineCheck(); edl.isoCheck(); }, 250); // notes a line TC deck dropping off or coming back (and an ISO deck coming back), between cuts too
 
 // ---------- EDL file list (grouped by show) and .zip downloads ----------
 const showOf = f => f.replace(/\.(txt|edl)$/, '').replace(/_recovered$/, '').replace(/_part\d+$/, '');
@@ -2142,7 +2285,7 @@ const FIELD = { name: 'name', type: 'type', host: 'IP address', port: 'port', gr
   password: 'password', username: 'username', recordPath: 'record path', channels: 'channels', sampleRate: 'sample rate', bitDepth: 'bit depth', fps: 'timecode fps' };
 const TOP = { title: 'Title', showName: 'Show name', httpPort: 'HTTP port', pollMs: 'Poll interval', slowPollMs: 'Slow poll', timeoutMs: 'Timeout',
   startArmed: 'Start armed', allowFormat: 'Allow format', 'warnings.lowRemainingMinutes': 'Low media (minutes)',
-  'warnings.criticalRemainingMinutes': 'Critical media (minutes)', 'warnings.staleTimecodeSeconds': 'Timecode stalled (seconds)',
+  'warnings.criticalRemainingMinutes': 'Critical media (minutes)', 'warnings.staleTimecodeSeconds': 'Timecode stalled (seconds)', 'warnings.tcCheck': 'Timecode check',
   'switcher.type': 'Switcher', 'switcher.transitionAt': 'Log a mix at', 'vmix.host': 'vMix IP address', 'vmix.port': 'vMix port',
   'tsl.port': 'TSL port', 'tsl.version': 'TSL version', 'tsl.tally31': 'TSL 3.1 program tally', 'tsl.side': 'TSL 5.0 tally', 'tsl.color': 'TSL 5.0 program colour',
   'tsl.from': 'TSL only from', 'tsl.longestDissolve': 'Longest dissolve (seconds)', 'atem.host': 'ATEM IP address', 'atem.port': 'ATEM port',
@@ -2655,6 +2798,7 @@ const snapshot = () => {
     setup: SETUP, pinRequired: !!cfg.pin, settingsError: cfgSave.error, restartPort: cfg.httpPort !== LISTEN_PORT ? cfg.httpPort : null,
     sw: sw ? sw.info() : { configured: false, type: cfg.switcher.type, label: SW_TYPES[cfg.switcher.type] || '', field: srcField(), word: SRC_WORD[cfg.switcher.type] || '', range: SRC_RANGE[srcField()] || null, program: [], sources: [], changes: [] },
     edl: edl.info(),
+    tcCheck: tcCheck.info(),
     format: { templates: cfg.drives, limits: FS_LIMIT, lastLoad: runtime.lastLoad, lastLoadAt: runtime.lastLoadAt, lastWhen: whenText(runtime.lastLoadAt), lastFs: runtime.lastFs, allowed: cfg.allowFormat !== false },
     drives: loadSummary(),
     summary: {

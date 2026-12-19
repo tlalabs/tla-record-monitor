@@ -7,9 +7,13 @@
 //   node tools/replay-tally.js <capture> --speed 4       four times faster (dissolve and box timing shrink too)
 //   node tools/replay-tally.js <capture> --port 18199    vMix: listen on this port (default 18199)
 //   node tools/replay-tally.js <capture> --from 120      start 120 seconds into the capture
+//   node tools/replay-tally.js <capture> --to 127.0.0.1:40001   TSL: where to send (default 127.0.0.1 and the port in Settings, 40001)
 //
 // vMix capture: this acts as vMix. Set Settings → Switcher → vMix to 127.0.0.1 port 18199; the replay
 // starts when the monitor connects, and holds the last picture at the end.
+// TSL capture: this acts as the switcher and sends the captured packets (UDP as UDP, TCP as TCP) to the
+// monitor, as they came from it. A monitor with "Only from" set needs it emptied for the replay, as the
+// packets now come from this PC.
 
 'use strict';
 const fs = require('fs');
@@ -74,6 +78,26 @@ if (kinds.has('vmix')) {
     }, () => log('replay finished: holding the last picture (Ctrl+C to quit)'));
     s.on('close', () => { if (stop) stop(); log('monitor disconnected'); });
   }).listen(port, '127.0.0.1', () => log(`vMix replay listening on 127.0.0.1:${port}: set Settings → Switcher → vMix to 127.0.0.1 port ${port}`));
+}
+
+// ---------- TSL: send the captured packets to the monitor ----------
+if (kinds.has('tsl')) {
+  const [host, port] = (opt('to', '127.0.0.1:40001').includes(':') ? opt('to', '127.0.0.1:40001') : '127.0.0.1:' + opt('to')).split(':');
+  const dgram = require('dgram'), udp = dgram.createSocket('udp4');
+  const list = recs.filter(r => r.kind === 'tsl'), froms = [...new Set(list.map(r => r.from))];
+  let tcp = null, tcpUp = false, queue = [];
+  const needTcp = list.some(r => r.proto === 'tcp');
+  const connect = () => {
+    tcp = net.connect(+port, host, () => { tcpUp = true; log(`TCP connected to ${host}:${port}`); for (const b of queue) tcp.write(b); queue = []; });
+    tcp.on('error', e => log(`TCP: ${e.code || e.message}`)); tcp.on('close', () => { tcpUp = false; });
+  };
+  if (needTcp) connect();
+  log(`TSL replay: ${list.length} packets (captured from ${froms.join(', ')}) to ${host}:${port}`);
+  setTimeout(() => play(list, r => {
+    const b = Buffer.from(r.hex, 'hex');
+    if (r.proto === 'tcp') { if (tcpUp) tcp.write(b); else queue.push(b); }
+    else udp.send(b, +port, host);
+  }, () => { log('replay finished'); setTimeout(() => process.exit(0), 500); }), needTcp ? 500 : 0);
 }
 
 if (!kinds.size) { console.error('Nothing to replay in this capture.'); process.exit(1); }

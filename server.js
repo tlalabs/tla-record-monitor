@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // WPT Record Monitor — monitors and controls HyperDecks, a TASCAM DA-6400 and
-// REAPER, follows the switcher's program tally (vMix), and writes an edit decision list.
+// REAPER, follows the switcher's program tally (vMix, or TSL from a Carbonite, Ultrix …), and writes
+// an edit decision list.
 // No dependencies: Node 18.15+.
 //
 //   node server.js                 use ./config.json (if there isn't one yet, set up on the Settings page)
@@ -11,6 +12,8 @@
 
 'use strict';
 const net = require('net');
+const dgram = require('dgram');
+const os = require('os');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -53,8 +56,9 @@ const DEFAULTS = {
   title: 'RECORD MONITOR', showName: 'WPT', httpPort: 3000, pollMs: 250, slowPollMs: 5000, timeoutMs: 4000,
   startArmed: true, allowFormat: true,
   warnings: { lowRemainingMinutes: 30, criticalRemainingMinutes: 10, staleTimecodeSeconds: 3 },
-  switcher: { type: 'vmix' },
+  switcher: { type: 'vmix', transitionAt: 'start' },
   vmix: { host: '', port: 8099 },
+  tsl: { port: 40001, version: 'auto', tally31: 1, side: 'any', color: 'red', from: '', longestDissolve: 5 },
   edl: { fps: 29.97, dropFrame: null, folder: 'edl', splitAt999: false, recordStart: null },
   drives: { exfat: 'DCK{drive}_LOAD{load}', hfs: 'Deck{drive}_Load{load}' },
 };
@@ -64,10 +68,11 @@ const DEVICE_TYPES = {
   reaper: { label: 'REAPER', port: 8080, group: 'Audio', fields: { username: '', password: '', recordPath: '', channels: 64, sampleRate: 48000, bitDepth: 24, fps: 30 } },
 };
 // the switchers the EDL can follow, and the device field that maps a deck to each one's sources
-const SW_TYPES = { none: 'None', vmix: 'vMix' };
-const SRC_FIELD = { vmix: 'vmixInput' };
-const SRC_WORD = { vmix: 'vMix input' };
-const SRC_RANGE = { vmixInput: [1, 1000] };
+const SW_TYPES = { none: 'None', vmix: 'vMix', tsl: 'TSL' };
+const SRC_FIELD = { vmix: 'vmixInput', tsl: 'tslSource' };
+const SRC_WORD = { vmix: 'vMix input', tsl: 'TSL source' };
+const SRC_RANGE = { vmixInput: [1, 1000], tslSource: [0, 65534] };
+const TSL_SIDES = ['any', 'left', 'text', 'right'], TSL_COLORS = { red: 1, green: 2, amber: 3 };
 const FPS_LIST = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
 const SAMPLE_RATES = [44100, 48000, 88200, 96000, 176400, 192000];
 const TC_RE = /^\d\d[:;]\d\d[:;]\d\d[:;]\d\d$/;
@@ -82,7 +87,9 @@ function normalize(raw) {
   for (const k of NUMERIC) c[k] = numify(c[k]);
   // a config from before the switcher setting: vMix if it has a vMix address (or nothing yet: a fresh install starts on vMix)
   if (!isObj(c.switcher)) c.switcher = { type: (isObj(c.vmix) && c.vmix.host) || !(Array.isArray(c.devices) && c.devices.length) ? 'vmix' : 'none' };
-  for (const k of ['warnings', 'switcher', 'vmix', 'edl', 'drives']) c[k] = Object.assign({}, DEFAULTS[k], isObj(c[k]) ? c[k] : {});
+  for (const k of ['warnings', 'switcher', 'vmix', 'tsl', 'edl', 'drives']) c[k] = Object.assign({}, DEFAULTS[k], isObj(c[k]) ? c[k] : {});
+  for (const k of ['port', 'tally31', 'longestDissolve']) c.tsl[k] = numify(c.tsl[k]);
+  if (c.tsl.from == null) c.tsl.from = '';
   for (const k of Object.keys(c.warnings)) c.warnings[k] = numify(c.warnings[k]);
   c.vmix.port = numify(c.vmix.port); if (c.vmix.host == null) c.vmix.host = '';
   c.edl.fps = numify(c.edl.fps);
@@ -118,7 +125,7 @@ function fillDriveIds(devs) {
 // the config.json layout: known settings first, in a fixed order, then anything else that was in the file
 function serialize(c) {
   const out = { configVersion: 3 };
-  for (const k of ['title', 'showName', 'httpPort', 'pollMs', 'slowPollMs', 'timeoutMs', 'startArmed', 'allowFormat', 'pin', 'warnings', 'switcher', 'vmix', 'edl', 'drives'])
+  for (const k of ['title', 'showName', 'httpPort', 'pollMs', 'slowPollMs', 'timeoutMs', 'startArmed', 'allowFormat', 'pin', 'warnings', 'switcher', 'vmix', 'tsl', 'edl', 'drives'])
     if (c[k] !== undefined) out[k] = c[k];
   for (const k of Object.keys(c)) if (!(k in out) && k !== 'devices') out[k] = c[k];
   out.devices = (c.devices || []).map(d => {
@@ -193,6 +200,16 @@ function validate(c) {
   else if (lowOk && w.criticalRemainingMinutes > w.lowRemainingMinutes) bad(['warnings', 'criticalRemainingMinutes'], 'Critical media must be no more than low media');
   if (!num(w.staleTimecodeSeconds, 1, 60)) bad(['warnings', 'staleTimecodeSeconds'], 'Timecode stalled: 1 to 60 seconds');
   if (!SW_TYPES[c.switcher.type]) bad(['switcher', 'type'], `Switcher: one of ${Object.values(SW_TYPES).join(', ')}`);
+  if (!['start', 'end'].includes(c.switcher.transitionAt)) bad(['switcher', 'transitionAt'], 'Log a mix: at the start or at the end');
+  const ts = c.tsl;
+  if (!int(ts.port, 1, 65535)) bad(['tsl', 'port'], 'TSL port: 1 to 65535');
+  else if (c.switcher.type === 'tsl' && ts.port === c.httpPort) bad(['tsl', 'port'], `TSL port: ${ts.port} is the monitor's HTTP port; use another (TSL is often 40001)`);
+  if (!['auto', '3.1', '5.0'].includes(ts.version)) bad(['tsl', 'version'], 'TSL version: auto, 3.1 or 5.0');
+  if (!int(ts.tally31, 1, 4)) bad(['tsl', 'tally31'], 'TSL 3.1 program tally: 1 to 4');
+  if (!TSL_SIDES.includes(ts.side)) bad(['tsl', 'side'], 'TSL 5.0 tally: any, left, text or right');
+  if (!TSL_COLORS[ts.color]) bad(['tsl', 'color'], 'TSL 5.0 program colour: red, green or amber');
+  if (typeof ts.from !== 'string' || ts.from.split(',').map(x => x.trim()).filter(Boolean).some(h => !validHost(h))) bad(['tsl', 'from'], 'Only from: IP addresses separated by commas, or empty for any');
+  if (!num(ts.longestDissolve, 0.5, 30)) bad(['tsl', 'longestDissolve'], 'Longest dissolve: 0.5 to 30 seconds');
   const v = c.vmix;
   if (typeof v.host !== 'string' || (v.host !== '' && !validHost(v.host))) bad(['vmix', 'host'], `vMix IP address "${v.host}" isn't valid`);
   if (v.host && !int(v.port, 1, 65535)) bad(['vmix', 'port'], 'vMix port: 1 to 65535');
@@ -388,7 +405,7 @@ class Device {
     if (!this._tc || !this.s.online) return null;
     const df = isDf(this._tc);
     if (!this.s.recording) return framesToTc(tcToFrames(this._tc, df), df);
-    const elapsed = Math.max(0, ms - this._tcRxAt) / 1000;
+    const elapsed = Math.max(-60000, ms - this._tcRxAt) / 1000; // a cut logged a moment after it happened (TSL) counts back
     return framesToTc(tcToFrames(this._tc, df) + Math.round(elapsed * EDL_CFG.fps), df);
   }
   async do(b) { throw new Error('not supported on this device'); }
@@ -881,6 +898,13 @@ const SwitcherBase = Base => class extends Base {
     this.pic = pic;
     try { edl.onPicture(pic, at); } catch (e) { log(`EDL: error logging the cut to ${pic.ids.join('+')}: ${e.message}`); } // never stop the server
   }
+  // the picture already logged turned out to be a box (TSL): the open event becomes multi-camera, no new cut
+  upgradePicture(pic) {
+    if (!pic || picKey(pic) === picKey(this.pic)) return;
+    const was = this.pic;
+    this.pic = pic;
+    try { edl.upgrade(was, pic); } catch (e) { log(`EDL: error marking the box ${pic.ids.join('+')}: ${e.message}`); }
+  }
   // a source's tally lamps changed (for the live tally list); text is what changed, e.g. "PGM on"
   lamp(id, pgm, pvw, at = Date.now()) {
     const l = this.lamps[id] || (this.lamps[id] = { pgm: false, pvw: false, at: 0 });
@@ -973,6 +997,240 @@ class VMix extends SwitcherBase(TcpDevice) {
   }
 }
 
+// ---------- TSL UMD 3.1 / 5.0 tally (Ross Carbonite, Ultrix, Acuity and other switchers) ----------
+// The switcher sends tally to this PC; the monitor only listens, on UDP and TCP on the same port.
+// 3.1: 18-byte messages: 0x80 + address, a control byte (bits 0–3 = tally 1–4), 16 characters of name.
+// 5.0: PBC (2 bytes, little-endian) VER FLAGS SCREEN(2), then per display INDEX(2) CONTROL(2) LENGTH(2)
+// TEXT, CONTROL bits 0–1 right tally, 2–3 text tally, 4–5 left tally (0 off, 1 red, 2 green, 3 amber).
+// Over TCP, 5.0 packets are framed with DLE/STX (FE 02) and FE inside is sent twice.
+// Program tally is on for everything on air (keys, boxes, both sides of a dissolve), so the picture is
+// worked out from it: only sources mapped to a deck count as cameras; a camera that comes on is a cut
+// (or, with the mix timing at "end", when the one before goes off); two cameras held together longer
+// than the longest dissolve are a box; with no camera on air, what is on (graphics, VT) is logged with
+// no ISO. Anything on air for under two frames is ignored.
+function tslParse31(buf, off) {
+  const a = buf[off], ctl = buf[off + 1];
+  if (a < 0x80 || a > 0xfe || ctl & 0x80) return null;
+  let name = '';
+  for (let i = off + 2; i < off + 18; i++) { const c = buf[i]; name += c >= 0x20 && c < 0x7f ? String.fromCharCode(c) : c ? '?' : ' '; }
+  return { v: '3.1', id: a - 0x80, bits: ctl & 0x0f, name: name.trim() };
+}
+// one 5.0 packet (PBC onwards); null if it isn't one
+function tslParse50(p) {
+  if (p.length < 6 || p.readUInt16LE(0) !== p.length - 2 || p[2] !== 0) return null;
+  const flags = p[3], out = [];
+  if (flags & 2) return out; // screen control only: no tally
+  for (let o = 6; o + 6 <= p.length;) {
+    const index = p.readUInt16LE(o), ctl = p.readUInt16LE(o + 2), len = p.readUInt16LE(o + 4);
+    if (o + 6 + len > p.length) return out.length ? out : null;
+    const raw = p.subarray(o + 6, o + 6 + len);
+    o += 6 + len;
+    if (ctl & 0x8000) continue; // control data, not a display
+    const name = (flags & 1 ? raw.toString('utf16le') : raw.toString('latin1')).replace(/[\u0000-\u001f]/g, ' ').trim();
+    out.push({ v: '5.0', id: index, rh: ctl & 3, txt: (ctl >> 2) & 3, lh: (ctl >> 4) & 3, name });
+  }
+  return out;
+}
+class TslSwitcher extends SwitcherBase(Device) {
+  constructor(c) {
+    super({ id: 'tsl', name: 'TSL', type: 'tsl', host: '' });
+    this.initSw('tsl');
+    this.cfg = c; this.names = {}; this.msg = {}; this.raw = {}; this.air = new Map(); this.pending = new Set();
+    this.stats = { packets: 0, v31: 0, v50: 0, bad: 0, ignored: 0, last: 0, lastFrom: '', ignoredFrom: '' };
+    this.set({ online: false, error: 'waiting for tally' });
+  }
+  get settleMs() { return Math.round(2000 / EDL_CFG.fps); } // two frames
+  get dissolveMs() { return (+this.cfg.tsl.longestDissolve || 5) * 1000; }
+  start() {
+    const port = this.cfg.tsl.port;
+    this.errs = {};
+    const fail = (what, e) => { this.errs[what] = e.code === 'EADDRINUSE' ? `${what} port ${port} is in use by another program` : `${what} ${port}: ${e.code || e.message}`; this.showErr(); };
+    this.udp = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    this.udp.on('error', e => fail('UDP', e));
+    this.udp.on('message', (b, r) => this.safe(() => this.onUdp(b, r.address)));
+    this.udp.bind(port, () => log(`TSL: listening on UDP ${port}`));
+    this.conns = new Set();
+    this.tcp = net.createServer(sock => {
+      const from = String(sock.remoteAddress || '').replace(/^::ffff:/, '');
+      this.conns.add(sock); log(`TSL: TCP connection from ${from}`);
+      const st = { buf: Buffer.alloc(0), mode: null };
+      sock.on('data', d => this.safe(() => this.onTcp(st, d, from)));
+      sock.on('error', () => {});
+      sock.on('close', () => { this.conns.delete(sock); log(`TSL: TCP connection from ${from} closed`); });
+    });
+    this.tcp.on('error', e => fail('TCP', e));
+    this.tcp.listen(port, () => log(`TSL: listening on TCP ${port}`));
+  }
+  stop() {
+    this.stopped = true;
+    try { this.udp && this.udp.close(); } catch {}
+    try { this.tcp && this.tcp.close(); } catch {}
+    for (const s of this.conns || []) s.destroy();
+    for (const r of Object.values(this.raw)) clearTimeout(r.timer);
+    clearTimeout(this._box);
+  }
+  carry(o) { super.carry(o); this.names = o.names; }
+  reconfig(c) { // tally meaning, sender, dissolve timing: applied to what's already been received
+    this.cfg = c;
+    const at = Date.now();
+    for (const m of Object.values(this.msg)) this.apply(m, at, true);
+  }
+  showErr() {
+    const e = Object.values(this.errs).join('; ');
+    this.set({ error: e || (this.stats.packets ? '' : 'waiting for tally'), online: !e && this.s.online });
+  }
+  safe(fn) { try { fn(); } catch (e) { this.stats.bad++; if (DEBUG) log('TSL: unreadable data:', e.message); } } // bad data never stops the server
+  allowed(from) {
+    const list = String(this.cfg.tsl.from || '').split(',').map(x => x.trim()).filter(Boolean);
+    if (!list.length || list.includes(from)) return true;
+    this.stats.ignored++; this.stats.ignoredFrom = from;
+    return false;
+  }
+  onUdp(b, from) {
+    from = String(from).replace(/^::ffff:/, '');
+    if (!this.allowed(from)) return;
+    capture.add('tsl', { proto: 'udp', from, hex: b.toString('hex') });
+    if (DEBUG) log(`TSL << UDP ${from} ${b.toString('hex').slice(0, 80)}`);
+    const v = this.cfg.tsl.version, at = Date.now();
+    const m50 = v !== '3.1' ? tslParse50(b) : null;
+    if (m50) return this.got(m50, from, at);
+    if (v !== '5.0' && b.length >= 18 && b.length % 18 === 0) {
+      const ms = [];
+      for (let o = 0; o < b.length; o += 18) { const m = tslParse31(b, o); if (!m) { this.stats.bad++; return; } ms.push(m); }
+      return this.got(ms, from, at);
+    }
+    this.stats.bad++;
+  }
+  onTcp(st, d, from) {
+    if (!this.allowed(from)) return;
+    capture.add('tsl', { proto: 'tcp', from, hex: d.toString('hex') });
+    if (DEBUG) log(`TSL << TCP ${from} ${d.toString('hex').slice(0, 80)}`);
+    st.buf = Buffer.concat([st.buf, d]);
+    if (st.buf.length > 1 << 20) { st.buf = Buffer.alloc(0); this.stats.bad++; return; } // a megabyte of nothing readable
+    const v = this.cfg.tsl.version, at = Date.now(), ms = [];
+    if (!st.mode) {
+      if (st.buf.length < 5) return;
+      const fe = st.buf[0] === 0xfe && st.buf[1] === 0x02;
+      st.mode = v === '3.1' ? '31' : fe && (v === '5.0' || this.dleLooks(st.buf)) ? 'dle' : v === '5.0' || st.buf[0] < 0x80 ? 'raw50' : '31';
+    }
+    const b = st.buf;
+    if (st.mode === '31') {
+      let o = 0;
+      while (b.length - o >= 18) {
+        const m = tslParse31(b, o);
+        if (m) { ms.push(m); o += 18; } else { o++; this.stats.bad++; } // out of step: look for the next message start
+      }
+      st.buf = b.subarray(o);
+    } else if (st.mode === 'dle') {
+      // FE 02 starts a packet, FE FE is one FE; the packet ends when its byte count (PBC) is reached
+      let i = 0, cur = null, from0 = 0;
+      const done = () => { const p = tslParse50(Buffer.from(cur)); if (p) ms.push(...p); else this.stats.bad++; cur = null; };
+      while (i < b.length) {
+        if (b[i] === 0xfe) {
+          if (i + 1 >= b.length) break; // the next byte decides
+          if (b[i + 1] === 0x02) { if (cur) this.stats.bad++; cur = []; from0 = i; i += 2; continue; }
+          if (b[i + 1] === 0xfe) { if (cur) cur.push(0xfe); i += 2; }
+          else { if (cur) cur.push(0xfe); i++; }
+        } else { if (cur) cur.push(b[i]); i++; }
+        if (cur && cur.length >= 2 && cur.length === (cur[0] | cur[1] << 8) + 2) done();
+      }
+      st.buf = cur ? b.subarray(from0) : b.subarray(i);
+    } else {
+      let o = 0;
+      while (b.length - o >= 2) {
+        const n = b.readUInt16LE(o) + 2;
+        if (b.length - o < n) break;
+        const p = tslParse50(b.subarray(o, o + n));
+        if (!p) { this.stats.bad++; o = b.length; st.mode = null; break; } // lost: throw it away and look again
+        ms.push(...p); o += n;
+      }
+      st.buf = b.subarray(o);
+    }
+    if (ms.length) this.got(ms, from, at);
+  }
+  dleLooks(b) { const u = []; for (let j = 2; j < b.length && u.length < 3; j++) { if (b[j] === 0xfe && b[j + 1] === 0xfe) j++; u.push(b[j]); } return u.length < 3 || u[2] === 0; }
+  got(ms, from, at) {
+    if (!ms.length) return;
+    this.stats.packets++; this.stats.last = at; this.stats.lastFrom = from;
+    for (const m of ms) { this.stats[m.v === '3.1' ? 'v31' : 'v50']++; this.apply(m, at); }
+    if (!this.s.online && !Object.keys(this.errs || {}).length) { this.set({ online: true, error: '' }); log(`TSL: receiving tally from ${from} (${ms[0].v})`); }
+  }
+  // what one message means with the current settings: program and preview lamps
+  apply(m, at, again = false) {
+    if (m.id === 0xffff) { for (const id of Object.keys(this.msg)) this.apply(Object.assign({}, m, { id: +id, name: '' }), at, again); return; } // 5.0 broadcast
+    if (!again) { this.msg[m.id] = m; if (m.name) this.names[m.id] = m.name; }
+    const t = this.cfg.tsl;
+    let pgm, pvw;
+    if (m.v === '3.1') { const bit = n => !!(m.bits & (1 << (n - 1))); pgm = bit(t.tally31); pvw = bit(t.tally31 === 1 ? 2 : 1); }
+    else {
+      const lamps = t.side === 'left' ? [m.lh] : t.side === 'text' ? [m.txt] : t.side === 'right' ? [m.rh] : [m.rh, m.txt, m.lh];
+      const col = TSL_COLORS[t.color] || 1;
+      pgm = lamps.includes(col); pvw = lamps.includes(col === 2 ? 1 : 2);
+    }
+    this.lamp(m.id, pgm, pvw, at);
+    this.rawTally(m.id, pgm, at);
+  }
+  nameOf(id) { return this.names[id] || `TSL ${id}`; }
+  // ---- the picture: tally is settled for two frames, then the rules above decide what's on program ----
+  rawTally(id, on, at) {
+    const r = this.raw[id] || (this.raw[id] = { on: false, eff: false, at: 0, timer: null });
+    if (r.on === on) return;
+    r.on = on; r.at = at;
+    clearTimeout(r.timer);
+    r.timer = setTimeout(() => { if (r.on !== r.eff && !this.stopped) { r.eff = r.on; this.safe(() => this.edge(+id, r.on, r.at)); } }, this.settleMs);
+  }
+  mapped(id) { return edl.deckFor(id).length > 0; }
+  onAir() { // mapped cameras and other sources on air, each in the order it came on
+    const all = [...this.air.entries()].sort((a, b) => a[1] - b[1]).map(([id]) => id);
+    return { M: all.filter(id => this.mapped(id)), U: all.filter(id => !this.mapped(id)) };
+  }
+  show(ids, at) { this.setPicture({ ids, names: ids.map(id => this.nameOf(id)) }, at); }
+  edge(id, on, t) {
+    if (on) this.air.set(id, t); else { this.air.delete(id); this.pending.delete(id); }
+    const { M, U } = this.onAir(), cur = this.pic ? this.pic.ids : [], end = this.cfg.switcher.transitionAt === 'end';
+    if (this.mapped(id)) {
+      if (on) {
+        const others = M.filter(x => x !== id);
+        if (!others.length) return this.show([id], t);               // a cut (from graphics, VT or nothing)
+        if (!end) this.show([id], t); else this.pending.add(id);      // a dissolve or a box: which one shows in a moment
+        clearTimeout(this._box);
+        this._box = setTimeout(() => this.safe(() => this.boxCheck(id, t)), Math.max(0, t + this.dissolveMs - Date.now()));
+        return;
+      }
+      if (!cur.includes(id)) return;                                  // the outgoing side of a dissolve already logged
+      if (M.length) { this.pending.clear(); return this.show(M, t); } // what's left on air: the next camera, or a smaller box
+      if (U.length) return this.show(U, this.mixStart(U, t, end));     // no camera on air: graphics, VT … (no ISO)
+      return;                                                         // nothing on air at all (yet): wait
+    }
+    if (M.length || !U.length) return;                                // a key over a camera, or nothing on air
+    if (cur.some(x => U.includes(x))) return;                         // still on air: a key over it, or a dissolve in progress
+    this.show(U, this.mixStart(U, t, end));
+  }
+  // a change to graphics or VT (not a camera) is only known when the source before goes off: with the mix
+  // timing at "start", it's logged from when the newest of them came on, if that was within a dissolve
+  mixStart(U, t, end) {
+    const newest = this.air.get(U[U.length - 1]);
+    return !end && newest >= t - this.dissolveMs ? Math.max(newest, this.picAt || 0) : t;
+  }
+  // a camera that came on with another still on air: still both on after the longest dissolve = a box
+  boxCheck(id, t) {
+    const { M } = this.onAir();
+    if (!M.includes(id) || M.length < 2) return;
+    if (this.cfg.switcher.transitionAt === 'end') { if (this.pending.has(id)) { this.pending.clear(); this.show(M, t); } return; }
+    if (this.pic && picKey(this.pic) === String(id)) this.upgradePicture({ ids: M, names: M.map(x => this.nameOf(x)) });
+  }
+  setPicture(pic, at) { if (picKey(pic) !== picKey(this.pic)) this.picAt = at; super.setPicture(pic, at); }
+  info() {
+    const st = this.stats, ago = st.last ? Math.round((Date.now() - st.last) / 1000) : null;
+    return this.swInfo({
+      where: `UDP/TCP ${this.cfg.tsl.port}`, stats: st,
+      extra: st.packets ? `${st.packets} packets from ${st.lastFrom}${st.v31 && st.v50 ? ' (3.1 and 5.0)' : st.v50 ? ' (5.0)' : ' (3.1)'}, last ${ago < 2 ? 'just now' : ago + ' s ago'}${st.bad ? `, ${st.bad} unreadable` : ''}${st.ignored ? `, ${st.ignored} ignored from ${st.ignoredFrom}` : ''}`
+        : `nothing received yet${st.ignored ? ` (${st.ignored} packets ignored from ${st.ignoredFrom}: not in "Only from")` : ''}`,
+    });
+  }
+}
+const localIps = () => Object.values(os.networkInterfaces()).flat().filter(i => i && i.family === 'IPv4' && !i.internal).map(i => i.address);
+
 // ---------- --debug: the switcher's tally, saved to captures/ for tools/replay-tally.js ----------
 // One JSON line per message: { t: ms since the capture started, kind, … }. Written in the background
 // a second at a time, and a failed write is only logged: it never touches the cut path.
@@ -1048,7 +1306,7 @@ class LogFile {
 
 // ---------- EDL logger ----------
 // the .txt log's source columns, per switcher (4 and 24 wide, as for vMix)
-const COL = { vmix: ['vMIX', 'vMIX INPUT TITLE        '] };
+const COL = { vmix: ['vMIX', 'vMIX INPUT TITLE        '], tsl: ['TSL ', 'TSL SOURCE NAME         '] };
 // Record TC = line TC. Past midnight it carries on as 24:00:00:00, 24:00:01:00 … so the timeline
 // stays in order (or the timeline starts at edl.recordStart, if set). One .edl per show, with
 // 4-digit event numbers after 999 (or 999-event parts with edl.splitAt999). Each event is written
@@ -1176,6 +1434,23 @@ const edl = {
     if (!initial) log(`EDL ${pad(ev.n, 4)}: ${SW_TYPES[ev.kind]} ${ev.input} ${ev.title} → ${deckTxt}`);
     if (midnight) log(`EDL: passed midnight; record timecode carries on as ${framesToTcLong(this.recPos(abs), this.df)}`);
   },
+  // the open event turned out to be a box (TSL: two cameras still on air after the longest dissolve):
+  // it becomes one multi-camera event from the same moment, with the first camera on air as the reel
+  upgrade(was, pic) {
+    const ev = this.events[this.events.length - 1];
+    if (!this.active || !ev || ev.input !== picKey(was)) return;
+    const decks = [];
+    for (const id of pic.ids) for (const d of this.deckFor(id)) {
+      if (decks.some(x => x.id === d.c.id)) continue;
+      const had = ev.decks.find(x => x.id === d.c.id);
+      decks.push(had || { id: d.c.id, src: id, name: d.c.name, label: d.c.label || '', tc: d.tcAt(ev.at), recording: d.s.recording });
+    }
+    const cams = pic.ids.filter(id => decks.some(d => d.src === id));
+    Object.assign(ev, { ids: pic.ids.slice(), names: pic.names.slice(), input: pic.ids.join('+'), title: pic.names.join(' + '), decks, multi: cams.length > 1 });
+    const p = decks[0], deckTxt = this.deckText(ev);
+    this.txt.add(`-- BOX (cut ${pad(ev.n, 4)}) ISO TC ${(p && p.tc) || '--:--:--:--'}: ${ev.input} ${ev.title} → ${deckTxt}. In the .edl, cut ${pad(ev.n, 4)} is one event on ${p ? reelOf(p.name) : 'AX'}'s reel\r\n`);
+    log(`EDL ${pad(ev.n, 4)}: is a box: ${SW_TYPES[ev.kind]} ${ev.input} ${ev.title} → ${deckTxt}`);
+  },
   deckText(ev) {
     const one = d => d.name + (d.label ? ` [${d.label}]` : '') + (d.recording ? '' : ' (NOT RECORDING)');
     if (!ev.decks.length) return '— no ISO —';
@@ -1201,7 +1476,7 @@ const edl = {
     if (e.multi) {
       lines.push(`* COMMENT: ${cut}BOX: ${e.ids.map((id, i) => src(id, e.names[i])).join(' + ')}`);
       lines.push(`* COMMENT: ALSO ON AIR: ${e.decks.slice(1).map(d => `${d.name}${d.tc ? ' ' + d.tc : ''}`).join(', ')}`);
-    } else lines.push(`* COMMENT: ${cut}${src(e.input, e.title)}${p ? '' : ' (no ISO recording)'}${e.decks.length > 1 ? ' — also on ' + e.decks.slice(1).map(d => d.name).join(', ') : ''}`);
+    } else lines.push(`* COMMENT: ${cut}${e.ids && e.ids.length > 1 ? e.ids.map((id, i) => src(id, e.names[i])).join(' + ') : src(e.input, e.title)}${p ? '' : ' (no ISO recording)'}${e.decks.length > 1 ? ' — also on ' + e.decks.slice(1).map(d => d.name).join(', ') : ''}`);
     this.cmxFor(e.n).add([...lines, '', ''].join('\r\n'));
   },
   info() {
@@ -1339,6 +1614,34 @@ class SimVMix extends VMix {
   stop() { this.stopped = true; clearTimeout(this._t); }
 }
 
+// demo TSL: a switcher sending tally for 8 cameras, a lower third key, full-screen graphics and replay,
+// with cuts, mixes, a box and keys, through the same picture rules as a real one
+class SimTsl extends TslSwitcher {
+  start() {
+    this.set({ online: true, error: '' });
+    this.names = { 1: 'CAM 1 WIDE', 2: 'CAM 2 DEALER', 3: 'CAM 3 SEAT 1-3', 4: 'CAM 4 SEAT 4-6', 5: 'CAM 5 SEAT 7-9', 6: 'CAM 6 JIB', 7: 'CAM 7 RAIL', 8: 'CAM 8 HAND', 9: 'LOWER 3RD', 10: 'GFX LEADERBOARD', 11: 'REPLAY' };
+    this.stats.packets = 1; this.stats.lastFrom = 'demo'; this.stats.v31 = 1;
+    const on = new Set(), pvw = { id: 2 };
+    const put = (id, v) => { v ? on.add(id) : on.delete(id); const at = Date.now(); this.stats.last = at; this.lamp(id, v, id === pvw.id && !v, at); this.rawTally(id, v, at); };
+    const later = (ms, fn) => { this._t = setTimeout(() => { if (!this.stopped) fn(); }, ms); };
+    const cam = () => { let c; do c = 1 + Math.floor(Math.random() * 8); while (on.has(c)); return c; };
+    const next = () => later(2500 + Math.random() * 5000, step);
+    const step = () => {
+      const cur = [...on], r = Math.random(), to = pvw.id && !on.has(pvw.id) ? pvw.id : cam();
+      pvw.id = cam(); for (const id of Object.keys(this.names)) this.lamp(+id, on.has(+id), +id === pvw.id && !on.has(+id));
+      if (r < 0.45) { put(to, true); cur.forEach(id => put(id, false)); return next(); }                       // cut
+      if (r < 0.65) { put(to, true); return later(1000, () => { cur.forEach(id => put(id, false)); next(); }); } // 1 s mix
+      if (r < 0.75) { put(9, true); return later(4000, () => { put(9, false); next(); }); }                    // lower third over the camera
+      if (r < 0.85) { put(10, true); cur.forEach(id => put(id, false)); return later(4000, () => { put(to, true); put(10, false); next(); }); } // full-screen graphics
+      if (r < 0.92) { put(11, true); return later(800, () => { cur.forEach(id => put(id, false)); later(5000, () => { put(to, true); later(800, () => { put(11, false); next(); }); }); }); } // replay, mixed in and out
+      put(to, true); later(9000, () => { cur.forEach(id => put(id, false)); next(); });                        // a box: two cameras for 9 s
+    };
+    put(1, true); this.lamp(2, false, true);
+    later(3000, step);
+  }
+  stop() { this.stopped = true; clearTimeout(this._t); for (const r of Object.values(this.raw)) clearTimeout(r.timer); clearTimeout(this._box); }
+}
+
 // ---------- boot ----------
 const TYPES = { hyperdeck: HyperDeck, tascam: Tascam, reaper: Reaper };
 const devices = [];
@@ -1347,8 +1650,9 @@ const makeDevice = c => new (DEMO ? Sim : TYPES[c.type])(c);
 // the switcher the EDL follows (demo mode: a simulated one of the same type)
 function makeSwitcher() {
   const t = cfg.switcher.type;
-  if (DEMO) return t === 'vmix' ? new SimVMix({ host: 'demo' }) : null;
+  if (DEMO) return t === 'vmix' ? new SimVMix({ host: 'demo' }) : t === 'tsl' ? new SimTsl(cfg) : null;
   if (t === 'vmix') return cfg.vmix.host ? new VMix(cfg.vmix) : null;
+  if (t === 'tsl') return new TslSwitcher(cfg);
   return null;
 }
 for (const c of cfg.devices) {
@@ -1405,12 +1709,14 @@ setInterval(flushConfig, 5000);
 function saveShowData() { if (cfgDisk.v3) writeConfig(false); saveRuntime(); }
 
 // ---------- settings: what a save will do, and doing it live ----------
-const FIELD = { name: 'name', type: 'type', host: 'IP address', port: 'port', group: 'group', driveId: 'drive ID', label: 'source label', vmixInput: 'vMix input',
+const FIELD = { name: 'name', type: 'type', host: 'IP address', port: 'port', group: 'group', driveId: 'drive ID', label: 'source label', vmixInput: 'vMix input', tslSource: 'TSL source',
   password: 'password', username: 'username', recordPath: 'record path', channels: 'channels', sampleRate: 'sample rate', bitDepth: 'bit depth', fps: 'timecode fps' };
 const TOP = { title: 'Title', showName: 'Show name', httpPort: 'HTTP port', pollMs: 'Poll interval', slowPollMs: 'Slow poll', timeoutMs: 'Timeout',
   startArmed: 'Start armed', allowFormat: 'Allow format', 'warnings.lowRemainingMinutes': 'Low media (minutes)',
   'warnings.criticalRemainingMinutes': 'Critical media (minutes)', 'warnings.staleTimecodeSeconds': 'Timecode stalled (seconds)',
-  'switcher.type': 'Switcher', 'vmix.host': 'vMix IP address', 'vmix.port': 'vMix port', 'edl.fps': 'Frame rate', 'edl.dropFrame': 'Drop frame', 'edl.folder': 'EDL folder',
+  'switcher.type': 'Switcher', 'switcher.transitionAt': 'Log a mix at', 'vmix.host': 'vMix IP address', 'vmix.port': 'vMix port',
+  'tsl.port': 'TSL port', 'tsl.version': 'TSL version', 'tsl.tally31': 'TSL 3.1 program tally', 'tsl.side': 'TSL 5.0 tally', 'tsl.color': 'TSL 5.0 program colour',
+  'tsl.from': 'TSL only from', 'tsl.longestDissolve': 'Longest dissolve (seconds)', 'edl.fps': 'Frame rate', 'edl.dropFrame': 'Drop frame', 'edl.folder': 'EDL folder',
   'edl.splitAt999': 'EDL in 999-cut parts', 'edl.recordStart': 'EDL timeline start', 'drives.exfat': 'exFAT drive names', 'drives.hfs': 'HFS+ drive names' };
 const getPath = (o, k) => k.split('.').reduce((x, s) => x == null ? x : x[s], o);
 const showVal = (v, k = '') => k === 'edl.dropFrame' ? (v == null ? 'auto' : v ? 'on' : 'off') : k === 'switcher.type' ? SW_TYPES[v] || String(v)
@@ -1432,7 +1738,7 @@ function folderProblem(dir) {
   catch (e) { return WRITE_ERR[e.code] || e.code || e.message; }
 }
 // the switcher settings that need a new connection (demo mode: only the type, everything else is simulated)
-const swConn = c => JSON.stringify(DEMO ? [c.switcher.type] : c.switcher.type === 'vmix' ? ['vmix', c.vmix.host, +c.vmix.port] : [c.switcher.type]);
+const swConn = c => JSON.stringify(DEMO ? [c.switcher.type] : c.switcher.type === 'vmix' ? ['vmix', c.vmix.host, +c.vmix.port] : c.switcher.type === 'tsl' ? ['tsl', +c.tsl.port] : [c.switcher.type]);
 function planChanges(cur, next) {
   const lines = [], confirm = [], refuse = [], restart = [];
   const ask = (key, msg) => confirm.push({ key, msg });
@@ -1450,6 +1756,10 @@ function planChanges(cur, next) {
     : `The EDL is logging and the switcher is being removed (${SW_TYPES[curT] || curT} → None): no more cuts will be logged.`);
   const vmixChanged = !DEMO && curT === 'vmix' && nextT === 'vmix' && (cur.vmix.host !== next.vmix.host || +cur.vmix.port !== +next.vmix.port);
   if (vmixChanged && logging) ask('vmix', next.vmix.host ? 'The EDL is logging: a cut made while vMix reconnects is missed.' : 'The EDL is logging and vMix is being removed: no more cuts will be logged.');
+  const tslMeaning = ['port', 'version', 'tally31', 'side', 'color', 'from'].filter(k => !same(cur.tsl[k], next.tsl[k]));
+  if (logging && curT === 'tsl' && nextT === 'tsl' && tslMeaning.length)
+    ask('tsl', tslMeaning.includes('port') ? 'The EDL is logging: tally sent while the monitor moves to the new TSL port is missed, and the switcher must send to the new port.'
+      : 'The EDL is logging: which tally counts as program changes now, so the picture may change and be logged as a cut.');
   if (!DEMO && !logging && cur.edl.folder !== next.edl.folder) {
     const dir = path.resolve(CFG_DIR, next.edl.folder), why = folderProblem(dir);
     if (why) ask(`folder:${dir}`, `The EDL folder ${dir} can't be written to (${why}). Logs started there will show EDL NOT SAVING until it can.`);
@@ -1726,8 +2036,37 @@ async function probeReaper(c, ms) {
   return { ok, text };
 }
 const testing = new Set();
+// TSL Test: the monitor listens, so it reports what has arrived (the live listener, or 4 s on the port if
+// TSL isn't running yet), and this PC's addresses for the switcher's TSL output
+async function probeTsl(c) {
+  const port = +c.port, ips = localIps(), where = `Set the switcher's TSL output to ${ips.length ? ips.join(' or ') : "this PC's IP address"}, port ${port}.`;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, text: 'the port must be 1 to 65535' };
+  if (port === LISTEN_PORT) return { ok: false, text: `${port} is the monitor's own HTTP port: use another (TSL is often 40001)` };
+  const live = sw && sw.kind === 'tsl' && +sw.cfg.tsl.port === port ? sw : null;
+  if (live) {
+    const st = live.stats, n = Object.keys(live.names).length;
+    if (live.s.error && !st.packets) return { ok: false, text: `${live.s.error}. ${where}` };
+    if (!st.packets) return { ok: 'warn', text: `listening on UDP and TCP ${port}, nothing received yet${st.ignored ? ` (${st.ignored} packets from ${st.ignoredFrom} ignored: not in "Only from")` : ''}. ${where} If it is, check Windows Firewall lets Node.js receive on this port.` };
+    return { ok: true, text: `receiving: ${live.info().extra}; ${n} source${n === 1 ? '' : 's'} named. ${where}` };
+  }
+  const got = { n: 0, from: new Set(), v: new Set() };
+  const note = (b, from) => { got.n++; got.from.add(String(from).replace(/^::ffff:/, '')); got.v.add(tslParse50(b) ? '5.0' : b.length % 18 === 0 && b[0] >= 0x80 ? '3.1' : b[0] === 0xfe ? '5.0' : '?'); };
+  const errs = [];
+  const u = dgram.createSocket({ type: 'udp4', reuseAddr: true }), t = net.createServer(s => { s.on('data', d => note(d, s.remoteAddress)); s.on('error', () => {}); setTimeout(() => s.destroy(), 4000); });
+  u.on('message', (b, r) => note(b, r.address));
+  await Promise.all([
+    new Promise(r => { u.once('error', e => { errs.push(`UDP: ${e.code === 'EADDRINUSE' ? 'port in use by another program' : e.code}`); r(); }); u.bind(port, r); }),
+    new Promise(r => { t.once('error', e => { errs.push(`TCP: ${e.code === 'EADDRINUSE' ? 'port in use by another program' : e.code}`); r(); }); t.listen(port, r); }),
+  ]);
+  await sleep(4000);
+  try { u.close(); } catch {} try { t.close(); } catch {}
+  if (errs.length === 2) return { ok: false, text: `can't listen on ${port}: ${errs.join('; ')}` };
+  if (!got.n) return { ok: 'warn', text: `listened on ${port} for 4 s: nothing received${errs.length ? ` (${errs.join('; ')})` : ''}. ${where} Also check Windows Firewall lets Node.js receive on this port.` };
+  return { ok: true, text: `listened on ${port} for 4 s: ${got.n} packet${got.n === 1 ? '' : 's'} from ${[...got.from].join(', ')} (TSL ${[...got.v].join(', ')}). Save to start using it.` };
+}
 async function testTarget(b) {
   if (DEMO) return { ok: 'warn', text: "Demo mode: devices are simulated, so there's nothing real to test." };
+  if (isObj(b.tsl)) return probeTsl(b.tsl);
   const isVmix = isObj(b.vmix), c = isVmix ? b.vmix : isObj(b.device) ? b.device : {};
   const type = isVmix ? 'vmix' : c.type, host = String(c.host || '').trim(), port = +c.port;
   const typeName = t => t === 'vmix' ? 'vMix' : (DEVICE_TYPES[t] || {}).label || t;
@@ -1995,8 +2334,8 @@ async function settingsRoute(req, res, url, q, b) {
   if (url === '/api/settings' && !post) return [200, settingsInfo()];
   if (url === '/api/settings' && post) return saveSettings(b);
   if (url === '/api/settings/test' && post) {
-    const r = await testTarget(b), c = b.vmix || b.device || {};
-    log(`TEST ${c.name || (b.vmix ? 'vMix' : c.type)} ${c.host}:${c.port}: ${r.ok === true ? 'OK' : r.ok ? 'CHECK' : 'FAILED'}: ${r.text}`);
+    const r = await testTarget(b), c = b.vmix || b.tsl || b.device || {};
+    log(`TEST ${c.name || (b.vmix ? 'vMix' : b.tsl ? 'TSL' : c.type)} ${b.tsl ? 'port' : c.host + ':'}${c.port}: ${r.ok === true ? 'OK' : r.ok ? 'CHECK' : 'FAILED'}: ${r.text}`);
     return [200, r];
   }
   if (url === '/api/settings/import' && post) return settingsFromText(String(b.text || ''));

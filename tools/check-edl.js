@@ -7,7 +7,8 @@
 //
 // It checks the .txt numbering, the CMX 3600 layout (columns, event numbers, FCM), that source
 // and record durations match, that every event starts where the one before it ends (across parts
-// too), and that record and source timecode agree with the .txt log. Read-only: changes nothing.
+// too), and that record and source timecode agree with the .txt log, including box (multi-camera)
+// events, whose reel and ISO TC are the ones in the .txt's "-- BOX" line. Read-only: changes nothing.
 
 'use strict';
 const fs = require('fs');
@@ -49,16 +50,22 @@ console.log(`Show: ${base}  (${path.resolve(dir)})`);
 const txtPath = path.join(dir, base + '.txt');
 const cuts = [];
 let midnightMarks = 0, partMarks = 0, endTc = null;
+const boxes = new Map(); // cut number → ISO TC, from "-- BOX (cut 0012) ISO TC 01:00:00:10: …" lines
 if (!fs.existsSync(txtPath)) problem(`no .txt log (${base}.txt)`);
 else {
   for (const l of fs.readFileSync(txtPath, 'utf8').split(/\r?\n/)) {
     if (l.startsWith('-- MIDNIGHT')) midnightMarks++;
     if (l.startsWith('-- EDL PART')) partMarks++;
+    const bx = l.match(/^-- BOX \(cut (\d+)\) ISO TC (\S+):/);
+    if (bx) boxes.set(+bx[1], bx[2]);
     const c = l.split('\t');
     if (c[0] === 'END') endTc = c[2];
-    if (/^\d+$/.test(c[0])) cuts.push({ n: +c[0], raw: c[0], lineTc: c[2], isoTc: c[3], input: c[4] && c[4].trim() });
+    if (/^\d+$/.test(c[0])) cuts.push({ n: +c[0], raw: c[0], lineTc: c[2], isoTc: c[3], input: c[4] && c[4].trim(), box: /^BOX: /.test(c[6] || '') });
   }
   cuts.forEach((c, i) => { if (c.n !== i + 1) problem(`.txt: cut ${i + 1} is numbered ${c.n}`); });
+  for (const [n, tc] of boxes) { if (cuts[n - 1]) Object.assign(cuts[n - 1], { isoTc: tc, box: true }); else problem(`.txt: a BOX line for cut ${n}, which isn't in the log`); }
+  const nBox = cuts.filter(c => c.box).length;
+  if (nBox) console.log(`.txt  ${nBox} cut${nBox === 1 ? '' : 's'} logged as a box (two or more cameras on air)${boxes.size ? `, ${boxes.size} of them by a BOX line` : ''}`);
   const v24 = cuts.length && cuts[0].raw.length < 4;
   console.log(`.txt  ${cuts.length} cuts, numbered ${cuts.length ? cuts[0].raw + '-' + cuts[cuts.length - 1].raw : '-'}${v24 ? ' (3-digit numbers: a v2.4 log)' : ''}, END line: ${endTc ? 'yes' : 'NO (still logging, or the server stopped without closing it)'}`);
 }
@@ -100,8 +107,10 @@ files.forEach((name, fi) => {
     if (!(lines[i + 1] || '').startsWith('* FROM CLIP NAME:')) problem(`${name} line ${i + 2}: no FROM CLIP NAME`);
     const comment = (lines[i + 2] || '').startsWith('* COMMENT:') ? lines[i + 2] : '';
     if (!comment) problem(`${name} line ${i + 3}: no COMMENT`);
+    let box = false;
+    for (let j = i + 2; (lines[j] || '').startsWith('* '); j++) if (/^\* COMMENT: (CUT \d+: )?BOX: /.test(lines[j])) box = true;
     const e = {
-      name, line: i + 1, num, reel: m[2], text: l, global: split ? fi * 999 + num : num,
+      name, line: i + 1, num, reel: m[2], text: l, global: split ? fi * 999 + num : num, box,
       srcIn: frames(m[3], fdf), srcOut: frames(m[4], fdf), recIn: frames(m[5], fdf), recOut: frames(m[6], fdf), recInTc: m[5], recOutTc: m[6],
     };
     if (split) {
@@ -154,6 +163,7 @@ if (cuts.length && events.length) {
     const c = cuts[e.global - 1];
     if (!c) continue;
     if (e.recIn - abs[e.global - 1] !== offset) problem(`${e.name} line ${e.line}: record TC ${e.recInTc} doesn't match the .txt line TC ${c.lineTc} for cut ${c.n}`);
+    if (!!c.box !== e.box && c.isoTc !== '--:--:--:--') problem(`${e.name} line ${e.line}: cut ${c.n} is ${c.box ? '' : 'not '}a box in the .txt, but ${e.box ? 'is' : "isn't"} in the .edl`);
     if (c.isoTc && c.isoTc !== '--:--:--:--') {
       iso++;
       if (e.reel === 'AX') problem(`${e.name} line ${e.line}: AX, but the .txt has an ISO deck for cut ${c.n}`);
@@ -171,7 +181,7 @@ if (cuts.length && events.length) {
   }
   console.log(offset === 0 ? 'Record TC = line TC from the .txt (clock timecode)'
     : `Record TC starts at ${first.recInTc}; line TC from the .txt is ${offset > 0 ? 'behind' : 'ahead'} by a fixed ${Math.abs(offset)} frames throughout`);
-  console.log(`Source TC matches the .txt ISO TC on all ${iso} ISO events; ${ax} AX events (no ISO deck)`);
+  console.log(`Source TC matches the .txt ISO TC on all ${iso} ISO events (${events.filter(e => e.box).length} of them boxes); ${ax} AX events (no ISO deck)`);
   const left = cuts.length - events.length;
   console.log(`Cuts left out of the .edl (cut away again within one frame): ${left}${left < 0 ? ' (MORE events than cuts!)' : ''}`);
   if (left < 0) problem('more .edl events than .txt cuts');

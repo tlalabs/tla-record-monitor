@@ -6,7 +6,9 @@
 //   node tools/mock-devices.js
 //   node tools/mock-devices.js --tc 23:58:00:00   HyperDeck timecode starts there (to test midnight)
 //   node tools/mock-devices.js --decks 16         16 HyperDecks, 19901–19916 (use tools/mock-config-16.json)
+//   node tools/mock-devices.js --tsl 5.0 --tsl-tcp   the mock TSL switcher sends 5.0 over TCP (default 3.1 over UDP)
 //   node server.js tools/mock-config.json      (in a second window)
+//   node server.js tools/mock-config-tsl.json  the same decks, with the mock TSL switcher instead of vMix
 //
 // Drive names: each mock HyperDeck's USB drive starts as DCKnn_LOAD1 (nn = its number, 19907 → 07).
 // Type  name 7 DCK07_LOAD3  and Enter to rename deck 7's USB drive, to test the Format dialog's load
@@ -29,6 +31,14 @@
 //   19924  TASCAM DA-6400, a second one (a spare, for the Settings page's Test button)
 //   18099  vMix TCP API (cuts between inputs 1–3 every 1.5 s)
 //   18100  the same vMix on a second port (to test moving vMix to another address)
+//   TSL    a mock TSL switcher (Carbonite-like) SENDING tally to the monitor at 127.0.0.1:40001.
+//          Sources: 1 CAM 1, 2 CAM 2, 3 CAM 3, 4 LOWER 3RD (a key), 5 GFX FULL, 6 VT 1. Program = tally 1
+//          (3.1) or red on both sides and the text (5.0); preview = tally 2 / green. It goes through cuts,
+//          mixes, a key, full-screen graphics and a box every few seconds, and resends everything every 3 s.
+//          In this window:  tsl cut 2 · tsl mix 3 1000 · tsl box 1 2 · tsl key on · tsl key off · tsl hold ·
+//          tsl auto · tsl fast 500 80 · tsl mode 5.0 tcp.  A test script sends the same as lines to TCP
+//          19940 (CUT 2, MIX 3 1000, BOX 1 2, ON 4, OFF 4, HOLD, AUTO, FAST 500 80, MODE 5.0 TCP 40001,
+//          RAW <hex>, REFRESH 0, ALLOFF); each line is answered OK.
 // Each HyperDeck and vMix connection is logged, so a test can see which devices reconnected.
 
 'use strict';
@@ -183,7 +193,8 @@ function vmix(ports) {
   };
   process.stdin.on('data', d => {
     const l = String(d).trim(), m = l.match(/^fast (\d+)(?: (\d+))?$/i), n = l.match(/^name (\d+) (\S+)$/i);
-    if (m) fastCuts(+m[1], +m[2] || 80);
+    if (/^tsl /i.test(l)) { if (!tslCommand(l)) log('TSL: commands are cut N, mix N ms, box A B, key on, key off, on N, off N, hold, auto, fast N ms, mode 3.1|5.0 udp|tcp'); }
+    else if (m) fastCuts(+m[1], +m[2] || 80);
     else if (/^auto$/i.test(l)) { auto = true; log('vMix: cutting every 1.5 s again'); }
     else if (n) { if (decks[+n[1]]) decks[+n[1]].setName(n[2]); else log(`there's no mock deck ${n[1]}`); }
   });
@@ -195,3 +206,70 @@ for (let n = 1; n <= DECKS; n++) hyperdeck(19900 + n, n !== 2);
 tascam(19923);
 tascam(19924);
 vmix([18099, 18100]);
+
+// ---------- TSL switcher (sends tally to the monitor) ----------
+function tslSender() {
+  const arg = n => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : null; };
+  const st = { v: arg('--tsl') === '5.0' ? '5.0' : '3.1', tcp: process.argv.includes('--tsl-tcp'), port: +(arg('--tsl-port') || 40001), refresh: 3000 };
+  const names = { 1: 'CAM 1', 2: 'CAM 2', 3: 'CAM 3', 4: 'LOWER 3RD', 5: 'GFX FULL', 6: 'VT 1' };
+  const on = new Set([1]); let pvw = 2, auto = true, fast = 0, timers = [];
+  const udp = require('dgram').createSocket('udp4');
+  let tcp = null, tcpUp = false;
+  const tcpConnect = () => {
+    if (!st.tcp) return;
+    tcp = net.connect(st.port, '127.0.0.1', () => { tcpUp = true; log(`TSL: TCP connected to the monitor on ${st.port}`); sendAll(); });
+    tcp.on('error', () => {}); tcp.on('close', () => { if (tcpUp) log('TSL: TCP connection closed'); tcpUp = false; setTimeout(tcpConnect, 1000); });
+  };
+  const msg31 = id => { const b = Buffer.alloc(18, 0x20); b[0] = 0x80 + id; b[1] = (on.has(id) ? 1 : 0) | (id === pvw && !on.has(id) ? 2 : 0) | 0x30; b.write((names[id] || '').slice(0, 16), 2, 'latin1'); return b; };
+  const pkt50 = ids => {
+    const d = ids.map(id => { const t = Buffer.from(names[id] || '', 'latin1'), lamp = on.has(id) ? 1 : id === pvw ? 2 : 0, h = Buffer.alloc(6); h.writeUInt16LE(id, 0); h.writeUInt16LE(lamp | lamp << 2 | lamp << 4 | 3 << 6, 2); h.writeUInt16LE(t.length, 4); return Buffer.concat([h, t]); });
+    const body = Buffer.concat([Buffer.from([0, 0, 0, 0]), ...d]), p = Buffer.alloc(2); p.writeUInt16LE(body.length, 0);
+    return Buffer.concat([p, body]);
+  };
+  const dle = b => { const out = [0xfe, 0x02]; for (const c of b) { out.push(c); if (c === 0xfe) out.push(0xfe); } return Buffer.from(out); };
+  const sendRaw = b => { if (st.tcp) { if (tcpUp) tcp.write(b); } else udp.send(b, st.port, '127.0.0.1'); };
+  const send = ids => {
+    if (!ids.length) return;
+    if (st.v === '3.1') sendRaw(Buffer.concat(ids.map(msg31)));
+    else sendRaw(st.tcp ? dle(pkt50(ids)) : pkt50(ids));
+  };
+  const sendAll = () => send(Object.keys(names).map(Number));
+  const set = (add, del) => { const ch = new Set([...add, ...del]); for (const id of del) on.delete(id); for (const id of add) on.add(id); send([...ch]); };
+  const cut = n => { const old = [...on].filter(x => x !== n), was = pvw; pvw = old[0] || pvw; set([n], old); if (was !== pvw && !old.includes(was) && was !== n) send([was]); }; // the old preview's lamp goes off too
+  const mix = (n, ms) => { const old = [...on].filter(x => x !== n); set([n], []); timers.push(setTimeout(() => set([], old), ms)); };
+  const seq = [() => cut(2), () => cut(1), () => mix(3, 1000), () => set([4], []), () => set([], [4]), () => cut(5), () => cut(1), () => set([2], []), null, null, () => set([], [1]), () => cut(6), () => cut(1)];
+  let k = 0;
+  setInterval(() => { if (auto && !fast) { const f = seq[k++ % seq.length]; if (f) f(); } }, 2000);
+  setInterval(() => { if (st.refresh) sendAll(); }, 3000);
+  const fastCuts = (n, ms) => { if (fast) return; fast = n; const iv = setInterval(() => { cut(on.has(1) ? 2 : 1); if (--fast <= 0) { clearInterval(iv); auto = false; log('TSL: fast cuts done, holding'); } }, ms); };
+  const command = l => {
+    let m; const w = l.trim().split(/\s+/), c = (w[0] || '').toUpperCase(), n = w.slice(1).map(Number);
+    if (c === 'CUT') cut(n[0]);
+    else if (c === 'MIX') mix(n[0], n[1] || 1000);
+    else if (c === 'ON') set([n[0]], []);
+    else if (c === 'OFF') set([], [n[0]]);
+    else if (c === 'BOX') set(n, []);
+    else if (c === 'ALLOFF') set([], [...on]);
+    else if (c === 'HOLD') { auto = false; timers.forEach(clearTimeout); timers = []; }
+    else if (c === 'AUTO') auto = true;
+    else if (c === 'FAST') fastCuts(n[0] || 100, n[1] || 80);
+    else if (c === 'REFRESH') st.refresh = n[0] || 0;
+    else if (c === 'RAW') sendRaw(Buffer.from(w[1] || '', 'hex'));
+    else if (c === 'NAME') { names[n[0]] = w.slice(2).join(' '); send([n[0]]); }
+    else if (c === 'MODE') {
+      st.v = w[1] === '5.0' ? '5.0' : '3.1'; const t = /tcp/i.test(w[2] || ''); st.port = +(w[3] || st.port);
+      if (tcp) { tcp.removeAllListeners('close'); tcp.destroy(); tcp = null; tcpUp = false; }
+      st.tcp = t; tcpConnect(); log(`TSL: now ${st.v} over ${t ? 'TCP' : 'UDP'} to ${st.port}`);
+    } else if ((m = l.match(/^KEY (ON|OFF)$/i))) set(m[1].toUpperCase() === 'ON' ? [4] : [], m[1].toUpperCase() === 'ON' ? [] : [4]);
+    else return false;
+    return true;
+  };
+  net.createServer(s => {
+    s.on('error', () => {});
+    let buf = '';
+    s.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (l) s.write(command(l) ? 'OK\r\n' : 'ERROR\r\n'); } });
+  }).listen(19940, '127.0.0.1', () => log(`TSL: sending ${st.v} over ${st.tcp ? 'TCP' : 'UDP'} to 127.0.0.1:${st.port} (control on 19940)`));
+  tcpConnect();
+  return l => { const m = l.match(/^tsl (.+)$/i); return m ? command(m[1]) : false; };
+}
+const tslCommand = tslSender();

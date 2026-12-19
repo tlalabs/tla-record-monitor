@@ -13,9 +13,22 @@
     "criticalRemainingMinutes": 10,
     "staleTimecodeSeconds": 3
   },
+  "switcher": {
+    "type": "vmix",
+    "transitionAt": "start"
+  },
   "vmix": {
     "host": "192.168.10.50",
     "port": 8099
+  },
+  "tsl": {
+    "port": 40001,
+    "version": "auto",
+    "tally31": 1,
+    "side": "any",
+    "color": "red",
+    "from": "",
+    "longestDissolve": 5
   },
   "edl": {
     "fps": 29.97,
@@ -37,7 +50,8 @@
       "port": 9993,
       "group": "Video",
       "driveId": "01",
-      "vmixInput": 1
+      "vmixInput": 1,
+      "tslSource": 1
     },
     {
       "id": "hd02",
@@ -47,7 +61,8 @@
       "port": 9993,
       "group": "Video",
       "driveId": "02",
-      "vmixInput": 2
+      "vmixInput": 2,
+      "tslSource": 2
     },
     {
       "id": "hd03",
@@ -57,7 +72,8 @@
       "port": 9993,
       "group": "Video",
       "driveId": "03",
-      "vmixInput": 3
+      "vmixInput": 3,
+      "tslSource": 3
     },
     {
       "id": "hd04",
@@ -67,7 +83,8 @@
       "port": 9993,
       "group": "Video",
       "driveId": "04",
-      "vmixInput": 4
+      "vmixInput": 4,
+      "tslSource": 4
     },
     {
       "id": "hd05",
@@ -77,7 +94,8 @@
       "port": 9993,
       "group": "Video",
       "driveId": "05",
-      "vmixInput": 5
+      "vmixInput": 5,
+      "tslSource": 5
     },
     {
       "id": "hd06",
@@ -87,7 +105,8 @@
       "port": 9993,
       "group": "Video",
       "driveId": "06",
-      "vmixInput": 6
+      "vmixInput": 6,
+      "tslSource": 6
     },
     {
       "id": "hd07",
@@ -97,7 +116,8 @@
       "port": 9993,
       "group": "Video",
       "driveId": "07",
-      "vmixInput": 7
+      "vmixInput": 7,
+      "tslSource": 7
     },
     {
       "id": "hd08",
@@ -107,7 +127,8 @@
       "port": 9993,
       "group": "Video",
       "driveId": "08",
-      "vmixInput": 8
+      "vmixInput": 8,
+      "tslSource": 8
     },
     {
       "id": "hd09",

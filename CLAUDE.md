@@ -54,6 +54,9 @@ node tools/mock-devices.js --tc 23:58:00:00   mock deck timecode starts there (m
 node tools/mock-devices.js --decks 16          16 mock HyperDecks (19901–19916), for drive names
 node server.js tools/mock-config-16.json       the 16-deck mock config (use a copy: saves rewrite it)
 node tools/check-edl.js tools/mock-edl         check the newest show's .txt and .edl
+node server.js --shortcut [config]             Windows: desktop + Start menu shortcuts (cmd /k running
+                                               node.exe with full paths); --startup adds the Startup
+                                               folder. Exits without starting the server.
 ```
 
 In the mock-devices window, `fast 3000` + Enter makes the mock vMix cut 3,000 times, 80 ms
@@ -64,6 +67,8 @@ Mock drives are named `DCK01_LOAD1`, `DCK02_LOAD1` … (19903 also has an SD car
 DCK07_LOAD3` + Enter renames deck 7's USB drive (a drive from another load). A test script can send
 `MOCKNAME DCK07_LOAD3` or `MOCKNAME slot 1 <name>` to the deck's port, and `MOCKCUT 10` to make that
 deck keep only 10 characters of the names it formats (read-back test; `MOCKCUT 0` turns it off).
+`deck 1 drop` + Enter takes mock deck 1 off the network (it keeps recording) until `deck 1 up`; a test
+script sends `MOCKDROP 8000` to the deck's port instead (back after 8 s). That's the line TC dropout test.
 
 Besides the decks in `mock-config.json` (HyperDecks 19901 current firmware, 19902 older firmware,
 TASCAM 19923, vMix 18099), the mocks run spares for Settings tests: HyperDeck 19903, a second TASCAM
@@ -81,10 +86,18 @@ prove the monitor stayed read-only. `tools/mock-config-atem.json` needs the ATEM
 
 Pages: `/` monitor, `/control` control, `/settings` settings. Ctrl+C shuts down cleanly (closes the
 EDL, logs out of the TASCAM, and writes `config_unsaved.json` if `config.json` still can't be saved).
+So does closing the server window with its X (SIGHUP on Windows, which allows about 10 s).
 
 ## Files
 
 - `server.js`: everything server-side, in one file, in this order:
+  - `VERSION` (3.0.0; `package.json` and `package-lock.json` say the same: change all three), shown
+    as `V_SHORT` (3.0) on the pages, in the window title and first line, and in each .txt header.
+  - `--shortcut` / `--startup`: `shellLink()` writes a .lnk byte by byte (MS-SHLLINK: header, an ID
+    list This PC › drive › folders › file with v3 `BEEF0004` long names, LinkInfo with the ANSI and
+    Unicode path, then description, start-in folder, arguments and icon). `shellFolders()` reads the
+    Desktop / Programs / Startup folders from `reg query` (falls back to the usual paths).
+    `makeShortcuts()` runs before the config is read and exits. Windows only; not yet tried on Windows.
   - settings model: `DEFAULTS`, `DEVICE_TYPES`, `normalize()` (fills defaults, keeps unknown keys;
     `fillDriveIds()` gives each HyperDeck a `driveId`), `serialize()` (writes `configVersion: 3`),
     `validate()` (returns `[{path, msg}]`; drive IDs unique, templates fit at Load 9)
@@ -96,7 +109,9 @@ EDL, logs out of the TASCAM, and writes `config_unsaved.json` if `config.json` s
     showName overrides `config.json` until the first save folds them in (`pendingFold`).
     `applyGlobals()` / `applyEdlSettings()` turn `cfg` into the live timing and EDL values.
   - timecode math (`tcToFrames` / `framesToTc`, NDF and DF)
-  - `Device` base class: state, alarm levels (`snapshot()`), timecode extrapolation (`tcAt()`)
+  - `Device` base class: state, alarm levels (`snapshot()`), timecode extrapolation (`tcAt()`),
+    and for line TC `tcCountOn()` (counted on from the last reading after a dropout; `_tcRolling` is
+    whether it was recording then) and `_tcFresh` (a reading has come in since it last came online)
   - `TcpDevice`: reconnect with backoff, watchdog, connect timeout
   - `HyperDeck`: Ethernet protocol on TCP 9993. Every command goes into a FIFO and each reply
     below 500 answers the oldest command that can accept it (5xx are unsolicited). Polls are dropped
@@ -148,6 +163,13 @@ EDL, logs out of the TASCAM, and writes `config_unsaved.json` if `config.json` s
     the fact (TSL), with a `-- BOX` line in the .txt. A picture with no mapped source is an AX
     event named after the source, "(no ISO recording)". `edl.note()` writes a `-- KEY` line (.txt only).
     The .txt's source columns are per switcher (`COL`).
+    Line TC: `lineSrc()` says where it comes from (`deck`; `count`: the chosen deck dropped off during
+    this log, counted on from its last reading; `clock`: it hasn't reported since logging started, PC
+    clock; `pc`: no deck chosen). `stamp()` uses it; `lineMark()` is the mark on a cut's .txt line;
+    `lineCheck()` (each cut, and every 250 ms) writes a `-- LINE TC` line when the source changes;
+    `lineInfo()` is the warning for the pages. `start()` with the chosen deck not reporting holds cuts,
+    notes and box upgrades (`hold()`) for up to `LINE_WAIT_MS` (5 s), then `release()` replays them
+    stamped at their own moments; `stop()` releases first.
   - `edlShows()` / `zipFiles()`: the EDL file list grouped by show, and its .zip download (deflate
     from Node's own zlib).
   - `Sim` / `SimVMix` / `SimTsl` / `SimAtem`: demo-mode simulators (demo drives are named from the
@@ -188,6 +210,8 @@ EDL, logs out of the TASCAM, and writes `config_unsaved.json` if `config.json` s
   a field isn't wiped by the 4×/s updates. Keep that property for any new inputs.
 - `public/settings.html`: settings page. Edits live only on the page (`form`) until Save; the 4×/s
   updates only touch status cells, and the 10 s refresh skips while anything is unsaved or focused.
+- `REAL_KIT_CHECKS.md`: the between-shows checklist for the real kit (items 1–5 and the v2 checks).
+  Add to it whenever something can only be confirmed on real hardware.
 - `config.example.json`: config template (`configVersion: 3`). The user's real `config.json` is not in git.
   Since v3 it also holds deck names, source labels (`label`), switcher mapping (`vmixInput`,
   `tslSource`, `atemInput`: one each, so a deck keeps its mapping for every switcher) and show name.
@@ -216,8 +240,9 @@ EDL, logs out of the TASCAM, and writes `config_unsaved.json` if `config.json` s
   to test like any other (mocks, then the real ATEM between shows).
 - Device names, labels and anything from devices go through `esc()` before going into HTML.
 - File-safe names use `safeName()`: anything outside `A–Z a–z 0–9 _ -` becomes `_`.
-- Volume name limits: exFAT 11 characters, HFS+ 27. TASCAM file-name user word: 31. A volume name
-  that doesn't fit is refused, never shortened.
+- Name limits: exFAT volume 11 characters, HFS+ 27; TASCAM file-name user word 31; HyperDeck record
+  prefix 64 (ours, `NAME_MAX`). A name that doesn't fit is refused (`clipName()`, `nameProblem()`),
+  never shortened.
 - The user runs Windows. Give command-prompt instructions, not bash.
 - After any change: `node --check server.js`, run demo mode, run against the mocks, and look at the
   pages. Use a headless browser for screenshots if one is installed; otherwise ask the user to look.
@@ -256,6 +281,13 @@ hardware. Treat these as open questions, and use `--debug` captures from the rea
   `onAir`; the connection count with ATEM Software Control and Companion connected; staying
   connected through a full show; the library loading on the Windows show PC from the zip's
   `node_modules`; Windows Firewall letting the replies in.
+- Windows start-up (item 5): the .lnk files from `--shortcut` were checked with two independent
+  parsers (LnkParse3, pylnk3), not on Windows. Open: that Windows opens them, Smart App Control lets
+  them run, the folders found are right (OneDrive desktops too), the Startup one starts the monitor at
+  sign-in, and closing the window with its X finishes the EDL.
+- Line TC (item 5): the wait at start and counting on through a dropout were tested with mock decks
+  that keep recording while off the network. Open: the same on a real deck (unplug its cable), and
+  how a real deck's timecode compares with the count when it's back.
 
 Confirmed on the real kit: the HyperDecks connect and report status; the TASCAM originally
 disconnected repeatedly (fixed in v2.1 by the login sequence above, but not yet re-confirmed).
@@ -269,4 +301,6 @@ between shows) are still open. Item 3 (drive names, load check) is done in code;
 (11-character exFAT names kept, HFS+ on USB and card slots, read-back timing) are still open.
 Item 4 (EDL from vMix, TSL or ATEM) is done in code; its real-kit checks (a Carbonite capture against
 the operator's cut list, and a test show on a real ATEM alongside Software Control and Companion)
-are still open.
+are still open. Item 5 (version, name limits, Windows shortcuts, Stop + EDL wording, line TC when
+its deck isn't reporting) is done in code. Every check still open on the real kit, for all five
+items and from v2, is in `REAL_KIT_CHECKS.md`.

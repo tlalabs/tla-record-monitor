@@ -1,6 +1,7 @@
 # WPT Record Monitor — changes for v3
 
-Current version: 2.4. Items are in priority order. Each has the problem, the change, and
+Written for version 2.4. Now 3.0: items 1–5 are done in code, and every check still to do on the
+real kit is in `REAL_KIT_CHECKS.md`. Items are in priority order. Each has the problem, the change, and
 how to check it's done.
 
 Ground rules for every change:
@@ -322,6 +323,51 @@ without a switcher.
   - That the HyperDeck format token reply matches the parser.
   - vMix ACTS vs XMLTEXT polling: check no cuts are missed or doubled on a fast-cut test.
 - **Stop + EDL with nothing selected:** confirm the wording makes clear only the EDL is being closed.
+
+> **Decisions:** version label 3.0; the Windows start-up is a shortcut the monitor makes itself
+> (`--shortcut`, `--startup`), plus steps for making one by hand; line TC when its deck isn't reporting
+> was added to this item (5f); one between-shows checklist, `REAL_KIT_CHECKS.md`.
+>
+> **Done in code.**
+> - **Version** 3.0 on every page next to the title, in the server window's title bar and first
+>   line, at the top of each EDL .txt (`Logged by WPT Record Monitor 3.0`), and in Settings →
+>   Advanced with the Node.js and ATEM library versions; `package.json` says 3.0.0.
+> - **Name limits:** Name clips shows each device's full name with a counter (TASCAM 31, HyperDeck
+>   prefix 64, our own limit); too long is red with the reason, and Apply is greyed out. The server
+>   refuses a name that's too long rather than cutting it (the other devices in the same command are
+>   still named). Renaming a deck on the Control page shows its EDL reel name, and asks first if it
+>   would be the same as another deck's. Drive names were done in item 3.
+> - **Start-up on Windows:** `node server.js --shortcut [config]` makes desktop and Start menu
+>   shortcuts, and `--startup` one in the Startup folder. Each opens a command prompt running node.exe
+>   with the full paths (cmd /k: it stays open after the monitor stops, so messages can be read). The
+>   .lnk is written by the monitor itself, on the PC: nothing downloaded for Smart App Control to
+>   block, and no PowerShell (which may be locked down where Smart App Control is on). Not chosen: a
+>   Windows service (needs a third-party wrapper Smart App Control would block, and hides the window
+>   and Ctrl+C) or a signed launcher (needs a paid certificate). Closing the server window with its X
+>   now shuts down cleanly, like Ctrl+C.
+> - **Stop + EDL** says what stops and what keeps recording. With nothing selected: "No devices are
+>   selected, so only the EDL log closes: nothing stops recording", and which decks keep recording.
+> - **Line TC (5f):** starting to log while the chosen line TC deck isn't reporting waits up to 5 s
+>   for it, then stamps the cuts at the moments they happened (so the first cut and the .edl's frame
+>   mode come from the deck, not the PC clock). A deck that drops off while logging is counted on from
+>   its last reading, the way a timecode reader freewheels, instead of jumping to the PC clock; when
+>   it's back, the .txt says whether it matched. Not reporting after 5 s: the PC clock, until it
+>   reports. Those cuts are marked in the .txt with a `-- LINE TC` line at each change, the Control
+>   page warns and shows their line TC in amber, and the monitor's EDL pill turns amber.
+>
+> Tested against the mocks, on Node 22 and 18.15: the version everywhere; names of 31/32 (TASCAM) and
+> 64/65 (HyperDeck) characters, an empty one, and nothing sent for a refused name; the Name clips and
+> rename dialogs and the Stop + EDL questions in a browser; logging started as the server starts
+> (waited 4.3 s, first cut at the press with the deck's timecode, NDF .edl); a 5 s dropout of a
+> recording deck (counted on, matched within 2 frames when back, `check-edl` passes); a deck gone
+> longer than the wait (PC clock, marked, then the deck); the warnings in a browser; the .lnk files
+> read back by two independent parsers (LnkParse3 and pylnk3); `--shortcut` refusing on a non-Windows
+> PC without starting anything; a clean finish on SIGHUP.
+>
+> Still to check on the real kit, between shows: the shortcuts on Windows with Smart App Control (they
+> open, aren't blocked, land in the right folders, and the Startup one starts the monitor at sign-in);
+> closing the window with its X; a 31-character name on the real TASCAM; a line TC deck unplugged for
+> 10 s while recording. All in `REAL_KIT_CHECKS.md`, with the v2 checks above.
 
 ---
 

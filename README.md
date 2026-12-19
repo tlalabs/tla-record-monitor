@@ -16,6 +16,10 @@ Needs Node.js 18.15 or newer, and nothing else. The one exception is the ATEM: i
 (`atem-connection`) comes ready in the release zip's `node_modules` folder, so the show PC needs no
 internet. Keep that folder next to `server.js`. Without it, everything but the ATEM still works.
 
+This is version **3.0**. The number is next to the title on every page, in the server window's title
+bar and first line, at the top of each EDL .txt, and in Settings → Advanced (with the Node.js and
+ATEM library versions).
+
 ## Running it (Windows)
 
 Open the folder in File Explorer, click the address bar, type `cmd`, press Enter, then:
@@ -28,7 +32,40 @@ node server.js --debug    real devices, printing raw TASCAM / switcher traffic, 
 ```
 
 Keep that window open while you work. Ctrl+C stops it cleanly (it closes any open EDL and
-logs out of the TASCAM).
+logs out of the TASCAM). Closing the window with its X now does the same (Windows allows it about
+10 seconds).
+
+**Starting it from a shortcut.** In that command prompt, once:
+
+```
+node server.js --shortcut             desktop and Start menu shortcuts (this folder's config.json)
+node server.js --shortcut --startup   the same, plus one in the Startup folder: the monitor starts
+                                      each time you sign in to Windows
+node server.js --shortcut D:\Shows\Final\config.json   shortcuts for another config
+```
+
+Each shortcut opens a command prompt running the monitor, exactly as if you'd typed the command:
+Ctrl+C stops it as before, and the window stays open afterwards so any message can still be read
+(close it, or type `exit`). A config in another folder or with another name gets its own shortcut,
+named after it, for example *WPT Record Monitor (Final)*. Run the command again after moving the
+monitor's folder or installing a new Node.js. To remove a shortcut, delete it: the Startup one is in
+the folder that Windows key + R → `shell:startup` opens.
+
+Why a shortcut: double-clicking `server.js` opens Windows Script Host, and Smart App Control blocks
+`.bat` and `.cmd` files, and shortcuts that came from the internet. A shortcut made on the PC isn't
+marked as downloaded, and it runs Windows' own `cmd.exe` and the signed `node.exe`, so it's allowed.
+That's also why the release zip has no ready-made shortcut in it. A Windows service was ruled out
+(it needs an extra tool that Smart App Control would block, and it hides the server window and
+Ctrl+C), and so was a signed launcher (it needs a paid code-signing certificate).
+
+By hand, if you prefer: right-click the desktop → New → Shortcut, and type this as the location,
+with your own paths (`where node` in a command prompt shows where `node.exe` is):
+
+```
+cmd /k ""C:\Program Files\nodejs\node.exe" "C:\WPT\wpt-record-monitor\server.js" "C:\WPT\wpt-record-monitor\config.json""
+```
+
+Name it *WPT Record Monitor*. To start it at sign-in, copy it into the `shell:startup` folder.
 
 **First time, on a new PC:** with no `config.json` in the folder the server still starts, and
 every page opens the Settings page. Add the decks, the TASCAM and the switcher there, press **Save**, and
@@ -156,8 +193,10 @@ Switch between pages with the **Monitor / Control / Settings** tabs at the top l
 Enter. Esc, or an empty name, cancels. The new name is used everywhere: monitor tiles, logs, and
 EDL files (reel names use the first 8 letters and numbers), and it's saved with the settings, so
 the Settings page shows it too. While the EDL is logging, renaming a deck mapped to the switcher asks first,
-because its reel name changes from the next cut. Keep names short (about 10 characters) so they
-fit on the monitor tiles.
+because its reel name changes from the next cut. While you type, the box's tooltip shows the reel
+name. A name that would give the same reel name as another device's (for example `CAM 1 WIDE` and
+`CAM 1 WIDE B`, both `CAM1WIDE`) asks first, because the editor couldn't tell their clips apart.
+Keep names short (about 10 characters) so they fit on the monitor tiles.
 
 **Source labels:** type in the Source column to say what a deck is recording, such as
 PGM DIRTY, PGM CLEAN or GFX. Enter saves; clearing it removes it. The label shows under the
@@ -171,13 +210,18 @@ Select devices with the checkboxes, or with All, None and one button for each gr
 | Action | HyperDeck | TASCAM DA-6400 | REAPER |
 |---|---|---|---|
 | ● Rec + EDL | starts recording on the selected devices and starts the EDL log in one press (if the EDL is already logging, it just records) | | |
-| ■ Stop + EDL | after one confirmation, stops the selected devices and closes the EDL log together | | |
+| ■ Stop + EDL | after one confirmation, stops the selected devices and closes the EDL log together. The question names what stops and what keeps recording; with nothing selected it says only the EDL log closes and nothing stops recording | | |
 | ● Record / ■ Stop | yes | yes (goes through record-ready) | yes |
 | Name clips | sets the record prefix; deck adds clip numbers | sets the file-name user word | no, uses REAPER's own naming |
 | Format | each mounted drive (USB and card slots), exFAT or HFS+, named from the drive name template | quick format of the SSD (no name) | no |
 
 - **Stop** always asks for confirmation.
 - Clip names apply to the **next** clip recorded, not one already rolling.
+- **Name clips** shows each selected device's full name with its length against its limit: 31
+  characters for the TASCAM (the unit's limit) and 64 for a HyperDeck prefix (ours, to keep clip
+  names manageable). A name that's too long is red, says why, and Apply stays greyed out. The server
+  refuses a name that's too long rather than cutting it short, so the name recorded is always the
+  one you saw. Drive names have their own limits, in Format (below).
 - **Format** erases the media. It needs you to type FORMAT and confirm again, skips any
   device that's recording or offline, and is refused by the server if either check is missing.
   With a settings PIN set, it asks for the PIN first. **Allow format** (Settings → Advanced)
@@ -192,7 +236,20 @@ Select devices with the checkboxes, or with All, None and one button for each gr
    map both; the first is used as the source and the others are listed in the log.
 2. Pick **Line TC from**: the deck recording the line cut is ideal. If it's left on
    *Computer time of day*, the PC's clock is used, which only matches if your decks are on
-   time-of-day timecode and the PC's clock is accurate.
+   time-of-day timecode and the PC's clock is accurate. If the line TC deck isn't reporting:
+   - **When you start logging** (the server has only just started, or the deck is reconnecting):
+     logging waits up to 5 seconds for it, then stamps the first cut at the moment you pressed the
+     button, with the deck's timecode. The Control page says *Waiting for line TC* meanwhile.
+   - **If it drops off the network while logging:** line timecode carries on counting from its last
+     reading, the way a timecode reader freewheels. When it's back, the .txt says whether its
+     timecode matched the count.
+   - **If it still isn't reporting after those 5 seconds:** the PC's clock is used until it reports.
+     Record timecode then jumps when it comes back.
+
+   Each cut stamped without the deck is marked in the .txt (`[line TC counted on: HD 01 not
+   reporting]` or `[line TC from PC clock: HD 01 not reporting]`), with a `-- LINE TC` line at each
+   change. Meanwhile the Control page shows a warning and those cuts' line TC in amber with a `*`,
+   and the monitor's EDL pill turns amber: **EDL 42 · CHECK LINE TC**.
 3. Press **Start logging** before the show; press **Stop logging** after. Every program change
    on the switcher goes into the .txt immediately, and into the .edl as soon as the next cut gives it an
    out point. If the PC crashes, the .txt has every cut and the .edl has all but the shot on air.
@@ -398,5 +455,5 @@ select the decks (All), press **Format…**.
 ## Before show day
 
 All device control and the switcher/EDL path were tested against simulated devices, not real
-hardware. Bench-test each function on your actual decks, **especially Format**, using
+hardware. **`REAL_KIT_CHECKS.md`** is the list of checks to do on the real kit, between shows. Bench-test each function on your actual decks, **especially Format**, using
 media with nothing on it you need.

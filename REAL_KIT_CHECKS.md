@@ -1,0 +1,128 @@
+# Real-kit checks (between shows)
+
+Everything in v3 was tested against simulated devices written from the manufacturers' documents,
+and on Node 18.15 and newer. These are the checks that only the real kit can settle. Do them
+**between shows, never during one**, with **blank media** in every deck and the TASCAM, and the
+monitor **Disarmed** until you're ready.
+
+Work through it top to bottom: each part builds on the one before. Tick each box, and note anything
+odd next to it. Commands are typed in a command prompt in the monitor's folder (open the folder in
+File Explorer, click the address bar, type `cmd`, press Enter).
+
+Covers v3 items 1–5 (`NEXT_VERSION.md`) and the checks still open from v2.
+
+---
+
+## 1. Install and start (item 5)
+
+- [ ] Unzip the release next to (not over) the current monitor folder, and copy `config.json` and
+      `runtime-state.json` across. Keep the old folder until the checks are done.
+- [ ] `node -v` says v18.15 or newer.
+- [ ] `node server.js` starts. The window's title bar and first line say **WPT Record Monitor 3.0**,
+      and every page has **v3.0** next to its title.
+- [ ] Windows Firewall asks whether Node.js may use the network: allow it on private networks.
+- [ ] Settings → Advanced → Version: WPT Record Monitor 3.0, the Node.js version, ATEM library
+      3.11.1. (If it says the ATEM library is "not installed", the `node_modules` folder didn't come
+      across from the zip.)
+- [ ] Ctrl+C, then `node server.js --shortcut --startup`. It lists three shortcuts it made: Desktop,
+      Start menu and Startup.
+- [ ] Smart App Control: Windows Security → App & browser control → Smart App Control. Note whether
+      it's On, Evaluation or Off: ________
+- [ ] Double-click the desktop shortcut. A command prompt titled **WPT Record Monitor 3.0** opens
+      and the monitor runs. Nothing is blocked. (If Windows blocks it, note the exact message.)
+- [ ] The Start menu has **WPT Record Monitor**, and it starts the same way.
+- [ ] Start logging on the Control page, then close the server window with its **X**. Start it
+      again: the last log in the Control page's file list has its END line (open the .txt).
+- [ ] Ctrl+C in the shortcut's window stops the monitor, and the window stays open with the
+      messages readable.
+- [ ] Sign out of Windows and back in: the monitor starts on its own (the Startup shortcut). If you
+      don't want that on show days, delete it: Windows key + R → `shell:startup` → delete
+      *WPT Record Monitor*.
+
+## 2. Devices connect (item 2, and v2)
+
+- [ ] Every HyperDeck shows online with its model and firmware; the TASCAM and REAPER are online.
+- [ ] TASCAM login: Ctrl+C, then `node server.js --debug`. The window shows the login: Enter →
+      "Enter Password" → password → "Login Successful", and it stays connected for 10 minutes.
+- [ ] With the monitor logged in to the TASCAM, its **Test** button in Settings reports the TASCAM
+      (firmware version) without disturbing the monitor's own connection.
+- [ ] Is a second control session refused? With the monitor connected, try the DA-6400 Control app:
+      note what happens, then close the app.
+- [ ] **Test** on each HyperDeck and on vMix reports the model / version.
+- [ ] Change one deck's IP address in Settings and Save (then put it back): only that deck
+      reconnects; the others stay online throughout.
+- [ ] If a settings PIN is set: the PIN prompt works in each production PC's browser.
+
+## 3. Record, stop and clip names (item 5, and v2)
+
+- [ ] Record and Stop each HyperDeck, the TASCAM and REAPER from the Control page.
+- [ ] **Name clips** with a 31-character TASCAM name: the counter says 31/31 and the TASCAM's next
+      file has the whole name.
+- [ ] One more character: it turns red, says it's too long, and Apply stays greyed out.
+- [ ] A HyperDeck prefix: the next clip on the deck has it.
+- [ ] **Stop + EDL** with nothing selected: the question says only the EDL log closes and nothing
+      stops recording (press Cancel).
+
+## 4. Drives and Format (item 3, and v2): blank drives only
+
+- [ ] The drive names the decks report for USB drives show on the Control page (Drives summary),
+      including a drive whose device name has spaces.
+- [ ] Format one deck's USB drive as exFAT: it succeeds (the deck's "format ready" reply matched),
+      and the 11-character name (`DCK01_LOAD2`) is kept in full and read back the same.
+- [ ] HFS+ on a USB drive, and on a card slot.
+- [ ] How soon after a format the deck reports the new name (the monitor waits up to 4 seconds
+      before saying it wasn't read back): note it: ________
+- [ ] The load check: put one drive from another load in, and Format warns about it.
+
+## 5. EDL with vMix (item 1, and v2)
+
+- [ ] Map each ISO deck to its vMix input, set **Line TC from** to the line cut deck, record, and
+      log a 10-minute test with fast cutting. Count the cuts in vMix and in the .txt: none missed or
+      doubled.
+- [ ] `node tools\check-edl.js edl` says **all checks passed**.
+- [ ] The .edl imports into Resolve and into Premiere, and the ISO clips relink.
+- [ ] A long, past-midnight test: a 3,000-cut .edl going past midnight imports into Resolve and
+      Premiere (one file, and with **Split the .edl into 999-cut parts** on in Settings), and ISO
+      clips recorded across midnight relink.
+
+## 6. Line TC when its deck isn't reporting (item 5)
+
+Note the line TC deck's timecode mode (time of day, free run, or record run): ________
+
+- [ ] Ctrl+C, start the monitor, and press **Start logging** straight away. The first cut has the
+      line TC deck's timecode (not the PC clock's), and the .txt header says
+      `Line TC source: <deck> timecode`.
+- [ ] With the line TC deck recording and the switcher cutting, unplug the deck's network cable for
+      about 10 seconds. The Control page says **LINE TC: <deck> NOT REPORTING**, the monitor's EDL
+      pill turns amber (**CHECK LINE TC**), and those cuts are marked `[line TC counted on …]`.
+- [ ] Plug it back in. The warning goes, and the .txt's `-- LINE TC` line says its timecode matched
+      the count ("they match").
+- [ ] `node tools\check-edl.js edl` says **all checks passed**, and the .edl imports with no gap or
+      jump at the dropout.
+
+## 7. TSL switcher: Carbonite, Ultrix (item 4)
+
+- [ ] Settings → Switcher → TSL. Test says tally is arriving (if not: Windows Firewall, and the
+      switcher's TSL output address and port).
+- [ ] The live tally list on the Control page for a minute: which TSL 3.1 tally bit (or 5.0 side
+      and colour) is program, and that it's on for keys and for both sides of a dissolve.
+- [ ] `node server.js --debug` and log a test show: compare the .txt with the operator's cut list,
+      a dissolve and a box included. Keep the capture from the `captures` folder.
+- [ ] Ultrix: the routed tally through **Only from**.
+
+## 8. Blackmagic ATEM (item 4a)
+
+- [ ] Settings → Switcher → ATEM. Test reports the model and what's on program. Note the model and
+      firmware: ________ (re-test after any ATEM update)
+- [ ] A test show compared with the operator's cuts: cuts, mixes (logged at their start), a key on
+      and off, re-entry if it has a second M/E, SuperSource if it's used.
+- [ ] The monitor stays connected for a full show alongside ATEM Software Control and Companion.
+
+---
+
+## What to send back
+
+- This file with the boxes ticked and the notes filled in.
+- The EDL folder's logs from the tests (`edl` next to `config.json`), and anything in `captures`.
+- For anything that went wrong, the server window's text (select it with the mouse and press Enter
+  to copy it) or a photo of the window.

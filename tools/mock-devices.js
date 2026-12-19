@@ -17,6 +17,10 @@
 // MOCKCUT 10 to make that deck keep only the first 10 characters of names it formats (MOCKCUT 0: off),
 // to test the warning when a deck shortens a name.
 //
+// A deck dropping off the network (it keeps recording): type  deck 1 drop  and Enter, and deck 1 closes
+// its connection and refuses new ones until  deck 1 up . A test script can send MOCKDROP 8000 to the
+// deck's port instead (back after 8 s), to test the EDL's line TC counting on while its deck is gone.
+//
 // Fast cutting, for testing long EDLs: type  fast 3000  and Enter in this window, and the mock
 // vMix cuts 3,000 times, one every 80 ms (fast 3000 50 for every 50 ms), then holds still until
 // you type  auto . Start logging first.
@@ -70,13 +74,17 @@ function hyperdeck(port, modern) {
   const sd = { 1: port === 19903 ? `DCK${num}_LOAD1` : null, 2: null }; // a mounted SD card has a name; null = empty slot
   const frames = () => status === 'record' ? tcBase + Math.floor((Date.now() - recSince) * 0.02997) : tcBase;
   const usbDev = 'usb-SanDisk_Extreme_1';
-  decks[+num] = { setName: n => { usbName = n; log(tag, 'USB drive renamed', n); } };
+  const socks = new Set(); let downUntil = 0;
+  const drop = ms => { downUntil = ms ? Date.now() + ms : Infinity; for (const x of socks) x.destroy(); log(tag, `off the network${ms ? ` for ${ms / 1000} s` : ''} (still ${status === 'record' ? 'recording' : status})`); };
+  decks[+num] = { setName: n => { usbName = n; log(tag, 'USB drive renamed', n); }, drop, up: () => { downUntil = 0; log(tag, 'back on the network'); } };
   const slotInfo = id => id === 3
     ? `202 slot info:\r\nslot id: 3\r\nslot name: external\r\n${modern ? `device name: ${usbDev}\r\n` : ''}status: mounted\r\nvolume name: ${usbName}\r\nrecording time: 12000\r\n\r\n`
     : `202 slot info:\r\nslot id: ${id}\r\nslot name: sd${id}\r\nstatus: ${sd[id] != null ? 'mounted' : 'empty'}\r\nvolume name: ${sd[id] || ''}\r\nrecording time: ${sd[id] != null ? 9000 : 0}\r\n\r\n`;
   net.createServer(s => {
     s.on('error', () => {});
-    log(tag, 'client connected'); s.on('close', () => log(tag, 'client disconnected'));
+    if (Date.now() < downUntil) { s.destroy(); return; }
+    socks.add(s);
+    log(tag, 'client connected'); s.on('close', () => { socks.delete(s); log(tag, 'client disconnected'); });
     s.write('500 connection info:\r\nprotocol version: 1.13\r\nmodel: HyperDeck Studio HD Plus\r\n\r\n');
     let buf = '';
     s.on('data', d => {
@@ -112,6 +120,7 @@ function hyperdeck(port, modern) {
         }
         // mock only: rename a drive, or make this deck shorten the names it formats
         else if ((m = l.match(/^MOCKNAME (?:slot (\d) )?(\S+)$/))) { if (m[1] && +m[1] !== 3) sd[+m[1]] = m[2]; else usbName = m[2]; s.write('200 ok\r\n'); log(tag, 'drive renamed', m[1] ? `slot ${m[1]}` : 'USB', m[2]); }
+        else if ((m = l.match(/^MOCKDROP (\d+)$/))) { s.write('200 ok\r\n'); setTimeout(() => drop(+m[1] || 5000), 50); }
         else if ((m = l.match(/^MOCKCUT (\d+)$/))) { cutTo = +m[1]; s.write('200 ok\r\n'); log(tag, cutTo ? `formats keep only ${cutTo} characters of a name` : 'formats keep the whole name'); }
         else s.write('100 syntax error\r\n');
       }
@@ -200,12 +209,13 @@ function vmix(ports) {
     return true;
   };
   process.stdin.on('data', d => {
-    const l = String(d).trim(), m = l.match(/^fast (\d+)(?: (\d+))?$/i), n = l.match(/^name (\d+) (\S+)$/i);
+    const l = String(d).trim(), m = l.match(/^fast (\d+)(?: (\d+))?$/i), n = l.match(/^name (\d+) (\S+)$/i), dk = l.match(/^deck (\d+) (drop|up)$/i);
     if (/^tsl /i.test(l)) { if (!tslCommand(l)) log('TSL: commands are cut N, mix N ms, box A B, key on, key off, on N, off N, hold, auto, fast N ms, mode 3.1|5.0 udp|tcp'); }
     else if (/^atem /i.test(l)) { if (!atemCommand(l)) log('ATEM: commands are cut N [me], mix N ms [me], pvw N [me], tbar N pos [me], tbar off, key K on|off [me], dsk K on|off, box A B [C D], name N text, hold, auto, fast N ms, drop, up'); }
     else if (m) fastCuts(+m[1], +m[2] || 80);
     else if (/^auto$/i.test(l)) { auto = true; log('vMix: cutting every 1.5 s again'); }
     else if (n) { if (decks[+n[1]]) decks[+n[1]].setName(n[2]); else log(`there's no mock deck ${n[1]}`); }
+    else if (dk) { if (decks[+dk[1]]) decks[+dk[1]][dk[2].toLowerCase()](0); else log(`there's no mock deck ${dk[1]}`); }
   });
 }
 

@@ -178,9 +178,10 @@ function render(s) {
     if (!v.online) { pg.className = 'pill bad'; pg.textContent = v.type === 'tsl' ? 'TSL: NO TALLY' : `${v.label} OFFLINE`; pg.title = v.error || ''; }
     else { pg.className = 'pill pgm'; pg.innerHTML = `PGM <b>${esc(v.program.length ? v.program.join('+') : '—')}</b> ${esc(v.programTitle || '')}`; pg.title = ''; }
   }
-  const e = $('edl'), bad = s.edl.saveError;
-  e.hidden = !s.edl.active && !bad; e.className = 'pill' + (bad ? ' edl-bad' : s.edl.active ? ' edl-on' : '');
-  e.textContent = bad ? `EDL ${s.edl.count} NOT SAVING` : `EDL ${s.edl.count}`; e.title = bad ? `Not saving: ${bad}` : '';
+  const e = $('edl'), bad = s.edl.saveError, lw = s.edl.line && s.edl.line.warn;
+  e.hidden = !s.edl.active && !bad; e.className = 'pill' + (bad || lw ? ' edl-bad' : s.edl.active ? ' edl-on' : '');
+  e.textContent = bad ? `EDL ${s.edl.count} NOT SAVING` : lw ? `EDL ${s.edl.count} · CHECK LINE TC` : `EDL ${s.edl.count}`;
+  e.title = bad ? `Not saving: ${bad}` : lw ? `Line TC: ${lw}` : '';
 
   const b = $('banner'), sm = s.summary;
   if (!s.armed) { b.className = 'idle'; b.innerHTML = `DISARMED <span class="sub">Not-recording alarms are muted · ${sm.recording}/${sm.active} recording</span>`; }

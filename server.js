@@ -352,6 +352,7 @@ function saveRuntime() {
 // live copies of the settings the drivers read (updated by a Settings save)
 const W = {}, T = {};
 let EDL_CFG, EDL_DIR, SPLIT, REC_START, NOM;
+const LINE_WAIT_MS = 5000; // logging waits this long for the chosen line TC deck to report, then uses the PC clock
 const okNum = (v, lo, hi, def) => typeof v === 'number' && isFinite(v) && v >= lo && v <= hi ? v : def;
 function applyGlobals() {
   Object.assign(W, DEFAULTS.warnings, cfg.warnings);
@@ -420,10 +421,12 @@ class Device {
     };
     this._tc = null; this._tcAt = Date.now(); this._tcRxAt = 0;
   }
-  set(patch) { Object.assign(this.s, patch); }
+  set(patch) { Object.assign(this.s, patch); if (patch.online === false) this._tcFresh = false; }
   noteTc(tc) {
     if (tc !== this._tc) { this._tc = tc; this._tcAt = Date.now(); }
     this._tcRxAt = Date.now();
+    this._tcRolling = !!this.s.recording; // for counting on if the deck drops off (line TC)
+    this._tcFresh = true;                   // read since it last came online
     this.s.timecode = tc;
   }
   // timecode at a given moment, extrapolated from the last reading while rolling
@@ -433,6 +436,13 @@ class Device {
     if (!this.s.recording) return framesToTc(tcToFrames(this._tc, df), df);
     const elapsed = Math.max(-60000, ms - this._tcRxAt) / 1000; // a cut logged a moment after it happened (TSL) counts back
     return framesToTc(tcToFrames(this._tc, df) + Math.round(elapsed * EDL_CFG.fps), df);
+  }
+  // after the deck has dropped off: its timecode counted on from the last reading, the way a timecode
+  // reader freewheels (or held there, if it wasn't recording then)
+  tcCountOn(ms) {
+    if (!this._tc) return null;
+    const df = isDf(this._tc), fr = tcToFrames(this._tc, df);
+    return framesToTc(this._tcRolling ? fr + Math.round(Math.max(-60000, ms - this._tcRxAt) / 1000 * EDL_CFG.fps) : fr, df);
   }
   async do(b) { throw new Error('not supported on this device'); }
   snapshot() {
@@ -1488,17 +1498,95 @@ const COL = { vmix: ['vMIX', 'vMIX INPUT TITLE        '], tsl: ['TSL ', 'TSL SOU
 // once, when the next cut gives it an out point; the last one at Stop. Nothing is rewritten.
 const edl = {
   active: false, events: [], name: '', startedAt: 0, txt: null, cmx: [], open: [], df: false, days: 0, kind: 'vmix', swMoved: false,
+  waitUntil: 0, held: [], seenRef: '', lineKey: '', countFrom: null, waited: 0,
   // the decks recording a switcher source (by the active switcher's mapping field)
   deckFor(id) { const f = srcField(); return f ? devices.filter(d => d.c[f] != null && +d.c[f] === +id) : []; },
-  refDeck() { return devices.find(d => d.c.id === runtime.edlRef && d.s.online && d._tc); },
-  stamp(ms) {
+  refDeck() { return devices.find(d => d.c.id === runtime.edlRef && d.s.online && d._tc && d._tcFresh); },
+  // the deck chosen for line TC on the Control page, whether it's reporting or not
+  chosen() { return runtime.edlRef ? devices.find(d => d.c.id === runtime.edlRef) || null : null; },
+  // where line TC comes from now: deck (its timecode), count (it dropped off while logging: counted on
+  // from its last reading), clock (it isn't reporting, and hasn't since logging started: the PC clock),
+  // pc (no deck chosen: the PC clock, as set up)
+  lineSrc() {
     const ref = this.refDeck();
+    if (ref) return { src: 'deck', d: ref };
+    const c = this.chosen();
+    if (!c) return { src: 'pc', d: null };
+    return { src: c._tc && this.seenRef === c.c.id ? 'count' : 'clock', d: c };
+  },
+  stamp(ms) {
+    const { src, d } = this.lineSrc();
     const off = +runtime.edlOffset || 0;
-    let lineTc = ref ? ref.tcAt(ms) : null;
-    const df = isDf(lineTc || (devices.find(d => d._tc) || {})._tc);
+    if (src === 'deck') this.seenRef = d.c.id;
+    let lineTc = src === 'deck' ? d.tcAt(ms) : src === 'count' ? d.tcCountOn(ms) : null;
+    const df = isDf(lineTc || (d && d._tc) || (devices.find(x => x._tc) || {})._tc);
     if (!lineTc) lineTc = todTc(ms, df);
     if (off) lineTc = framesToTc(tcToFrames(lineTc, df) + off, df);
-    return { lineTc, df, refStill: !!(ref && !ref.s.recording) };
+    return { lineTc, df, refStill: !!(src === 'deck' && !d.s.recording), src, name: d ? d.c.name : '', rolling: !!(d && d._tcRolling) };
+  },
+  // the mark on a cut whose line TC didn't come from the chosen deck
+  lineMark(st) {
+    if (st.refStill) return '   [line TC deck not rolling]';
+    if (st.src === 'count') return st.rolling ? `   [line TC counted on: ${st.name} not reporting]` : `   [line TC held: ${st.name} not reporting]`;
+    if (st.src === 'clock') return `   [line TC from PC clock: ${st.name} not reporting]`;
+    return '';
+  },
+  // a line in the .txt (and the server window) when the line TC source changes while logging
+  lineCheck(at = Date.now()) {
+    if (!this.active || this.waitUntil) return;
+    try {
+      const { src, d } = this.lineSrc();
+      if (src === 'deck') this.seenRef = d.c.id;
+      const key = `${src}:${d ? d.c.id : ''}`, was = this.lineKey;
+      if (key === was) return;
+      this.lineKey = key;
+      const [wasSrc, wasId] = was.split(':'), name = d ? d.c.name : '';
+      const t = new Date(at), tod = `${t.toTimeString().slice(0, 8)}.${pad(t.getMilliseconds(), 3)}`;
+      const st = this.stamp(at), moved = was && wasId !== (d ? d.c.id : '');
+      const from = this.countFrom; this.countFrom = null;
+      let text = moved ? (d ? `line TC source is now ${name} timecode. ` : 'line TC source is now the computer time of day. ') : '';
+      if (src === 'deck') {
+        if (wasSrc === 'wait' && !moved) text += `${name} reporting: logging waited ${(this.waited / 1000).toFixed(1)} s for its timecode; cuts in that time are stamped at the moment they happened.`;
+        else if (wasSrc === 'count' && !moved && from) {
+          // what the count had reached, against what the deck reads now
+          const df = isDf(d._tc), now = tcToFrames(d.tcAt(at), df), f0 = tcToFrames(from.tc, isDf(from.tc));
+          const counted = from.rolling ? f0 + Math.round((at - from.rx) / 1000 * EDL_CFG.fps) : f0, DAY = dayFrames(df);
+          const diff = ((now - counted) % DAY + DAY + DAY / 2) % DAY - DAY / 2; // either side of midnight
+          text += `${name} reporting again: its timecode reads ${d.tcAt(at)} and the count had reached ${framesToTc(counted, df)}` +
+            (Math.abs(diff) <= 2 ? ' (they match).' : ` (${framesToTc(Math.abs(diff), false)} ${diff > 0 ? 'ahead of' : 'behind'} the count: cuts marked [line TC counted on] may be off by up to that).`);
+        } else if (wasSrc === 'clock' && !moved) text += `${name} reporting now: its timecode reads ${d.tcAt(at)} where the PC clock reads ${todTc(at, st.df)}. Cuts marked [line TC from PC clock] used the PC clock.`;
+      } else if (src === 'count') {
+        this.countFrom = { tc: d._tc, rx: d._tcRxAt, rolling: d._tcRolling };
+        text += `${name} stopped reporting: line TC ${d._tcRolling ? 'counts on from' : 'holds at'} its last reading (${d._tc} at ${new Date(d._tcRxAt).toTimeString().slice(0, 8)}${d._tcRolling ? '' : ', not recording'}) until it's back. Those cuts are marked.`;
+      } else if (src === 'clock') text += `${name} isn't reporting timecode: line TC comes from the PC clock (time of day) until it does. Those cuts are marked.`;
+      if (!text) return;
+      this.txt.add(`-- LINE TC\t${tod}\t${st.lineTc}\t${text}\r\n`);
+      log(`EDL: ${text}`);
+    } catch (e) { log(`EDL: error noting a line TC change: ${e.message}`); }
+  },
+  // logging started while the line TC deck wasn't reporting: cuts wait (up to 5 s) for it, then go in
+  // stamped at the moment they happened
+  hold(fn) { if (!this.waitUntil) return false; this.held.push(fn); return true; },
+  release(force) {
+    if (!this.waitUntil || (!force && this.chosen() && !this.refDeck() && Date.now() < this.waitUntil)) return;
+    clearInterval(this._wait);
+    this.waited = this.refDeck() ? Date.now() - this.startedAt : 0;
+    this.waitUntil = 0;
+    const held = this.held; this.held = [];
+    this.lineCheck(this.startedAt);
+    for (const fn of held) try { fn(); } catch (e) { log(`EDL: error logging a held cut: ${e.message}`); }
+  },
+  // for the Control page and the monitor: a warning while line TC isn't coming from the chosen deck
+  lineInfo() {
+    if (!this.active) return null;
+    if (this.waitUntil) {
+      const c = this.chosen(), left = Math.max(0, Math.ceil((this.waitUntil - Date.now()) / 1000));
+      return { state: 'waiting', deck: c ? c.c.name : '', warn: `Waiting for ${c ? c.c.name : 'the line TC deck'}'s timecode before logging the first cut (up to ${left} s more)` };
+    }
+    const { src, d } = this.lineSrc(), name = d ? d.c.name : '';
+    const warn = src === 'count' ? `${name} isn't reporting: line TC ${d._tcRolling ? 'is counted on from' : 'holds at'} its last reading until it's back. Those cuts are marked in the .txt.`
+      : src === 'clock' ? `${name} isn't reporting: line TC comes from the PC clock (time of day), so record timecode jumps when it's back. Those cuts are marked in the .txt.` : '';
+    return { state: src, deck: name, warn };
   },
   newFile(name) { const f = new LogFile(path.join(EDL_DIR, name)); this.open.push(f); return f; },
   start() {
@@ -1514,12 +1602,14 @@ const edl = {
     this.active = true; this.startedAt = Date.now();
     this.open = this.open.filter(f => f.unsaved); // an earlier log that still couldn't be saved keeps retrying
     this.txt = this.newFile(name + '.txt');
-    const ref = this.refDeck();
+    const ref = this.refDeck(), chosen = this.chosen();
+    this.seenRef = ref ? ref.c.id : ''; this.countFrom = null; this.waited = 0; this.held = [];
+    this.lineKey = ref ? `deck:${ref.c.id}` : chosen ? `wait:${chosen.c.id}` : 'pc:';
     this.txt.add([
       `EDIT LOG — ${cfg.showName}`,
       `Started ${t.toLocaleString()}`,
       `Logged by WPT Record Monitor ${V_SHORT}`,
-      `Line TC source: ${ref ? ref.c.name + ' timecode' : 'computer time of day'}${runtime.edlOffset ? `  (offset ${runtime.edlOffset} frames)` : ''}`,
+      `Line TC source: ${chosen ? chosen.c.name + ' timecode' : 'computer time of day'}${runtime.edlOffset ? `  (offset ${runtime.edlOffset} frames)` : ''}`,
       `ISO TC = timecode on the deck recording that camera at the moment of the cut`,
       '',
       'DECKS',
@@ -1529,10 +1619,16 @@ const edl = {
       '',
     ].join('\r\n'));
     log(`EDL: logging to ${this.txt.file}`);
-    if (sw && sw.pic) this.onPicture(sw.pic, Date.now(), true);
+    if (chosen && !ref) { // its timecode isn't in yet (the server has just started, or the deck is reconnecting)
+      this.waitUntil = this.startedAt + LINE_WAIT_MS;
+      this._wait = setInterval(() => this.release(), 100);
+      log(`EDL: waiting up to ${LINE_WAIT_MS / 1000} s for ${chosen.c.name}'s timecode (line TC) before logging the first cut`);
+    }
+    if (sw && sw.pic) this.onPicture(sw.pic, this.startedAt, true);
   },
   stop() {
     if (!this.active) return;
+    this.release(true); // cuts still waiting for the line TC deck go in first
     const now = Date.now();
     this.active = false;
     const { lineTc } = this.stamp(now);
@@ -1575,7 +1671,8 @@ const edl = {
   // a cut; two or more mapped cameras is a box (one multi-camera event, the first camera as the reel);
   // a source no deck records is logged with no ISO, so the line cut is complete.
   onPicture(pic, at, initial = false) {
-    if (!this.active) return;
+    if (!this.active || this.hold(() => this.onPicture(pic, at, initial))) return;
+    this.lineCheck(at);
     const prev = this.events[this.events.length - 1];
     if (prev && at < prev.at) at = prev.at; // a backdated cut never goes before the one before it
     const decks = [];
@@ -1588,13 +1685,13 @@ const edl = {
       if (decks.length && ids(decks) === ids(prev.decks)) return;
     }
     this.swMoved = false;
-    const { lineTc, refStill } = this.stamp(at);
+    const st = this.stamp(at), { lineTc } = st;
     if (!this.events.length) this.df = isDf(lineTc);
     const { abs, midnight } = this.place(lineTc);
     const cams = pic.ids.filter(id => decks.some(d => d.src === id));
     const ev = {
       n: this.events.length + 1, at, abs, kind: sw ? sw.kind : this.kind, ids: pic.ids.slice(), names: pic.names.slice(),
-      input: pic.ids.join('+'), title: pic.names.join(' + '), lineTc, decks, multi: cams.length > 1,
+      input: pic.ids.join('+'), title: pic.names.join(' + '), lineTc, decks, multi: cams.length > 1, mark: this.lineMark(st),
     };
     this.events.push(ev);
     const t = new Date(at);
@@ -1603,7 +1700,7 @@ const edl = {
     let txt = '';
     if (midnight) txt += `-- MIDNIGHT${REC_START ? '' : ': in the .edl, record timecode carries on past 23:59:59:29 as 24:00:00:00 and up'}\r\n`;
     if (SPLIT && ev.n % 999 === 1 && ev.n > 1) txt += `-- EDL PART ${pad(this.part(ev.n), 2)} STARTS: cut ${pad(ev.n, 4)} is event 001 in ${this.name}_part${pad(this.part(ev.n), 2)}.edl\r\n`;
-    txt += [pad(ev.n, 4), tod, lineTc, (p && p.tc) || '--:--:--:--', ev.input.padStart(4), ev.title.padEnd(24), deckTxt + (refStill ? '   [line TC deck not rolling]' : '')].join('\t') + '\r\n';
+    txt += [pad(ev.n, 4), tod, lineTc, (p && p.tc) || '--:--:--:--', ev.input.padStart(4), ev.title.padEnd(24), deckTxt + ev.mark].join('\t') + '\r\n';
     this.txt.add(txt);
     if (prev) this.writeEvent(prev, abs); // the previous cut now has its out point
     this.cmxFor(ev.n);                    // the .edl (or a new part) exists from its first cut
@@ -1613,6 +1710,7 @@ const edl = {
   // the open event turned out to be a box (TSL: two cameras still on air after the longest dissolve):
   // it becomes one multi-camera event from the same moment, with the first camera on air as the reel
   upgrade(was, pic) {
+    if (this.hold(() => this.upgrade(was, pic))) return;
     const ev = this.events[this.events.length - 1];
     if (!this.active || !ev || ev.input !== picKey(was)) return;
     const decks = [];
@@ -1629,7 +1727,7 @@ const edl = {
   },
   // a line in the .txt only (ATEM key comments: "DSK 1 on: Lower Third"); not a cut, not in the .edl
   note(text, at = Date.now()) {
-    if (!this.active || !this.events.length) return;
+    if (!this.active || this.hold(() => this.note(text, at)) || !this.events.length) return;
     try {
       const t = new Date(at);
       this.txt.add(`-- KEY\t${t.toTimeString().slice(0, 8)}.${pad(t.getMilliseconds(), 3)}\t${this.stamp(at).lineTc}\t${text}\r\n`);
@@ -1669,11 +1767,13 @@ const edl = {
       active: this.active, name: this.name, startedAt: this.startedAt, count: this.events.length,
       edlFile: cur ? cur.name : this.name ? `${this.name}${SPLIT ? '_part01' : ''}.edl` : '',
       saveError: bad ? `${bad.name}: ${bad.error}` : '',
-      recent: this.events.slice(-15).reverse().map(e => ({ n: e.n, at: e.at, kind: e.kind, input: e.input, title: e.title, lineTc: e.lineTc, decks: e.decks, multi: e.multi })),
+      line: this.lineInfo(),
+      recent: this.events.slice(-15).reverse().map(e => ({ n: e.n, at: e.at, kind: e.kind, input: e.input, title: e.title, lineTc: e.lineTc, mark: e.mark.trim().replace(/^\[|\]$/g, ''), decks: e.decks, multi: e.multi })),
     };
   },
 };
 setInterval(() => edl.flushAll(), 3000);
+setInterval(() => edl.lineCheck(), 250); // notes a line TC deck dropping off or coming back, between cuts too
 
 // ---------- EDL file list (grouped by show) and .zip downloads ----------
 const showOf = f => f.replace(/\.(txt|edl)$/, '').replace(/_recovered$/, '').replace(/_part\d+$/, '');

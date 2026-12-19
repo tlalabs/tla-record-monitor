@@ -85,11 +85,12 @@
   .cuts { max-height: 340px; overflow: auto; border-top: 1px solid var(--line); }
   .cuts table { table-layout: fixed; }
   .cuts td { font: 11.5px var(--mono); padding: 5px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .cuts td:nth-child(1) { width: 52px; } .cuts td:nth-child(2) { width: 76px; } .cuts td:nth-child(3) { width: 92px; }
+  .cuts td:nth-child(1) { width: 52px; } .cuts td:nth-child(2) { width: 76px; } .cuts td:nth-child(3) { width: 102px; }
   .cuts td:nth-child(5) { width: 150px; }
   .cuts td.t { color: var(--muted); }
   .cuts td.noiso { color: var(--dim); }
   .cuts tr:first-child td { color: var(--text); background: #1d1416; }
+  .cuts tr td.ltw, .cuts tr:first-child td.ltw { color: var(--warn); }
   .files { padding: 10px 14px; border-top: 1px solid var(--line); font: 12px var(--mono); display: grid; gap: 8px; max-height: 260px; overflow: auto; }
   .files a { color: #8fb4ff; text-decoration: none; } .files a:hover { text-decoration: underline; }
   .files .show { display: grid; gap: 3px; padding-bottom: 7px; border-bottom: 1px solid #1c2027; }
@@ -203,6 +204,7 @@
       <button class="bigbtn" id="edlBtn">Start logging</button>
       <div class="edl-file" id="edlFile"></div>
       <div class="savebad" id="edlSave" hidden></div>
+      <div class="savebad" id="edlLine" hidden></div>
       <div class="hint" id="edlHint">Map each ISO deck to the switcher source it records in the Devices table. Decks with no source (line cut, graphics, delays, duplicates) are simply left out. Every cut is written to a .txt log and a CMX 3600 .edl as it happens.</div>
     </div>
     <div class="cuts"><table><tbody id="cuts"></tbody></table></div>
@@ -700,9 +702,12 @@ function renderEdl() {
   $('edlFile').textContent = e.name ? `${e.active ? 'Writing' : 'Last log'}: ${e.name}.txt / ${e.edlFile}` : '';
   $('edlSave').hidden = !e.saveError;
   if (e.saveError) $('edlSave').innerHTML = `<b>EDL NOT SAVING</b> — ${esc(e.saveError)}.<br>No cuts are lost: they're kept in memory and saved as soon as the file can be written.`;
+  const lw = e.line && e.line.warn;
+  $('edlLine').hidden = !lw;
+  if (lw) $('edlLine').innerHTML = `<b>${e.line.state === 'waiting' ? 'WAITING FOR LINE TC' : 'LINE TC: ' + esc(e.line.deck) + ' NOT REPORTING'}</b> — ${esc(lw)}`;
   $('cuts').innerHTML = e.recent.map(c => {
     const p = c.decks[0];
-    return `<tr><td>${String(c.n).padStart(4, '0')}</td><td class="t">${new Date(c.at).toLocaleTimeString([], { hour12: false })}</td><td>${esc(c.lineTc)}</td><td>${esc(c.input)} ${esc(c.title)}</td><td class="${p ? '' : 'noiso'}">${p ? (c.multi ? 'BOX ' : '') + esc(c.decks.map(d => d.name).join(c.multi ? ' + ' : ', ')) + ' ' + esc(p.tc || '') : 'no ISO'}</td></tr>`;
+    return `<tr><td>${String(c.n).padStart(4, '0')}</td><td class="t">${new Date(c.at).toLocaleTimeString([], { hour12: false })}</td><td${c.mark ? ` class="ltw" title="${esc(c.mark)}"` : ''}>${esc(c.lineTc)}${c.mark ? '*' : ''}</td><td>${esc(c.input)} ${esc(c.title)}</td><td class="${p ? '' : 'noiso'}">${p ? (c.multi ? 'BOX ' : '') + esc(c.decks.map(d => d.name).join(c.multi ? ' + ' : ', ')) + ' ' + esc(p.tc || '') : 'no ISO'}</td></tr>`;
   }).join('');
 }
 async function loadFiles() {

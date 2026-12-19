@@ -50,6 +50,7 @@ console.log(`Show: ${base}  (${path.resolve(dir)})`);
 const txtPath = path.join(dir, base + '.txt');
 const cuts = [];
 let midnightMarks = 0, partMarks = 0, endTc = null;
+const lineMarks = { 'counted on': 0, held: 0, 'from PC clock': 0 }; // cuts whose line TC deck wasn't reporting
 const boxes = new Map(); // cut number → ISO TC, from "-- BOX (cut 0012) ISO TC 01:00:00:10: …" lines
 if (!fs.existsSync(txtPath)) problem(`no .txt log (${base}.txt)`);
 else {
@@ -60,12 +61,16 @@ else {
     if (bx) boxes.set(+bx[1], bx[2]);
     const c = l.split('\t');
     if (c[0] === 'END') endTc = c[2];
-    if (/^\d+$/.test(c[0])) cuts.push({ n: +c[0], raw: c[0], lineTc: c[2], isoTc: c[3], input: c[4] && c[4].trim(), box: /^BOX: /.test(c[6] || '') });
+    const lm = /^\d+$/.test(c[0]) && (c[6] || '').match(/\[line TC (counted on|held|from PC clock): /);
+    if (lm) lineMarks[lm[1]]++;
+    if (/^\d+$/.test(c[0])) cuts.push({ n: +c[0], raw: c[0], lineTc: c[2], isoTc: c[3], input: c[4] && c[4].trim(), box: /^BOX: /.test(c[6] || ''), noIso: /^— no ISO —/.test(c[6] || '') });
   }
   cuts.forEach((c, i) => { if (c.n !== i + 1) problem(`.txt: cut ${i + 1} is numbered ${c.n}`); });
   for (const [n, tc] of boxes) { if (cuts[n - 1]) Object.assign(cuts[n - 1], { isoTc: tc, box: true }); else problem(`.txt: a BOX line for cut ${n}, which isn't in the log`); }
   const nBox = cuts.filter(c => c.box).length;
   if (nBox) console.log(`.txt  ${nBox} cut${nBox === 1 ? '' : 's'} logged as a box (two or more cameras on air)${boxes.size ? `, ${boxes.size} of them by a BOX line` : ''}`);
+  const nLine = Object.values(lineMarks).reduce((a, b) => a + b, 0);
+  if (nLine) console.log(`.txt  ${nLine} cut${nLine === 1 ? '' : 's'} stamped while the line TC deck wasn't reporting (${Object.entries(lineMarks).filter(([, n]) => n).map(([k, n]) => `${k}: ${n}`).join(', ')}): see the "-- LINE TC" lines`);
   const v24 = cuts.length && cuts[0].raw.length < 4;
   console.log(`.txt  ${cuts.length} cuts, numbered ${cuts.length ? cuts[0].raw + '-' + cuts[cuts.length - 1].raw : '-'}${v24 ? ' (3-digit numbers: a v2.4 log)' : ''}, END line: ${endTc ? 'yes' : 'NO (still logging, or the server stopped without closing it)'}`);
 }
@@ -158,7 +163,7 @@ if (cuts.length && events.length) {
   if (days !== midnightMarks) problem(`.txt crosses midnight ${days} time(s) but has ${midnightMarks} MIDNIGHT line(s)`);
   if (split && partMarks !== files.length - 1) problem(`.txt has ${partMarks} EDL PART line(s), expected ${files.length - 1}`);
   const offset = first.recIn - abs[first.global - 1];
-  let iso = 0, ax = 0;
+  let iso = 0, ax = 0, noSrc = 0;
   for (const e of events) {
     const c = cuts[e.global - 1];
     if (!c) continue;
@@ -168,6 +173,10 @@ if (cuts.length && events.length) {
       iso++;
       if (e.reel === 'AX') problem(`${e.name} line ${e.line}: AX, but the .txt has an ISO deck for cut ${c.n}`);
       if (e.srcIn % DAY !== frames(c.isoTc, df)) problem(`${e.name} line ${e.line}: source TC doesn't match the .txt ISO TC ${c.isoTc} for cut ${c.n}`);
+    } else if (c.noIso === false && c.isoTc === '--:--:--:--') {
+      // an ISO deck that wasn't reporting timecode at the cut: its reel, with source = record TC (as v2.4)
+      noSrc++;
+      if (e.reel === 'AX' || e.srcIn !== e.recIn) problem(`${e.name} line ${e.line}: cut ${c.n}'s ISO deck had no timecode, so it should be its reel with source = record TC`);
     } else {
       ax++;
       if (e.reel !== 'AX' || e.srcIn !== e.recIn) problem(`${e.name} line ${e.line}: cut ${c.n} has no ISO deck, so it should be AX with source = record TC`);
@@ -182,6 +191,7 @@ if (cuts.length && events.length) {
   console.log(offset === 0 ? 'Record TC = line TC from the .txt (clock timecode)'
     : `Record TC starts at ${first.recInTc}; line TC from the .txt is ${offset > 0 ? 'behind' : 'ahead'} by a fixed ${Math.abs(offset)} frames throughout`);
   console.log(`Source TC matches the .txt ISO TC on all ${iso} ISO events (${events.filter(e => e.box).length} of them boxes); ${ax} AX events (no ISO deck)`);
+  if (noSrc) console.log(`  ${noSrc} event${noSrc === 1 ? '' : 's'} on an ISO deck that wasn't reporting timecode at the cut: source TC there is the record TC (check those by eye)`);
   const left = cuts.length - events.length;
   console.log(`Cuts left out of the .edl (cut away again within one frame): ${left}${left < 0 ? ' (MORE events than cuts!)' : ''}`);
   if (left < 0) problem('more .edl events than .txt cuts');

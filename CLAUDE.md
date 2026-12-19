@@ -186,6 +186,11 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   - `tcCheck` (item 6): every second, each recording HyperDeck against the line TC deck; more than
     `TC_CHECK_FRAMES` (10) apart twice running sets `_tcOff` (tile issue `TC +5 s 12 fr vs HD 01`,
     `tcCheck.info()` for the Control page, `-- TC CHECK` lines while logging). `warnings.tcCheck`.
+    Three outcomes a second per deck: match, out, or unchecked (check off, no line TC deck, either deck
+    not recording or reporting, frame modes differ). Only a real match within the margin says
+    "matches"; an out deck that can't be compared any more goes through `park()` (tile cleared, a line
+    saying why, the last offset kept in `last` with the time it was last compared), and
+    `summary(when)` writes the out and not-checked decks at the start and Stop of a log (review 1.1).
   - `edlShows()` / `zipFiles()`: the EDL file list grouped by show, and its .zip download (deflate
     from Node's own zlib).
   - `Sim` / `SimVMix` / `SimTsl` / `SimAtem`: demo-mode simulators (demo drives are named from the

@@ -401,6 +401,10 @@ isn't rolling, the log flags that too.
 recording HyperDeck should read what the line TC deck reads. If one is more than 10 frames out (a
 loop cable pulled, a deck on internal timecode), its tile turns amber with `TC +5 s 12 fr vs HD 01`,
 the Control page shows **TIMECODE CHECK** with both timecodes, and the .txt gets a `-- TC CHECK` line.
+The .txt says a deck "matches" only after it was compared and found within 10 frames. If a deck that
+was out can no longer be compared (it or the line TC deck stops or drops off, or the check is switched
+off), the warning clears and the line says why and that it hasn't been checked since, with how far out
+it was when last compared; the start and Stop of a log list any such deck again.
 Its cuts still use its own timecode, so the EDL conforms; what goes wrong is lining its clips up with
 the other decks by timecode in the edit. Fix the timecode feed. It needs a line TC deck chosen on the
 Control page, and can be switched off in Settings → Alarms → **Timecode check**.

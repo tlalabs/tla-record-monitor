@@ -123,6 +123,9 @@ decks recording, the switcher cutting, logging started.
       the Control page shows **TIMECODE CHECK**, and the .txt gets a `-- TC CHECK` line. (If nothing
       changes, note how the HyperDecks behave without timecode in: ________)
 - [ ] Plug it back in: the warnings go, and the .txt says each deck "matches HD 01 (line TC) again".
+- [ ] Pull the cable again, then stop HD 02 while it shows **TC … vs HD 01**. The warning goes, and the
+      .txt says HD 02 "stopped recording while … ahead of HD 01 (line TC): not checked since", **not**
+      "matches". Plug the cable back in and record on HD 02: only now does it say it "matches".
 - [ ] Stop logging. `node tools\check-edl.js edl` says **all checks passed**, and lists the gap
       event(s) and the counted cut(s).
 - [ ] Import the .edl into the edit: the counted cut relinks to HD 02's clip at the right frame, and

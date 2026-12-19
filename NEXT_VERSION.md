@@ -415,8 +415,12 @@ line TC deck. So the decks should all read the same timecode, but only while eve
 > - **Timecode check:** every second, each recording HyperDeck is compared with the line TC deck (both
 >   recording, same frame mode). More than 10 frames apart twice running: its tile turns amber with
 >   `TC +5 s 12 fr vs HD 01`, the Control page shows a **TIMECODE CHECK** box with both timecodes, and the
->   .txt gets a `-- TC CHECK` line (when it goes out, if it moves, and when it matches again; and at the
->   start of a log for a deck already out). Settings → Alarms → **Timecode check** (`warnings.tcCheck`,
+>   .txt gets a `-- TC CHECK` line (when it goes out, if it moves, when it matches again; and at the
+>   start and Stop of a log for a deck out or not checked since it was out). "Matches" is written only
+>   after a real comparison within the margin: if an out deck stops being comparable (it or the line TC
+>   deck stops or drops off, the check is switched off, no line TC deck), the line says why and that it
+>   hasn't been checked since, with its last offset, and the tile warning clears (review item 1.1).
+>   Settings → Alarms → **Timecode check** (`warnings.tcCheck`,
 >   on by default; it changes while logging). The 10 frames is to be confirmed against how much real
 >   HyperDecks' reported timecode jitters.
 > - `tools/check-edl.js` knows the gap events and the counted cuts, and still reads logs from before.
@@ -428,7 +432,9 @@ line TC deck. So the decks should all read the same timecode, but only while eve
 > stopped (gap), off while stopped (gap), a box with one camera counted on (the other's reel, the
 > counted one in the comment), Stop while a deck is gone, logging started as the server starts (waits
 > for the decks, no cut logged OFFLINE); the timecode check (30 s out, back, 6 frames within, switched
-> off and on in Settings, the line TC deck stopped); the pages in a browser; `check-edl` on each log;
+> off and on in Settings, the line TC deck stopped; and, while HD 02 is an hour out, HD 02 stopped,
+HD 01 stopped, HD 02 off the network, the check switched off and no line TC deck: no "matches" line
+until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl` on each log;
 > the full regression.
 >
 > Still to check on the real kit, between shows: an ISO deck's network cable unplugged for 10 s while

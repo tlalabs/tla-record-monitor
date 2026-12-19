@@ -1800,9 +1800,8 @@ const edl = {
       '',
     ].join('\r\n'));
     log(`EDL: logging to ${this.txt.file}`);
-    for (const d of devices) if (d._tcOff) try {
-      const o = d._tcOff;
-      this.txt.add(`-- TC CHECK\t${t.toTimeString().slice(0, 8)}.${pad(t.getMilliseconds(), 3)}\t${this.stamp(this.startedAt).lineTc}\t${d.c.name}'s timecode is ${o.text} ${o.ref} (line TC) as logging starts. Check its timecode feed: its clips won't line up with the other decks by timecode in the edit (its cuts in this log still use its own timecode).\r\n`);
+    try {
+      for (const text of tcCheck.summary('as logging starts')) this.txt.add(`-- TC CHECK\t${t.toTimeString().slice(0, 8)}.${pad(t.getMilliseconds(), 3)}\t${this.stamp(this.startedAt).lineTc}\t${text}\r\n`);
     } catch (e) { log(`EDL: error noting the timecode check: ${e.message}`); }
     // the line TC deck's timecode isn't in yet (the server has just started, or the deck is reconnecting),
     // or decks are still connecting after the server started
@@ -1824,6 +1823,7 @@ const edl = {
       this.isoLine(now, `${g.name} still not reporting when logging stopped: its cuts since ${hms(g.since)} are counted on, not checked. Check them in the edit.`);
     } catch (e) { log(`EDL: error noting ${g.name}: ${e.message}`); }
     this.isoGone = {};
+    try { for (const text of tcCheck.summary('when logging stopped')) tcCheck.note(text, now); } catch (e) { log(`EDL: error noting the timecode check: ${e.message}`); }
     this.active = false;
     const { lineTc } = this.stamp(now);
     const last = this.events[this.events.length - 1];
@@ -1984,31 +1984,67 @@ const TC_CHECK_FRAMES = 10;
 const offText = fr => { const a = Math.abs(fr), s = Math.floor(a / NOM), f = a % NOM; return s >= 60 ? framesToTc(a, false) : `${s ? s + ' s ' : ''}${f} fr`; };
 const tcCheck = {
   pending: {}, // deck id → frames off at the last check (out once it's off twice running)
+  last: {},    // deck id → { name, text, ref, at }: out when last compared (at), not compared since
+  // Each deck gets one of three outcomes every second: compared and within the margin (match), compared
+  // and out (out), or not compared (unchecked: the check is off, no line TC deck, it or the line TC deck
+  // isn't recording or reporting, or their frame modes differ). Only a real match says "matches".
   run(now = Date.now()) {
     const ref = runtime.edlRef ? devices.find(d => d.c.id === runtime.edlRef) : null;
     const live = d => d.s.online && d._tcFresh && d.s.recording && d._tc;
-    const on = W.tcCheck !== false && ref && live(ref);
+    const idle = d => !d.s.online || !d._tcFresh ? "isn't reporting" : !d.s.recording ? 'stopped recording' : 'has no timecode';
+    // why nothing is compared at all, or '' when the check can run
+    const off = W.tcCheck === false ? 'The timecode check was switched off in Settings'
+      : !ref ? (runtime.edlRef ? 'The line TC deck was removed, so the timecode check is off' : 'No line TC deck is chosen, so the timecode check is off')
+      : !live(ref) ? `${ref.c.name} (line TC) ${idle(ref)}, so the timecode check is off until it records again` : '';
     for (const d of devices) {
+      if (d === ref || d.c.type !== 'hyperdeck') continue;
       try {
-        let off = null;
-        if (on && d !== ref && d.c.type === 'hyperdeck' && live(d) && isDf(d._tc) === isDf(ref._tc)) {
-          const df = isDf(d._tc), DAY = dayFrames(df);
-          const diff = ((tcToFrames(d.tcAt(now), df) - tcToFrames(ref.tcAt(now), df)) % DAY + DAY + DAY / 2) % DAY - DAY / 2;
-          if (Math.abs(diff) > TC_CHECK_FRAMES) off = diff;
+        let was = d._tcOff;
+        if (was && ref && was.ref !== ref.c.name) { // the line TC deck changed: start again against the new one
+          this.park(d, was, now, `The line TC deck is now ${ref.c.name}, so ${d.c.name} is compared with it from now on`); was = null;
         }
-        const was = d._tcOff;
-        if (off == null) { delete this.pending[d.c.id]; if (was) { d._tcOff = null; this.note(d, `${d.c.name}'s timecode matches ${was.ref} (line TC) again.`, now); } continue; }
-        if (!was && this.pending[d.c.id] == null) { this.pending[d.c.id] = off; continue; } // once could be a late reading
-        delete this.pending[d.c.id];
-        const text = `${offText(off)} ${off > 0 ? 'ahead of' : 'behind'}`, short = `${off > 0 ? '+' : '−'}${offText(off)}`;
-        const moved = !was || Math.abs(was.frames - off) > TC_CHECK_FRAMES;
-        d._tcOff = { frames: off, short, text, ref: ref.c.name, tc: d.tcAt(now), refTc: ref.tcAt(now), since: was ? was.since : now };
-        if (moved) this.note(d, `${d.c.name}'s timecode is ${text} ${ref.c.name} (line TC): it reads ${d._tcOff.tc} where ${ref.c.name} reads ${d._tcOff.refTc}. Check its timecode feed: its clips won't line up with the other decks by timecode in the edit (its cuts in this log still use its own timecode).`, now);
+        let result = 'unchecked', diff = 0, why = off, own = false;
+        if (!why && !live(d)) { why = `${d.c.name} ${idle(d)}`; own = true; }
+        if (!why && isDf(d._tc) !== isDf(ref._tc)) why = `${d.c.name} and ${ref.c.name} are now in different frame modes (drop and non-drop), so they can't be compared`;
+        if (!why) {
+          const df = isDf(d._tc), DAY = dayFrames(df);
+          diff = ((tcToFrames(d.tcAt(now), df) - tcToFrames(ref.tcAt(now), df)) % DAY + DAY + DAY / 2) % DAY - DAY / 2;
+          result = Math.abs(diff) > TC_CHECK_FRAMES ? 'out' : 'match';
+        }
+        if (result !== 'out') delete this.pending[d.c.id];
+        if (result === 'unchecked') { if (was) this.park(d, was, now, why, own); continue; }
+        if (result === 'match') {
+          const gone = this.last[d.c.id]; delete this.last[d.c.id];
+          if (was) { d._tcOff = null; this.note(`${d.c.name}'s timecode matches ${ref.c.name} (line TC) again.`, now); }
+          else if (gone) this.note(`${d.c.name}'s timecode matches ${ref.c.name} (line TC) now: it was ${gone.text} ${gone.ref} when last compared, at ${hms(gone.at)}.`, now);
+          continue;
+        }
+        if (!was && this.pending[d.c.id] == null) { this.pending[d.c.id] = diff; continue; } // once could be a late reading
+        delete this.pending[d.c.id]; delete this.last[d.c.id];
+        const text = `${offText(diff)} ${diff > 0 ? 'ahead of' : 'behind'}`, short = `${diff > 0 ? '+' : '−'}${offText(diff)}`;
+        const moved = !was || Math.abs(was.frames - diff) > TC_CHECK_FRAMES;
+        d._tcOff = { frames: diff, short, text, ref: ref.c.name, tc: d.tcAt(now), refTc: ref.tcAt(now), since: was ? was.since : now, at: now };
+        if (moved) this.note(`${d.c.name}'s timecode is ${text} ${ref.c.name} (line TC): it reads ${d._tcOff.tc} where ${ref.c.name} reads ${d._tcOff.refTc}. Check its timecode feed: its clips won't line up with the other decks by timecode in the edit (its cuts in this log still use its own timecode).`, now);
       } catch (e) { log(`timecode check: ${d.c.name}: ${e.message}`); }
     }
-    if (!on) for (const d of devices) if (d._tcOff) { d._tcOff = null; delete this.pending[d.c.id]; }
+    for (const id of Object.keys(this.last)) if (!devices.some(d => d.c.id === id)) delete this.last[id];
   },
-  note(d, text, at) {
+  // a deck that was out can't be compared any more: clear its tile, say why, and keep the last offset
+  // own: the reason is the deck's own ("HD 02 stopped recording while … ahead of HD 01: not checked since")
+  park(d, was, now, why, own = false) {
+    d._tcOff = null;
+    this.last[d.c.id] = { name: d.c.name, text: was.text, ref: was.ref, at: was.at }; // at: when it was last compared
+    this.note(own ? `${why} while ${was.text} ${was.ref} (line TC): not checked since.`
+      : `${why}. ${d.c.name} was ${was.text} ${was.ref} when last compared, and hasn't been checked since.`, now);
+  },
+  // at the start and end of a log: decks out, or out when last compared
+  summary(when) {
+    const out = [];
+    for (const d of devices) if (d._tcOff) out.push(`${d.c.name}'s timecode is ${d._tcOff.text} ${d._tcOff.ref} (line TC) ${when}. Check its timecode feed: its clips won't line up with the other decks by timecode in the edit (its cuts in this log still use its own timecode).`);
+    for (const g of Object.values(this.last)) out.push(`${g.name} hasn't been checked since ${hms(g.at)} (${when}): it was ${g.text} ${g.ref} when last compared.`);
+    return out;
+  },
+  note(text, at) {
     log(`TC CHECK: ${text}`);
     if (!edl.active) return;
     const t = new Date(at);

@@ -127,6 +127,11 @@
   #fmtLoad { width: 46px; text-align: center; font: 800 18px var(--mono); padding: 4px; }
   .slot .cnt { font: 11px var(--mono); color: var(--dim); min-width: 40px; }
   .slot .cnt.over { color: var(--danger); font-weight: 800; }
+  .rows .r.nr { grid-template-columns: 90px 1fr 56px; }
+  .nr .cnt { font: 11px var(--mono); color: var(--dim); text-align: right; }
+  .nr .cnt.over { color: var(--danger); font-weight: 800; }
+  .nr input.over { border-color: var(--danger); }
+  .namewarn { color: var(--danger); font-size: 13px; }
   .slot input.vn.over { border-color: var(--danger); color: #ffb3b3; }
   .slot .ed { font: 11px var(--mono); color: var(--warn); white-space: nowrap; }
   .slot .why { grid-column: 1 / -1; font: 12px var(--mono); color: var(--danger); padding-left: 22px; }
@@ -209,8 +214,9 @@
   <h3>Name clips</h3>
   <div class="dbody">
     <label class="inline">Template <input id="nameTpl" style="flex:1" value="{show}_{deck}"></label>
-    <div class="hint">Tokens: {show} {deck} {date}. Spaces become underscores (CAM 1 WIDE → CAM_1_WIDE). HyperDecks use this as the record prefix and add their own clip numbers. The TASCAM uses it as the file-name user word. Applies to the next clip recorded, not the current one.</div>
+    <div class="hint">Tokens: {show} {deck} {date}. Spaces become underscores (CAM 1 WIDE → CAM_1_WIDE). HyperDecks use this as the record prefix and add their own clip numbers. The TASCAM uses it as the file-name user word, which takes up to 31 characters. A name that doesn't fit is refused, never cut short. Applies to the next clip recorded, not the current one.</div>
     <div class="rows" id="nameRows"></div>
+    <div class="namewarn" id="nameWarn" hidden></div>
   </div>
   <div class="dfoot"><button id="nameCancel">Cancel</button><button class="rec" id="nameGo" style="background:#2c5aa0;border-color:#2c5aa0">Apply</button></div>
 </dialog>
@@ -346,13 +352,16 @@ function startRename(tr) {
   if (!d || td.querySelector('input')) return;
   const n = td.querySelector('.n'), btn = td.querySelector('.ren');
   const inp = document.createElement('input'); inp.value = d.name; inp.maxLength = 24;
-  inp.title = 'Enter to save, Esc to cancel.';
+  const reel = x => safe(x).replace(/_/g, '').slice(0, 8) || 'AX'; // the EDL reel: the first 8 letters and numbers
+  const tip = () => { inp.title = `Enter to save, Esc to cancel. EDL reel name: ${reel(inp.value)}`; };
+  tip(); inp.addEventListener('input', tip);
   n.hidden = true; btn.hidden = true; td.prepend(inp); inp.focus(); inp.select();
   let done = false;
   const finish = async save => {
     if (done) return; done = true;
     const v = inp.value.trim();
-    const reel = x => safe(x).replace(/_/g, '').slice(0, 8) || 'AX';
+    const clash = save && v && v !== d.name ? S.devices.find(x => x.id !== id && reel(x.name) === reel(v) && reel(x.name) !== reel(d.name)) : null;
+    if (clash && !confirm(`${v} and ${clash.name} would have the same EDL reel name (${reel(v)}): reel names are the first 8 letters and numbers of the name, so the NLE can't tell their clips apart.\n\nRename anyway?`)) save = false;
     if (save && v && v !== d.name && S.edl.active && d.src != null && reel(v) !== reel(d.name)
       && !confirm(`The EDL is logging: ${d.name}'s reel name changes from ${reel(d.name)} to ${reel(v)} from the next cut, so the NLE sees two reels for that deck.\n\nRename anyway?`)) save = false;
     if (save && v && v !== d.name) { n.textContent = v; await post('/api/rename', { id, name: v }); }
@@ -439,17 +448,36 @@ const tplFill = (tpl, d, slot) => {
   const t = new Date(), date = `${String(t.getFullYear()).slice(2)}${String(t.getMonth() + 1).padStart(2, '0')}${String(t.getDate()).padStart(2, '0')}`;
   return tpl.replace(/\{show\}/g, safe(S.showName)).replace(/\{deck\}/g, safe(d.name)).replace(/\{date\}/g, date).replace(/\{slot\}/g, slot ?? '');
 };
+// each device's name in full, with its length against that device's limit (TASCAM 31): too long is red and
+// Apply stays greyed out, as the server refuses it rather than cutting it short
 function nameRows() {
   const tpl = $('nameTpl').value;
   $('nameRows').innerHTML = selected().filter(d => d.caps.includes('prefix')).map(d =>
-    `<div class="r"><b>${esc(d.name)}</b><input data-id="${esc(d.id)}" value="${esc(safe(tplFill(tpl, d), d.type === 'tascam' ? 31 : 64))}"></div>`).join('')
+    `<div class="r nr"><b>${esc(d.name)}</b><input data-id="${esc(d.id)}" data-max="${d.nameMax || 64}" data-who="${esc(d.name)}" value="${esc(safe(tplFill(tpl, d), 1000))}"><span class="cnt"></span></div>`).join('')
     || '<div class="hint">None of the selected devices support clip naming (REAPER names files from its project settings).</div>';
+  nameCheck();
+}
+function nameCheck() {
+  const too = [];
+  let any = false;
+  for (const i of $('nameRows').querySelectorAll('input')) {
+    const n = safe(i.value, 1000), max = +i.dataset.max, over = n.length > max;
+    if (n) any = true;
+    const c = i.nextElementSibling; c.textContent = `${n.length}/${max}`; c.classList.toggle('over', over);
+    i.classList.toggle('over', over);
+    if (over) too.push(`${i.dataset.who}: ${n.length} characters, up to ${max}`);
+  }
+  $('nameWarn').hidden = !too.length;
+  $('nameWarn').textContent = too.length ? `Too long: ${too.join('; ')}. Shorten the template or the name (names are never cut short).` : '';
+  $('nameGo').disabled = !!too.length || !any;
 }
 $('bName').onclick = () => { nameRows(); $('dName').showModal(); };
 $('nameTpl').oninput = nameRows;
+$('nameRows').oninput = nameCheck;
 $('nameCancel').onclick = () => $('dName').close();
 $('nameGo').onclick = () => {
-  const t = [...$('nameRows').querySelectorAll('input')].map(i => ({ id: i.dataset.id, name: safe(i.value) })).filter(x => x.name);
+  const t = [...$('nameRows').querySelectorAll('input')].map(i => ({ id: i.dataset.id, name: safe(i.value, 1000) })).filter(x => x.name);
+  if (t.some(x => x.name.length > +$('nameRows').querySelector(`input[data-id="${CSS.escape(x.id)}"]`).dataset.max)) return nameCheck();
   $('dName').close();
   if (t.length) run('prefix', t);
 };

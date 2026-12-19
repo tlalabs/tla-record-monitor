@@ -53,6 +53,15 @@ const secToTc = (s, fps) => {
 };
 const bytesPerSec = d => (d.channels || 2) * (d.sampleRate || 48000) * ((d.bitDepth || 24) / 8);
 const safeName = (s, max = 64) => String(s || '').replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, max);
+// clip names (Name clips): the TASCAM's file-name user word is 31 characters; 64 is this monitor's own cap for a
+// HyperDeck record prefix (no HyperDeck limit is documented). A name that doesn't fit is refused, never cut short.
+const NAME_MAX = { hyperdeck: 64, tascam: 31 };
+function clipName(raw, type) {
+  const name = safeName(raw, 1000), max = NAME_MAX[type] || 64;
+  if (!name) throw new Error('empty name');
+  if (name.length > max) throw new Error(`refused: ${name} is ${name.length} characters, and ${type === 'tascam' ? 'the TASCAM takes' : 'a HyperDeck prefix here is'} up to ${max} (not cut short: shorten it)`);
+  return name;
+}
 const clone = o => JSON.parse(JSON.stringify(o));
 const isObj = o => !!o && typeof o === 'object' && !Array.isArray(o);
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
@@ -433,6 +442,7 @@ class Device {
     const f = srcField();
     s.src = f && this.c[f] != null ? this.c[f] : null; // the switcher source this deck records
     s.prefix = runtime.prefix[s.id] || '';
+    if (NAME_MAX[this.c.type]) s.nameMax = NAME_MAX[this.c.type];
     s.label = this.c.label || '';
     if (this.c.type === 'hyperdeck') s.driveId = this.c.driveId;
     s.tcStale = s.recording && s.online && (Date.now() - this._tcAt) / 1000 > W.staleTimecodeSeconds;
@@ -628,8 +638,7 @@ class HyperDeck extends TcpDevice {
     if (b.action === 'record') { if (this.s.recording) return 'already recording'; await this.cmd('record'); this.set({ recording: true, state: 'record', stateLabel: 'REC' }); return 'recording'; }
     if (b.action === 'stop') { if (!this.s.recording) return 'already stopped'; await this.cmd('stop'); this.set({ recording: false, state: 'stopped', stateLabel: 'STOPPED' }); return 'stopped'; }
     if (b.action === 'prefix') {
-      const name = safeName(b.name);
-      if (!name) throw new Error('empty name');
+      const name = clipName(b.name, 'hyperdeck');
       await this.cmd(`configuration: record prefix: ${name}`);
       runtime.prefix[this.c.id] = name; saveRuntime();
       return `next clips named ${name}…`;
@@ -816,8 +825,7 @@ class Tascam extends TcpDevice {
       return this.s.recording ? 'stop sent' : 'stopped';
     }
     if (b.action === 'prefix') {
-      const name = safeName(b.name, 31);
-      if (!name) throw new Error('empty name');
+      const name = clipName(b.name, 'tascam');
       this.sendNow('7F086011');          // FILE NAME: user word
       this.sendNow('7F082A' + name);     // USER WORD
       runtime.prefix[this.c.id] = name; saveRuntime();
@@ -1754,7 +1762,7 @@ class Sim extends Device {
     await sleep(300 + Math.random() * 400);
     if (b.action === 'record') { this.set({ recording: true, state: 'record', stateLabel: 'REC' }); return 'recording'; }
     if (b.action === 'stop') { this.set({ recording: false, state: 'stopped', stateLabel: 'STOPPED' }); return 'stopped'; }
-    if (b.action === 'prefix') { if (this.c.type === 'reaper') throw new Error('not supported'); runtime.prefix[this.c.id] = safeName(b.name); saveRuntime(); return `next clips named ${safeName(b.name)}…`; }
+    if (b.action === 'prefix') { if (this.c.type === 'reaper') throw new Error('not supported'); const name = clipName(b.name, this.c.type); runtime.prefix[this.c.id] = name; saveRuntime(); return `next clips named ${name}…`; }
     if (b.action === 'format') {
       if (this.s.recording) throw new Error('refused: deck is recording');
       const fsType = b.filesystem === 'HFS+' ? 'HFS+' : 'exFAT', jobs = (b.slots || []).filter(j => j && (j.slot || j.device));

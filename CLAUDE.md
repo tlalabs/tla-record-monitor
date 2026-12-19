@@ -95,8 +95,11 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     as `V_SHORT` (3.0) on the pages, in the window title and first line, and in each .txt header.
   - `--shortcut` / `--startup`: `shellLink()` writes a .lnk byte by byte (MS-SHLLINK: header, an ID
     list This PC › drive › folders › file with v3 `BEEF0004` long names, LinkInfo with the ANSI and
-    Unicode path, then description, start-in folder, arguments and icon). `shellFolders()` reads the
-    Desktop / Programs / Startup folders from `reg query` (falls back to the usual paths).
+    Unicode path, then description, relative path, start-in folder, arguments and icon). The relative
+    path (from the shortcut's folder to cmd.exe, same drive only) is Windows' second way to the
+    program if the ID list doesn't lead to it, so each shortcut is built for its folder.
+    `shellFolders()` reads the Desktop / Programs / Startup folders from `reg query` (falls back to
+    the usual paths).
     `makeShortcuts()` runs before the config is read and exits. Windows only; not yet tried on Windows.
   - settings model: `DEFAULTS`, `DEVICE_TYPES`, `normalize()` (fills defaults, keeps unknown keys;
     `fillDriveIds()` gives each HyperDeck a `driveId`), `serialize()` (writes `configVersion: 3`),

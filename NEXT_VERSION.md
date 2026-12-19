@@ -341,10 +341,12 @@ without a switcher.
 >   shortcuts, and `--startup` one in the Startup folder. Each opens a command prompt running node.exe
 >   with the full paths (cmd /k: it stays open after the monitor stops, so messages can be read). The
 >   .lnk is written by the monitor itself, on the PC: nothing downloaded for Smart App Control to
->   block, and no PowerShell (which may be locked down where Smart App Control is on). Not chosen: a
->   Windows service (needs a third-party wrapper Smart App Control would block, and hides the window
->   and Ctrl+C) or a signed launcher (needs a paid certificate). Closing the server window with its X
->   now shuts down cleanly, like Ctrl+C.
+>   block, and no PowerShell (which may be locked down where Smart App Control is on). Each shortcut
+>   gives Windows two ways to the program: the full path as an ID list (what Windows uses first) and
+>   the path from the shortcut's own folder (what it falls back on if the ID list doesn't lead there).
+>   Not chosen: a Windows service (needs a third-party wrapper Smart App Control would block, and
+>   hides the window and Ctrl+C) or a signed launcher (needs a paid certificate). Closing the server
+>   window with its X now shuts down cleanly, like Ctrl+C.
 > - **Stop + EDL** says what stops and what keeps recording. With nothing selected: "No devices are
 >   selected, so only the EDL log closes: nothing stops recording", and which decks keep recording.
 > - **Line TC (5f):** starting to log while the chosen line TC deck isn't reporting waits up to 5 s
@@ -361,8 +363,9 @@ without a switcher.
 > (waited 4.3 s, first cut at the press with the deck's timecode, NDF .edl); a 5 s dropout of a
 > recording deck (counted on, matched within 2 frames when back, `check-edl` passes); a deck gone
 > longer than the wait (PC clock, marked, then the deck); the warnings in a browser; the .lnk files
-> read back by two independent parsers (LnkParse3 and pylnk3); `--shortcut` refusing on a non-Windows
-> PC without starting anything; a clean finish on SIGHUP.
+> read back by two independent parsers (LnkParse3 and pylnk3), the relative path included (desktop,
+> Start menu, same folder, drive root; none for a desktop on another drive or a network share);
+> `--shortcut` refusing on a non-Windows PC without starting anything; a clean finish on SIGHUP.
 >
 > Still to check on the real kit, between shows: the shortcuts on Windows with Smart App Control (they
 > open, aren't blocked, land in the right folders, and the Startup one starts the monitor at sign-in);

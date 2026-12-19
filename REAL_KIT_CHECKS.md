@@ -28,6 +28,9 @@ Covers v3 items 1–5 (`NEXT_VERSION.md`) and the checks still open from v2.
       Start menu and Startup.
 - [ ] Smart App Control: Windows Security → App & browser control → Smart App Control. Note whether
       it's On, Evaluation or Off: ________
+- [ ] Before opening it for the first time, copy the desktop shortcut to a USB stick (right-click →
+      Copy, then paste on the stick). Windows may rewrite a shortcut the first time it opens it; the
+      copy shows whether it needed to.
 - [ ] Double-click the desktop shortcut. A command prompt titled **WPT Record Monitor 3.0** opens
       and the monitor runs. Nothing is blocked. (If Windows blocks it, note the exact message.)
 - [ ] The Start menu has **WPT Record Monitor**, and it starts the same way.
@@ -124,5 +127,7 @@ Note the line TC deck's timecode mode (time of day, free run, or record run): __
 
 - This file with the boxes ticked and the notes filled in.
 - The EDL folder's logs from the tests (`edl` next to `config.json`), and anything in `captures`.
+- The desktop shortcut twice: the copy on the USB stick from before it was first opened, and the one
+  on the desktop now (copy it to the stick under another name).
 - For anything that went wrong, the server window's text (select it with the mouse and press Enter
   to copy it) or a photo of the window.

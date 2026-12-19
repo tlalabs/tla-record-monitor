@@ -61,11 +61,18 @@ const lnkU16 = n => { const b = Buffer.alloc(2); b.writeUInt16LE(n); return b; }
 const lnkU32 = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n >>> 0); return b; };
 const lnkAnsi = s => Buffer.from(s.replace(/[^\x20-\x7e]/g, '?') + '\0', 'latin1');
 const lnkWide = s => Buffer.from(s + '\0', 'utf16le');
-// target: the program, a full Windows path (C:\Program Files\nodejs\node.exe); stat(p): fs.Stats or null
-function shellLink({ target, args = '', workDir = '', desc = '', icon = '', stat = () => null }) {
+// target: the program, a full Windows path (C:\Program Files\nodejs\node.exe); stat(p): fs.Stats or null;
+// lnkDir: the folder the shortcut goes in, for the relative path to the program (what Windows uses if the
+// ID list doesn't lead to it)
+function shellLink({ target, args = '', workDir = '', desc = '', icon = '', lnkDir = '', stat = () => null }) {
   const parts = target.split('\\').filter(Boolean), drive = (parts[0] || '').toUpperCase();
   if (!/^[A-Z]:$/.test(drive) || parts.length < 2) throw new Error(`the program for a shortcut has to be on a drive letter (C:\\…), not ${target}`);
-  for (const [what, v] of [['description', desc], ['start-in folder', workDir], ['arguments', args], ['icon', icon]]) if (v.length > 1023) throw new Error(`the shortcut's ${what} is too long (${v.length} characters)`);
+  let rel = '';
+  if (/^[A-Za-z]:\\/.test(lnkDir) && lnkDir[0].toUpperCase() === drive[0]) { // only on the same drive
+    rel = path.win32.relative(lnkDir, target);
+    if (!rel.startsWith('..\\')) rel = '.\\' + rel; // Windows writes .\ for a path down from the folder
+  }
+  for (const [what, v] of [['description', desc], ['relative path', rel], ['start-in folder', workDir], ['arguments', args], ['icon', icon]]) if (v.length > 1023) throw new Error(`the shortcut's ${what} is too long (${v.length} characters)`);
   const item = body => Buffer.concat([lnkU16(body.length + 2), body]);
   // where the program is, as the shell names it: This PC, the drive, then each folder and the file
   const ids = [item(Buffer.from('1f50e04fd020ea3a6910a2d808002b30309d', 'hex')), item(Buffer.concat([Buffer.from([0x2f]), Buffer.from(drive + '\\', 'latin1'), Buffer.alloc(19)]))];
@@ -86,15 +93,15 @@ function shellLink({ target, args = '', workDir = '', desc = '', icon = '', stat
   const infoLen = at.sufW + suffixW.length;
   const linkInfo = Buffer.concat([lnkU32(infoLen), lnkU32(0x24), lnkU32(1), lnkU32(at.vol), lnkU32(at.lbp), lnkU32(0), lnkU32(at.suf), lnkU32(at.lbpW), lnkU32(at.sufW), VOL, lbp, suffix, pad, lbpW, suffixW]);
   const str = s => Buffer.concat([lnkU16(s.length), Buffer.from(s, 'utf16le')]);
-  // HasLinkTargetIDList, HasLinkInfo, HasName, HasWorkingDir, HasArguments, HasIconLocation, IsUnicode
-  const flags = 0x01 | 0x02 | (desc ? 0x04 : 0) | (workDir ? 0x10 : 0) | (args ? 0x20 : 0) | (icon ? 0x40 : 0) | 0x80;
+  // HasLinkTargetIDList, HasLinkInfo, HasName, HasRelativePath, HasWorkingDir, HasArguments, HasIconLocation, IsUnicode
+  const flags = 0x01 | 0x02 | (desc ? 0x04 : 0) | (rel ? 0x08 : 0) | (workDir ? 0x10 : 0) | (args ? 0x20 : 0) | (icon ? 0x40 : 0) | 0x80;
   const st = stat(target);
   const header = Buffer.concat([
     lnkU32(0x4c), Buffer.from('0114020000000000c000000000000046', 'hex'), lnkU32(flags), lnkU32(0x20),
     lnkFileTime(st && st.birthtime), lnkFileTime(st && st.atime), lnkFileTime(st && st.mtime), lnkU32(st ? Math.min(st.size, 0xffffffff) : 0),
     lnkU32(0), lnkU32(1), lnkU16(0), Buffer.alloc(10), // icon 0, show normal, no hotkey, reserved
   ]);
-  return Buffer.concat([header, idList, linkInfo, ...[desc, workDir, args, icon].filter(Boolean).map(str), lnkU32(0)]);
+  return Buffer.concat([header, idList, linkInfo, ...[desc, rel, workDir, args, icon].filter(Boolean).map(str), lnkU32(0)]);
 }
 // the user's Desktop, Start menu Programs and Startup folders (moved by OneDrive or a policy, perhaps)
 function shellFolders() {
@@ -119,13 +126,12 @@ function makeShortcuts(startup) {
   const shell = process.env.ComSpec || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
   const desc = `Starts the WPT Record Monitor with ${cfgPath}${DEMO ? ' (demo)' : ''}`;
   const stat = p => { try { return fs.statSync(p); } catch { return null; } };
-  let lnk;
-  try { lnk = shellLink({ target: shell, args: `/k "${cmd}"`, workDir: __dirname, desc, icon: process.execPath, stat }); }
-  catch (e) { console.error(`\nNo shortcut made: ${e.message}\n`); process.exit(1); }
+  const lnk = lnkDir => shellLink({ target: shell, args: `/k "${cmd}"`, workDir: __dirname, desc, icon: process.execPath, lnkDir, stat });
+  try { lnk(''); } catch (e) { console.error(`\nNo shortcut made: ${e.message}\n`); process.exit(1); }
   const dirs = shellFolders(), made = [];
   for (const where of ['Desktop', 'Start menu', ...(startup ? ['Startup'] : [])]) {
     const file = path.join(dirs[where], name), had = fs.existsSync(file);
-    try { fs.mkdirSync(dirs[where], { recursive: true }); fs.writeFileSync(file, lnk); made.push(`  ${where.padEnd(11)} ${file}${had ? '  (updated)' : ''}`); }
+    try { fs.mkdirSync(dirs[where], { recursive: true }); fs.writeFileSync(file, lnk(dirs[where])); made.push(`  ${where.padEnd(11)} ${file}${had ? '  (updated)' : ''}`); }
     catch (e) { made.push(`  ${where.padEnd(11)} NOT MADE: ${e.code || e.message} (${file})`); }
   }
   console.log([

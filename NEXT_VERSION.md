@@ -445,6 +445,25 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 
 ---
 
+## 7. Fixes from the review of 3.0 (added after item 6, one at a time)
+
+> **1.1 (done):** the timecode check said "matches again" when it had only stopped checking. See item 6.
+>
+> **2.1 (done): commands only from the monitor's own pages.** Every POST is refused if a browser says
+> it came from another web site (`Origin` not this monitor, or `Sec-Fetch-Site` other than
+> `same-origin` / `none`: 403), or if it isn't `Content-Type: application/json` (415). Each refusal is
+> logged in the server window, once a minute per kind. The three pages send JSON. Control and Settings
+> can't be framed by another site (`frame-ancestors 'self'`); the monitor page still can. Every page and
+> API answer has `X-Content-Type-Options: nosniff`. Scripts (no Origin) keep working with JSON.
+> Tested against the mocks, on Node 18.15: each header case, the review's curl Stop to HD 01 (403, HD 01
+> kept recording), and in Chromium a page on another site trying a no-cors fetch, a JSON fetch and a
+> plain form (the show stayed disarmed), framing Control (blocked) and the monitor (shown); the full
+> regression, whose browser tests press the buttons on all three pages.
+> Still to check on the show PC: the pages from another screen on the show network, by the PC's name
+> and by its IP address (both must still work), in `REAL_KIT_CHECKS.md`.
+
+---
+
 ## Not changing
 
 - Monitor alarms, Armed/Bypass, sound, link-lost overlay.

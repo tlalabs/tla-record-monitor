@@ -213,14 +213,14 @@ $('arm').onclick = () => {
   if (!state) return;
   const next = !state.armed;
   if (!next && !confirm('Disarm? Devices that stop recording will no longer raise an alarm.')) return;
-  fetch('/api/arm', { method: 'POST', body: JSON.stringify({ armed: next }) });
+  fetch('/api/arm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ armed: next }) });
 };
 $('main').onclick = e => {
   const btn = e.target.closest('[data-bypass]'); if (!btn) return;
   const on = btn.dataset.on === '1', id = btn.dataset.bypass;
   const name = state?.devices.find(d => d.id === id)?.name || id;
   if (on && !confirm(`Bypass ${name}? It will be ignored by all alarms until restored.`)) return;
-  fetch('/api/bypass', { method: 'POST', body: JSON.stringify({ id, bypass: on }) });
+  fetch('/api/bypass', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, bypass: on }) });
 };
 const setSound = v => { soundOn = v; $('sound').textContent = v ? 'Sound on' : 'Sound off'; $('sound').classList.toggle('on', v); try { localStorage.setItem('rm-sound', v ? '1' : '0'); } catch {} };
 setSound(soundOn);

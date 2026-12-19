@@ -55,6 +55,12 @@ Covers v3 items 1–6 (`NEXT_VERSION.md`) and the checks still open from v2.
 - [ ] Change one deck's IP address in Settings and Save (then put it back): only that deck
       reconnects; the others stay online throughout.
 - [ ] If a settings PIN is set: the PIN prompt works in each production PC's browser.
+- [ ] Commands only from the monitor's own pages (review 2.1): from another screen on the show
+      network, open the Control page by the show PC's name (`http://<pc-name>:3000/control`) and again
+      by its IP address. Both times, Arm / Disarm on the monitor page and a Rename on the Control page
+      work, and the server window shows no `REFUSED a POST` line. If it does, copy the line here: ________
+- [ ] If anything else sends the monitor commands (Companion, a script): it still works. If not, it
+      needs `Content-Type: application/json` (README, PIN section).
 
 ## 3. Record, stop and clip names (item 5, and v2)
 

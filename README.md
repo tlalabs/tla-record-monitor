@@ -185,6 +185,20 @@ early, and five wrong tries lock that screen out for a minute. The pages are pla
 the crew out of Settings rather than stopping someone determined. **Forgotten PIN:** stop the server,
 delete the `"pin"` line from `config.json`, start it again.
 
+**Commands only from the monitor's own pages.** Any web page open in a browser on the show network
+could otherwise send the monitor a Record, Stop or Arm without anyone seeing it. So the monitor refuses
+a command that a browser says came from another web site (403), and one that isn't sent as JSON (415),
+and notes each refusal in the server window (`REFUSED a POST to /api/cmd …`). Another site also can't
+show the Control or Settings page inside its own page; the monitor page still can be, for dashboards.
+After updating to this version, reload every page that was left open (F5): a page loaded from an
+older version doesn't send JSON, so its buttons are refused until it's reloaded.
+Scripts (curl, Companion's HTTP actions, a helper on the show PC) keep working as long as they send
+`Content-Type: application/json`, for example from a command prompt:
+
+```
+curl -X POST -H "Content-Type: application/json" -d "{\"armed\":true}" http://localhost:3000/api/arm
+```
+
 ## Control page
 
 Switch between pages with the **Monitor / Control / Settings** tabs at the top left of any page.

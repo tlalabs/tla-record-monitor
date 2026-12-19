@@ -263,7 +263,7 @@ const $ = id => document.getElementById(id);
 const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const safe = (s, max = 64) => String(s || '').replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, max);
 const fmtRem = s => { if (s == null) return '—'; s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return h ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m ${String(s % 60).padStart(2, '0')}s`; };
-const post = (url, body) => fetch(url, { method: 'POST', body: JSON.stringify(body) }).then(r => r.json());
+const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json());
 const focused = el => document.activeElement === el;
 
 let S = null, sel = new Set(), built = '', inputsKey = '';
@@ -613,7 +613,7 @@ function askPin(why) {
     $('pinCancel').onclick = () => done(false);
     $('dPin').onclose = () => done(false); // Esc
     $('pinGo').onclick = async () => {
-      const r = await fetch('/api/unlock', { method: 'POST', body: JSON.stringify({ pin: $('pinIn').value }) }).then(r => r.json()).catch(() => ({ error: 'no answer from the monitor' }));
+      const r = await fetch('/api/unlock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: $('pinIn').value }) }).then(r => r.json()).catch(() => ({ error: 'no answer from the monitor' }));
       if (r.ok) done(true); else { $('pinErr').textContent = r.error || 'Wrong PIN'; $('pinIn').select(); }
     };
     $('pinIn').onkeydown = e => { if (e.key === 'Enter') $('pinGo').onclick(); };

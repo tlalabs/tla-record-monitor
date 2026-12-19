@@ -237,7 +237,7 @@ const $ = id => document.getElementById(id);
 const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const clone = o => JSON.parse(JSON.stringify(o));
 const safe = (s, max = 64) => String(s || '').replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, max);
-const post = (url, body) => fetch(url, { method: 'POST', body: JSON.stringify(body) }).then(async r => Object.assign({ status: r.status }, await r.json().catch(() => ({}))));
+const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(async r => Object.assign({ status: r.status }, await r.json().catch(() => ({}))));
 const getK = (o, k) => k.split('.').reduce((x, s) => x == null ? x : x[s], o);
 const setK = (o, k, v) => { const p = k.split('.'); let x = o; for (const s of p.slice(0, -1)) x = x[s] ||= {}; x[p[p.length - 1]] = v; };
 const validHost = h => typeof h === 'string' && (/^[\d.]+$/.test(h)

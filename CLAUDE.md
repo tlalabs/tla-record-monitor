@@ -226,6 +226,10 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     memory, 12 h, 5 wrong tries = 1 minute lockout per IP).
   - HTTP server: `/events` (server-sent events, full snapshot 4×/s), `/api/*` endpoints (settings
     ones in `settingsRoute()`, behind the PIN when one is set), `/edl/<file>`, `/edl-zip/<show>.zip`.
+    Every POST goes through `postRefused()` first: 403 if a browser says it came from another site
+    (`Origin` ≠ `Host`, or `Sec-Fetch-Site` not `same-origin` / `none`), 415 if it isn't
+    `application/json`; logged once a minute per kind (review 2.1). `page()` sends `nosniff`, and for
+    Control and Settings `frame-ancestors 'self'` (the monitor page stays frameable).
 - `public/index.html`: monitor page. Rebuilt from the snapshot on every update.
 - `public/control.html`: control page. The table is built once and updated in place, so typing in
   a field isn't wiped by the 4×/s updates. Keep that property for any new inputs.
@@ -260,6 +264,8 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   switcher is an ATEM, so everything else runs without `node_modules`. A library update is a change
   to test like any other (mocks, then the real ATEM between shows).
 - Device names, labels and anything from devices go through `esc()` before going into HTML.
+- Every POST from a page sends `Content-Type: application/json` (the pages' `post()` helpers): the
+  server refuses anything else.
 - File-safe names use `safeName()`: anything outside `A–Z a–z 0–9 _ -` becomes `_`.
 - Name limits: exFAT volume 11 characters, HFS+ 27; TASCAM file-name user word 31; HyperDeck record
   prefix 64 (ours, `NAME_MAX`). A name that doesn't fit is refused (`clipName()`, `nameProblem()`),

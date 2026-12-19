@@ -2855,8 +2855,34 @@ const readBody = req => new Promise(res => {
   req.on('data', c => { if (b.length > 2e6) big = true; else b += c; });
   req.on('end', () => { if (big) return res({}); try { const j = JSON.parse(b || '{}'); res(isObj(j) ? j : {}); } catch { res({}); } });
 });
-const json = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
-const page = (res, f) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); fs.createReadStream(path.join(__dirname, 'public', f)).pipe(res); };
+const json = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(obj)); };
+// frame: false for Control and Settings, so another page can't show them inside itself with something
+// drawn over the buttons. The monitor page stays frameable (people put it in dashboards).
+const page = (res, f, frame = true) => {
+  const h = { 'Content-Type': 'text/html; charset=utf-8', 'X-Content-Type-Options': 'nosniff' };
+  if (!frame) Object.assign(h, { 'Content-Security-Policy': "frame-ancestors 'self'", 'X-Frame-Options': 'SAMEORIGIN' });
+  res.writeHead(200, h); fs.createReadStream(path.join(__dirname, 'public', f)).pipe(res);
+};
+// Every POST must be JSON, and must not come from another web site. A page on another site open in a
+// browser on the show network could otherwise press Record or Stop here without anyone seeing it:
+// browsers send Origin and Sec-Fetch-Site with a POST, and can't send a JSON one to another site
+// without the monitor's permission (which it never gives). Scripts (curl, Companion) send neither
+// header and keep working, as long as they send Content-Type: application/json.
+// [status, error] or null when the POST may go ahead.
+const postRefused = req => {
+  const h = req.headers, host = String(h.host || '').toLowerCase();
+  if (h.origin !== undefined) {
+    let from = '';
+    try { from = new URL(h.origin).host.toLowerCase(); } catch {}
+    if (!from || from !== host) return [403, `came from another web page (${String(h.origin).slice(0, 80)})`];
+  }
+  const site = h['sec-fetch-site'];
+  if (site !== undefined && site !== 'same-origin' && site !== 'none') return [403, `came from another web page (Sec-Fetch-Site: ${String(site).slice(0, 20)})`];
+  const type = String(h['content-type'] || '').split(';')[0].trim().toLowerCase();
+  if (type !== 'application/json') return [415, `wasn't sent as JSON (Content-Type: ${type.slice(0, 40) || 'none'})`];
+  return null;
+};
+const refusedLogged = new Map(); // what + where → when last logged, so a page sending many is logged once a minute
 const redirect = (res, to) => { res.writeHead(302, { Location: to }); res.end(); };
 const cleanText = (v, max) => String(v ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, max);
 
@@ -3050,6 +3076,18 @@ const server = http.createServer(async (req, res) => {
       clients.add(res); req.on('close', () => clients.delete(res)); return;
     }
     if (url === '/api/state') return json(res, 200, snapshot());
+    if (req.method === 'POST') {
+      const no = postRefused(req);
+      if (no) {
+        const key = `${url} ${no[1]} ${req.socket.remoteAddress}`, now = Date.now();
+        if (!(refusedLogged.get(key) > now - 60000)) {
+          if (refusedLogged.size > 200) refusedLogged.clear();
+          refusedLogged.set(key, now);
+          log(`REFUSED a POST to ${url} from ${req.socket.remoteAddress}: it ${no[1]}`);
+        }
+        return json(res, no[0], { error: no[0] === 403 ? 'Refused: commands are only taken from the monitor\'s own pages, or from a script' : 'Refused: send the request as JSON (Content-Type: application/json)' });
+      }
+    }
     const b = req.method === 'POST' ? await readBody(req) : {};
     const sr = await settingsRoute(req, res, url, u.searchParams, b);
     if (sr === 'sent') return;
@@ -3124,8 +3162,8 @@ const server = http.createServer(async (req, res) => {
     }
     // a fresh install has no devices yet: Monitor and Control send you to Settings until the first save
     if (url === '/' || url === '/index.html') return SETUP ? redirect(res, '/settings') : page(res, 'index.html');
-    if (url === '/control' || url === '/control.html') return SETUP ? redirect(res, '/settings') : page(res, 'control.html');
-    if (url === '/settings' || url === '/settings.html') return page(res, 'settings.html');
+    if (url === '/control' || url === '/control.html') return SETUP ? redirect(res, '/settings') : page(res, 'control.html', false);
+    if (url === '/settings' || url === '/settings.html') return page(res, 'settings.html', false);
     res.writeHead(404); res.end();
   } catch (e) { if (!res.headersSent) json(res, 400, { error: e.message }); else res.end(); }
 }).listen(LISTEN_PORT, () => {

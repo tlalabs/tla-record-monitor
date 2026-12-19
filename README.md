@@ -114,7 +114,7 @@ browser warns before you leave with unsaved changes. The live updates never over
 - **Switcher:** None, vMix, TSL or ATEM, with each one's settings and a live tally list (see
   **Switchers** under Edit decision list).
 - **Drive names:** how Format names the drives, one template for exFAT and one for HFS+ (below).
-- **Alarms:** low and critical media minutes, timecode-stalled seconds, start armed.
+- **Alarms:** low and critical media minutes, timecode-stalled seconds, the timecode check, start armed.
 - **Advanced:** poll interval, slow poll, timeout, HTTP port (used from the next start; the page
   says so), allow format.
 
@@ -233,7 +233,7 @@ Select devices with the checkboxes, or with All, None and one button for each gr
 1. On the Control page, set each **ISO deck's switcher source** (vMix input, TSL source or ATEM
    input; the list shows the names the switcher sends) in the Devices table. Leave line
    cut, graphics, delay and duplicate decks as "none". If two decks record the same camera,
-   map both; the first is used as the source and the others are listed in the log.
+   map both; the first one recording is used as the source and the others are listed in the log.
 2. Pick **Line TC from**: the deck recording the line cut is ideal. If it's left on
    *Computer time of day*, the PC's clock is used, which only matches if your decks are on
    time-of-day timecode and the PC's clock is accurate. If the line TC deck isn't reporting:
@@ -250,6 +250,9 @@ Select devices with the checkboxes, or with All, None and one button for each gr
    reporting]` or `[line TC from PC clock: HD 01 not reporting]`), with a `-- LINE TC` line at each
    change. Meanwhile the Control page shows a warning and those cuts' line TC in amber with a `*`,
    and the monitor's EDL pill turns amber: **EDL 42 · CHECK LINE TC**.
+
+   Logging started just after the monitor starts also waits (up to the same 5 seconds) for decks
+   still connecting, so their first cuts aren't logged as offline: **Waiting for decks**.
 3. Press **Start logging** before the show; press **Stop logging** after. Every program change
    on the switcher goes into the .txt immediately, and into the .edl as soon as the next cut gives it an
    out point. If the PC crashes, the .txt has every cut and the .edl has all but the shot on air.
@@ -377,8 +380,30 @@ reel name to match its deck (`HD01`…), or use the .txt log to find the shot by
 If ISO decks are not jam-synced to the same timecode as the line cut deck, use the ISO TC
 column, which is each deck's own timecode.
 
-If a deck mapped to the program camera isn't recording at the moment of a cut, the log
-marks it "(NOT RECORDING)". If the line TC deck isn't rolling, the log flags that too.
+**An ISO deck that isn't recording or reporting at a cut.** Each deck on the camera on air is one of:
+
+| At the cut | .txt | .edl |
+|---|---|---|
+| Recording | `HD 07` and its timecode | its reel at its timecode |
+| Off the network, but it was recording when it dropped off | `HD 07 (OFFLINE: TC counted on)` and its timecode counted on from its last reading | its reel at that timecode, with a comment `ISO TC COUNTED ON` |
+| Connected but stopped | `HD 07 (NOT RECORDING)`, no timecode | a gap: AX, clip name `CAM 2 - HD 07 NOT RECORDING` |
+| Off the network, nothing to count from (it was stopped, or hasn't reported in this log) | `HD 07 (OFFLINE)`, no timecode | a gap: AX, `CAM 2 - HD 07 OFFLINE` ("off the network, not checked") |
+
+Counting on works like line TC above: your decks all record the same generator timecode, so the count
+lands where the deck really recorded. The .txt has an `-- ISO TC` line the first time a deck is counted
+on, and another when it's back: "they match", or how far out it was, or that it came back stopped (so
+its counted cuts may not have been recorded: check them in the edit). A deck still gone when logging
+stops gets "counted on, not checked". Meanwhile the Control page shows **ISO TC COUNTED ON** and the
+counted timecode in amber with a `*`; a gap shows `HD 07 NOT RECORDING` in amber. If the line TC deck
+isn't rolling, the log flags that too.
+
+**Timecode check.** The decks are fed one timecode (a generator looped through them), so each
+recording HyperDeck should read what the line TC deck reads. If one is more than 10 frames out (a
+loop cable pulled, a deck on internal timecode), its tile turns amber with `TC +5 s 12 fr vs HD 01`,
+the Control page shows **TIMECODE CHECK** with both timecodes, and the .txt gets a `-- TC CHECK` line.
+Its cuts still use its own timecode, so the EDL conforms; what goes wrong is lining its clips up with
+the other decks by timecode in the edit. Fix the timecode feed. It needs a line TC deck chosen on the
+Control page, and can be switched off in Settings → Alarms → **Timecode check**.
 
 ## What the monitor shows
 
@@ -387,7 +412,7 @@ marks it "(NOT RECORDING)". If the line TC deck isn't rolling, the log flags tha
 | Red **● REC** badge | Recording, all good |
 | Red bar across the top, red **V3** tag | That deck's source is on program (**V** vMix input, **T** TSL source, **A** ATEM input) |
 | **Flashing amber** | Not recording, offline, or media critical (while armed) |
-| Amber outline | Media low, or timecode not advancing while in record |
+| Amber outline | Media low, timecode not advancing while in record, or the timecode check (**TC +5 s 12 fr vs HD 01**) |
 | Grey, faded | Bypassed |
 
 **Armed / Disarmed**: disarm during setup and breaks. **Bypass**: hover a tile.

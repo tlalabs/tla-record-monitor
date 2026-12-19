@@ -1,6 +1,6 @@
 # WPT Record Monitor — changes for v3
 
-Written for version 2.4. Now 3.0: items 1–5 are done in code, and every check still to do on the
+Written for version 2.4. Now 3.0: items 1–6 are done in code, and every check still to do on the
 real kit is in `REAL_KIT_CHECKS.md`. Items are in priority order. Each has the problem, the change, and
 how to check it's done.
 
@@ -371,6 +371,71 @@ without a switcher.
 > open, aren't blocked, land in the right folders, and the Startup one starts the monitor at sign-in);
 > closing the window with its X; a 31-character name on the real TASCAM; a line TC deck unplugged for
 > 10 s while recording. All in `REAL_KIT_CHECKS.md`, with the v2 checks above.
+
+---
+
+## 6. ISO decks not reporting or not recording at a cut (added after item 5)
+
+Since v2.4, a deck mapped to the camera on air that wasn't reporting at a cut got its reel in the .edl
+with the line timecode (or the timeline position) as its source timecode, and the .txt called it
+"NOT RECORDING" even if it was still recording. A connected deck that was stopped got its reel at
+whatever timecode it was parked on. Either can link the wrong footage in the edit, or none, with nothing
+in the .edl to say so.
+
+The kit: HD 01 is fed timecode from a generator, looped through to each deck in turn, and HD 01 is the
+line TC deck. So the decks should all read the same timecode, but only while every link holds.
+
+> **Decisions:** (1) a deck that's connected but stopped is a gap in the .edl (AX) naming it; (2) a deck
+> off the network with nothing to count from is a gap too, marked "offline, not checked"; (3) a
+> timecode check of every recording deck against the line TC deck, a Settings switch, on by default;
+> (4) the version stays 3.0.
+>
+> **Done in code.**
+> - **Each deck on air at a cut is one of:** recording (its timecode, as before); **off the network
+>   while recording** (it was recording at its last reading, in this log): its timecode is counted on
+>   from that reading, as line TC is (item 5f), marked `HD 07 (OFFLINE: TC counted on)` in the .txt and
+>   with an `ISO TC COUNTED ON` comment in the .edl; **connected but stopped**: `HD 07 (NOT RECORDING)`;
+>   **off the network with nothing to count from** (stopped when it dropped, or no reading in this
+>   log): `HD 07 (OFFLINE)`.
+> - **The reel** is the first deck on air that was recording or counted on (a second deck on the same
+>   camera now takes over if the first isn't recording). With none, the event is a gap: AX, clip name
+>   `CAM 2 - HD 07 NOT RECORDING` (or `OFFLINE`), comment `(no ISO: HD 07 was not recording)` /
+>   `(no ISO: HD 07 was off the network, not checked)`. Line TC or the timeline position is never used
+>   as a deck's source timecode any more, so a fixed timeline start and midnight no longer matter here.
+> - **`-- ISO TC` lines in the .txt:** the first cut to a deck being counted on ("its timecode is counted
+>   on from its last reading (11:00:06:26 at 20:38:07)"); when it's back, whether its timecode matched
+>   the count ("they match", or how far out), or that it came back stopped (its counted cuts may not
+>   have been recorded); at Stop, any deck still gone ("counted on, not checked").
+> - **Start of logging:** cuts wait up to 5 s for decks still connecting after the monitor started (as
+>   for the line TC deck), so they aren't logged as OFFLINE while connecting. A deck that's really off
+>   (refused, timed out) doesn't hold anything up.
+> - **Control page:** a counted cut's deck timecode in amber with a `*`; a gap says `HD 07 NOT
+>   RECORDING` / `OFFLINE` in amber; an **ISO TC COUNTED ON** box while a deck is being counted on.
+>   While logging waits for decks: **WAITING FOR DECKS** (the monitor's EDL pill says the same).
+> - **Timecode check:** every second, each recording HyperDeck is compared with the line TC deck (both
+>   recording, same frame mode). More than 10 frames apart twice running: its tile turns amber with
+>   `TC +5 s 12 fr vs HD 01`, the Control page shows a **TIMECODE CHECK** box with both timecodes, and the
+>   .txt gets a `-- TC CHECK` line (when it goes out, if it moves, and when it matches again; and at the
+>   start of a log for a deck already out). Settings → Alarms → **Timecode check** (`warnings.tcCheck`,
+>   on by default; it changes while logging). The 10 frames is to be confirmed against how much real
+>   HyperDecks' reported timecode jitters.
+> - `tools/check-edl.js` knows the gap events and the counted cuts, and still reads logs from before.
+> - Mocks: `MOCKDROP 8000 STOP` (the deck also stops recording while it's gone) and `MOCKTC <tc>`
+>   (jump a deck's timecode).
+>
+> Tested against the mocks, on Node 22 and 18.15: a deck dropping off while recording and back
+> (counted on, matched to the frame), dropping off and stopping (back stopped: the warning line),
+> stopped (gap), off while stopped (gap), a box with one camera counted on (the other's reel, the
+> counted one in the comment), Stop while a deck is gone, logging started as the server starts (waits
+> for the decks, no cut logged OFFLINE); the timecode check (30 s out, back, 6 frames within, switched
+> off and on in Settings, the line TC deck stopped); the pages in a browser; `check-edl` on each log;
+> the full regression.
+>
+> Still to check on the real kit, between shows: an ISO deck's network cable unplugged for 10 s while
+> it's recording and on air (counted on, "they match" when it's back, and the shot conforms in the
+> edit); what a stopped HyperDeck reports as timecode; the timecode check with one deck's timecode
+> cable pulled mid-chain, and how far apart real decks' readings drift with the loop intact. All in
+> `REAL_KIT_CHECKS.md`.
 
 ---
 

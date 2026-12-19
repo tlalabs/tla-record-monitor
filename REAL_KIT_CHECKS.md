@@ -9,7 +9,7 @@ Work through it top to bottom: each part builds on the one before. Tick each box
 odd next to it. Commands are typed in a command prompt in the monitor's folder (open the folder in
 File Explorer, click the address bar, type `cmd`, press Enter).
 
-Covers v3 items 1–5 (`NEXT_VERSION.md`) and the checks still open from v2.
+Covers v3 items 1–6 (`NEXT_VERSION.md`) and the checks still open from v2.
 
 ---
 
@@ -103,7 +103,33 @@ Note the line TC deck's timecode mode (time of day, free run, or record run): __
 - [ ] `node tools\check-edl.js edl` says **all checks passed**, and the .edl imports with no gap or
       jump at the dropout.
 
-## 7. TSL switcher: Carbonite, Ultrix (item 4)
+## 7. An ISO deck that isn't reporting or recording, and the timecode check (item 6)
+
+Use a deck that isn't the line TC deck (HD 02 here). Line TC from HD 01 on the Control page. All
+decks recording, the switcher cutting, logging started.
+
+- [ ] Timecode check with the loop intact: no deck tile shows **TC … vs HD 01** for a few minutes of
+      recording. If one does now and then, note how far out it says: ________ (the margin is 10 frames).
+- [ ] Unplug HD 02's network cable for about 10 seconds while it's recording, and cut to its camera
+      while it's out. The Control page shows **ISO TC COUNTED ON: HD 02 NOT REPORTING** and that cut's
+      timecode in amber with a `*`.
+- [ ] Plug it back in. The box goes, and the .txt has an `-- ISO TC` line saying HD 02's timecode
+      matched the count ("they match"). If it says how far out instead, note it: ________
+- [ ] Stop HD 02 (Control page, Stop on HD 02 only) and cut to its camera. The cut says
+      **HD 02 NOT RECORDING** in amber. Note the timecode HD 02's tile shows while stopped: ________
+      (does it freeze, keep running with the generator, or jump back?)
+- [ ] Record on HD 02 again. Pull the timecode cable going **into** HD 02 (mid-chain). Within a few
+      seconds, HD 02 and every deck after it in the loop that loses timecode show **TC … vs HD 01**,
+      the Control page shows **TIMECODE CHECK**, and the .txt gets a `-- TC CHECK` line. (If nothing
+      changes, note how the HyperDecks behave without timecode in: ________)
+- [ ] Plug it back in: the warnings go, and the .txt says each deck "matches HD 01 (line TC) again".
+- [ ] Stop logging. `node tools\check-edl.js edl` says **all checks passed**, and lists the gap
+      event(s) and the counted cut(s).
+- [ ] Import the .edl into the edit: the counted cut relinks to HD 02's clip at the right frame, and
+      the NOT RECORDING cut comes in as a gap named `CAM 2 - HD 02 NOT RECORDING` (or however the
+      camera is named).
+
+## 8. TSL switcher: Carbonite, Ultrix (item 4)
 
 - [ ] Settings → Switcher → TSL. Test says tally is arriving (if not: Windows Firewall, and the
       switcher's TSL output address and port).
@@ -113,7 +139,7 @@ Note the line TC deck's timecode mode (time of day, free run, or record run): __
       a dissolve and a box included. Keep the capture from the `captures` folder.
 - [ ] Ultrix: the routed tally through **Only from**.
 
-## 8. Blackmagic ATEM (item 4a)
+## 9. Blackmagic ATEM (item 4a)
 
 - [ ] Settings → Switcher → ATEM. Test reports the model and what's on program. Note the model and
       firmware: ________ (re-test after any ATEM update)

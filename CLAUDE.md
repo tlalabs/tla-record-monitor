@@ -68,7 +68,9 @@ DCK07_LOAD3` + Enter renames deck 7's USB drive (a drive from another load). A t
 `MOCKNAME DCK07_LOAD3` or `MOCKNAME slot 1 <name>` to the deck's port, and `MOCKCUT 10` to make that
 deck keep only 10 characters of the names it formats (read-back test; `MOCKCUT 0` turns it off).
 `deck 1 drop` + Enter takes mock deck 1 off the network (it keeps recording) until `deck 1 up`; a test
-script sends `MOCKDROP 8000` to the deck's port instead (back after 8 s). That's the line TC dropout test.
+script sends `MOCKDROP 8000` to the deck's port instead (back after 8 s). That's the line TC dropout test
+(and the ISO one: `MOCKDROP 8000 STOP` also stops it recording while it's gone). `MOCKTC 12:00:00:00` to a
+deck's port jumps its timecode there (the timecode check).
 
 Besides the decks in `mock-config.json` (HyperDecks 19901 current firmware, 19902 older firmware,
 TASCAM 19923, vMix 18099), the mocks run spares for Settings tests: HyperDeck 19903, a second TASCAM
@@ -114,7 +116,8 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   - timecode math (`tcToFrames` / `framesToTc`, NDF and DF)
   - `Device` base class: state, alarm levels (`snapshot()`), timecode extrapolation (`tcAt()`),
     and for line TC `tcCountOn()` (counted on from the last reading after a dropout; `_tcRolling` is
-    whether it was recording then) and `_tcFresh` (a reading has come in since it last came online)
+    whether it was recording then), `_tcFresh` (a reading has come in since it last came online) and
+    `_settled` (it has reported, or failed to connect, since the monitor started)
   - `TcpDevice`: reconnect with backoff, watchdog, connect timeout
   - `HyperDeck`: Ethernet protocol on TCP 9993. Every command goes into a FIFO and each reply
     below 500 answers the oldest command that can accept it (5xx are unsolicited). Polls are dropped
@@ -172,7 +175,17 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     `lineCheck()` (each cut, and every 250 ms) writes a `-- LINE TC` line when the source changes;
     `lineInfo()` is the warning for the pages. `start()` with the chosen deck not reporting holds cuts,
     notes and box upgrades (`hold()`) for up to `LINE_WAIT_MS` (5 s), then `release()` replays them
-    stamped at their own moments; `stop()` releases first.
+    stamped at their own moments; `stop()` releases first. The same wait covers mapped decks not yet
+    `_settled` (`waitingFor()`).
+    ISO decks (item 6): `deckAt()` gives each deck on air a state at the cut (`ISO_TAG`): `rec`, `count`
+    (stopped reporting while recording, in this log: `tcCountOn()`), `stopped`, `offline`, `notc`.
+    `primeDeck()` is the first `rec` or `count` deck: the reel and source TC. With none the event is a
+    gap (AX) naming the decks (`ISO_WHY`); a deck's source TC never comes from line TC. `isoNote()` /
+    `isoCheck()` / `isoGone` write the `-- ISO TC` lines (counted on from …, back and matched or not,
+    back stopped, still gone at Stop).
+  - `tcCheck` (item 6): every second, each recording HyperDeck against the line TC deck; more than
+    `TC_CHECK_FRAMES` (10) apart twice running sets `_tcOff` (tile issue `TC +5 s 12 fr vs HD 01`,
+    `tcCheck.info()` for the Control page, `-- TC CHECK` lines while logging). `warnings.tcCheck`.
   - `edlShows()` / `zipFiles()`: the EDL file list grouped by show, and its .zip download (deflate
     from Node's own zlib).
   - `Sim` / `SimVMix` / `SimTsl` / `SimAtem`: demo-mode simulators (demo drives are named from the
@@ -213,7 +226,7 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   a field isn't wiped by the 4×/s updates. Keep that property for any new inputs.
 - `public/settings.html`: settings page. Edits live only on the page (`form`) until Save; the 4×/s
   updates only touch status cells, and the 10 s refresh skips while anything is unsaved or focused.
-- `REAL_KIT_CHECKS.md`: the between-shows checklist for the real kit (items 1–5 and the v2 checks).
+- `REAL_KIT_CHECKS.md`: the between-shows checklist for the real kit (items 1–6 and the v2 checks).
   Add to it whenever something can only be confirmed on real hardware.
 - `config.example.json`: config template (`configVersion: 3`). The user's real `config.json` is not in git.
   Since v3 it also holds deck names, source labels (`label`), switcher mapping (`vmixInput`,
@@ -291,6 +304,9 @@ hardware. Treat these as open questions, and use `--debug` captures from the rea
 - Line TC (item 5): the wait at start and counting on through a dropout were tested with mock decks
   that keep recording while off the network. Open: the same on a real deck (unplug its cable), and
   how a real deck's timecode compares with the count when it's back.
+- ISO decks (item 6): the same for an ISO deck on air; what timecode a stopped HyperDeck reports; for
+  the timecode check, how far apart real decks on one looped timecode read (the 10-frame margin), and
+  that a pulled timecode cable mid-chain shows up.
 
 Confirmed on the real kit: the HyperDecks connect and report status; the TASCAM originally
 disconnected repeatedly (fixed in v2.1 by the login sequence above, but not yet re-confirmed).
@@ -305,5 +321,6 @@ between shows) are still open. Item 3 (drive names, load check) is done in code;
 Item 4 (EDL from vMix, TSL or ATEM) is done in code; its real-kit checks (a Carbonite capture against
 the operator's cut list, and a test show on a real ATEM alongside Software Control and Companion)
 are still open. Item 5 (version, name limits, Windows shortcuts, Stop + EDL wording, line TC when
-its deck isn't reporting) is done in code. Every check still open on the real kit, for all five
-items and from v2, is in `REAL_KIT_CHECKS.md`.
+its deck isn't reporting) is done in code. Item 6 (ISO decks not reporting or not recording at a cut,
+and the timecode check) is done in code. Every check still open on the real kit, for all six items and
+from v2, is in `REAL_KIT_CHECKS.md`.

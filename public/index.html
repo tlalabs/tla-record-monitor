@@ -77,7 +77,7 @@
   .bypass-btn { position: absolute; right: 8px; bottom: 7px; font: 700 9px var(--sans); letter-spacing: .12em; text-transform: uppercase; background: none; border: 0; color: var(--dim); cursor: pointer; opacity: 0; padding: 2px; }
   .tile:hover .bypass-btn { opacity: 1; }
 
-  /* program tally: the deck feeding vMix program */
+  /* program tally: the deck feeding the switcher's program */
   .tile.pgm::after { content: "PGM"; position: absolute; left: 0; right: 0; top: 0; height: 4px; background: var(--rec); font-size: 0; }
   .tile.pgm { border-color: #7a1a20; }
   .tile.pgm .vin { background: var(--rec); border-color: var(--rec); color: #fff; }
@@ -142,17 +142,17 @@ const fmtRem = s => {
 };
 const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-let vtitles = {};
-const vtitle = n => n ? (vtitles[n] || `vMix ${n}`) : '';
+let vtitles = {}, swLetter = 'V', swWord = 'vMix input';
+const vtitle = n => n != null ? (vtitles[n] || `${swWord} ${n}`) : '';
 function tileHtml(d, W, pgm) {
-  const onPgm = pgm && d.vmixInput === pgm;
+  const onPgm = d.src != null && pgm.includes(d.src);
   const cls = ['tile', d.level, d.recording && d.online ? 'rec' : '', !d.online ? 'offline' : '', onPgm ? 'pgm' : ''].join(' ');
   const remCls = d.remainingSec == null ? '' : d.remainingSec / 60 < W.criticalRemainingMinutes ? 'crit' : d.remainingSec / 60 < W.lowRemainingMinutes ? 'low' : '';
   const issues = d.bypassed ? 'BYPASSED' : d.issues.join(' · ');
   const sub = !d.online ? (d.error || 'no connection') : (d.detail || d.model || '');
   return `<div class="${cls}" data-id="${esc(d.id)}">
-    <div class="top"><span class="name"><span class="nt" title="${esc(d.name)}">${esc(d.name)}</span>${d.vmixInput ? `<span class="vin" title="vMix input">V${d.vmixInput}</span>` : ''}</span><span class="badge">${esc(d.stateLabel)}</span></div>
-    <div class="src${d.label ? '' : ' from-vmix'}">${esc(d.label || vtitle(d.vmixInput))}</div>
+    <div class="top"><span class="name"><span class="nt" title="${esc(d.name)}">${esc(d.name)}</span>${d.src != null ? `<span class="vin" title="${esc(swWord)}">${swLetter}${d.src}</span>` : ''}</span><span class="badge">${esc(d.stateLabel)}</span></div>
+    <div class="src${d.label ? '' : ' from-vmix'}">${esc(d.label || vtitle(d.src))}</div>
     <div class="tc">${esc(d.timecode || '--:--:--:--')}</div>
     <div class="row"><span><span class="lbl">Remain</span> <span class="rem ${remCls}">${fmtRem(d.remainingSec)}</span></span><span>${esc(d.remainingNote)}</span></div>
     <div class="detail">${esc(d.host)}${sub ? ' · ' + esc(sub) : ''}</div>
@@ -168,12 +168,13 @@ function render(s) {
   $('demo').hidden = !s.demo;
   const arm = $('arm'); arm.textContent = s.armed ? 'Armed' : 'Disarmed'; arm.classList.toggle('on', s.armed);
 
-  const v = s.vmix, pg = $('pgm');
-  vtitles = Object.fromEntries((v.inputs || []).map(i => [i.n, i.title]));
+  const v = s.sw, pg = $('pgm');
+  vtitles = Object.fromEntries((v.sources || []).map(i => [i.id, i.name]));
+  swLetter = { vmix: 'V', tsl: 'T', atem: 'A' }[v.type] || ''; swWord = v.word || '';
   pg.hidden = !v.configured;
   if (v.configured) {
-    if (!v.online) { pg.className = 'pill bad'; pg.textContent = 'vMix OFFLINE'; }
-    else { pg.className = 'pill pgm'; pg.innerHTML = `PGM <b>${esc(v.program ?? '—')}</b> ${esc(v.programTitle || '')}`; }
+    if (!v.online) { pg.className = 'pill bad'; pg.textContent = v.type === 'tsl' ? 'TSL: NO TALLY' : `${v.label} OFFLINE`; pg.title = v.error || ''; }
+    else { pg.className = 'pill pgm'; pg.innerHTML = `PGM <b>${esc(v.program.length ? v.program.join('+') : '—')}</b> ${esc(v.programTitle || '')}`; pg.title = ''; }
   }
   const e = $('edl'), bad = s.edl.saveError;
   e.hidden = !s.edl.active && !bad; e.className = 'pill' + (bad ? ' edl-bad' : s.edl.active ? ' edl-on' : '');
@@ -190,7 +191,7 @@ function render(s) {
   const groups = {};
   s.devices.forEach(d => (groups[d.group || 'Devices'] ||= []).push(d));
   if (!s.devices.length) { $('main').innerHTML = '<div class="group-h">No devices yet: add them on the <a href="/settings" style="color:inherit">Settings</a> page.</div>'; return; }
-  const pgm = v.configured && v.online ? v.program : null;
+  const pgm = v.configured && v.online ? v.program : [];
   $('main').innerHTML = Object.entries(groups).map(([g, list]) =>
     `<div class="group-h">${esc(g)} · ${list.length}</div><div class="grid ${esc(g.toLowerCase())}">${list.map(d => tileHtml(d, s.warnings, pgm)).join('')}</div>`).join('');
 }

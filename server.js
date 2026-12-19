@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // WPT Record Monitor — monitors and controls HyperDecks, a TASCAM DA-6400 and
-// REAPER, follows vMix program tally, and writes an edit decision list.
+// REAPER, follows the switcher's program tally (vMix), and writes an edit decision list.
 // No dependencies: Node 18.15+.
 //
 //   node server.js                 use ./config.json (if there isn't one yet, set up on the Settings page)
 //   node server.js my-show.json    use another config
 //   node server.js --demo          simulated devices + simulated vMix (writes nothing to disk)
-//   node server.js --debug         also print raw TASCAM / vMix traffic
+//   node server.js --debug         also print raw TASCAM / switcher traffic, and save the switcher's
+//                                  tally to captures/ (replay it with tools/replay-tally.js)
 
 'use strict';
 const net = require('net');
@@ -46,12 +47,13 @@ const sha = s => crypto.createHash('sha256').update(s).digest('hex');
 const writeAtomic = (file, text) => { const tmp = file + '.tmp'; fs.writeFileSync(tmp, text); fs.renameSync(tmp, file); };
 
 // ---------- settings: defaults, checks, and the config.json layout ----------
-// config.json holds the whole show setup, including each device's name, source label and vMix input.
+// config.json holds the whole show setup, including each device's name, source label and switcher source.
 // runtime-state.json holds operating state: armed, bypass, clip names, line TC deck and offset.
 const DEFAULTS = {
   title: 'RECORD MONITOR', showName: 'WPT', httpPort: 3000, pollMs: 250, slowPollMs: 5000, timeoutMs: 4000,
   startArmed: true, allowFormat: true,
   warnings: { lowRemainingMinutes: 30, criticalRemainingMinutes: 10, staleTimecodeSeconds: 3 },
+  switcher: { type: 'vmix' },
   vmix: { host: '', port: 8099 },
   edl: { fps: 29.97, dropFrame: null, folder: 'edl', splitAt999: false, recordStart: null },
   drives: { exfat: 'DCK{drive}_LOAD{load}', hfs: 'Deck{drive}_Load{load}' },
@@ -61,6 +63,11 @@ const DEVICE_TYPES = {
   tascam: { label: 'TASCAM DA-6400', port: 23, group: 'Audio', fields: { password: 'DA-6400' } },
   reaper: { label: 'REAPER', port: 8080, group: 'Audio', fields: { username: '', password: '', recordPath: '', channels: 64, sampleRate: 48000, bitDepth: 24, fps: 30 } },
 };
+// the switchers the EDL can follow, and the device field that maps a deck to each one's sources
+const SW_TYPES = { none: 'None', vmix: 'vMix' };
+const SRC_FIELD = { vmix: 'vmixInput' };
+const SRC_WORD = { vmix: 'vMix input' };
+const SRC_RANGE = { vmixInput: [1, 1000] };
 const FPS_LIST = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
 const SAMPLE_RATES = [44100, 48000, 88200, 96000, 176400, 192000];
 const TC_RE = /^\d\d[:;]\d\d[:;]\d\d[:;]\d\d$/;
@@ -73,7 +80,9 @@ function normalize(raw) {
   delete c.configVersion;
   for (const k of Object.keys(DEFAULTS)) if (!isObj(DEFAULTS[k]) && c[k] === undefined) c[k] = DEFAULTS[k];
   for (const k of NUMERIC) c[k] = numify(c[k]);
-  for (const k of ['warnings', 'vmix', 'edl', 'drives']) c[k] = Object.assign({}, DEFAULTS[k], isObj(c[k]) ? c[k] : {});
+  // a config from before the switcher setting: vMix if it has a vMix address (or nothing yet: a fresh install starts on vMix)
+  if (!isObj(c.switcher)) c.switcher = { type: (isObj(c.vmix) && c.vmix.host) || !(Array.isArray(c.devices) && c.devices.length) ? 'vmix' : 'none' };
+  for (const k of ['warnings', 'switcher', 'vmix', 'edl', 'drives']) c[k] = Object.assign({}, DEFAULTS[k], isObj(c[k]) ? c[k] : {});
   for (const k of Object.keys(c.warnings)) c.warnings[k] = numify(c.warnings[k]);
   c.vmix.port = numify(c.vmix.port); if (c.vmix.host == null) c.vmix.host = '';
   c.edl.fps = numify(c.edl.fps);
@@ -81,9 +90,10 @@ function normalize(raw) {
   c.devices = (Array.isArray(c.devices) ? c.devices : []).filter(isObj).map(d => {
     const t = DEVICE_TYPES[d.type] || { port: '', group: '', fields: {} };
     const o = Object.assign({ id: '', name: '', type: d.type, host: '', port: t.port, group: t.group }, clone(t.fields), d);
-    for (const k of ['port', 'vmixInput', 'channels', 'sampleRate', 'bitDepth', 'fps']) if (k in o) o[k] = numify(o[k]);
+    for (const k of ['port', 'channels', 'sampleRate', 'bitDepth', 'fps', ...Object.values(SRC_FIELD)]) if (k in o) o[k] = numify(o[k]);
     if (o.label == null) o.label = '';
     if (!o.vmixInput) o.vmixInput = null;
+    for (const f of Object.values(SRC_FIELD)) if (o[f] === undefined || o[f] === '') o[f] = null; // a TSL source can be 0
     return o;
   });
   fillDriveIds(c.devices);
@@ -108,13 +118,14 @@ function fillDriveIds(devs) {
 // the config.json layout: known settings first, in a fixed order, then anything else that was in the file
 function serialize(c) {
   const out = { configVersion: 3 };
-  for (const k of ['title', 'showName', 'httpPort', 'pollMs', 'slowPollMs', 'timeoutMs', 'startArmed', 'allowFormat', 'pin', 'warnings', 'vmix', 'edl', 'drives'])
+  for (const k of ['title', 'showName', 'httpPort', 'pollMs', 'slowPollMs', 'timeoutMs', 'startArmed', 'allowFormat', 'pin', 'warnings', 'switcher', 'vmix', 'edl', 'drives'])
     if (c[k] !== undefined) out[k] = c[k];
   for (const k of Object.keys(c)) if (!(k in out) && k !== 'devices') out[k] = c[k];
   out.devices = (c.devices || []).map(d => {
     const o = {};
-    for (const k of ['id', 'name', 'type', 'host', 'port', 'group', 'driveId', 'label', 'vmixInput']) if (d[k] !== undefined && d[k] !== null && !(k === 'label' && d[k] === '')) o[k] = d[k];
-    for (const k of Object.keys(d)) if (!(k in o) && !['label', 'vmixInput'].includes(k)) o[k] = d[k];
+    const src = Object.values(SRC_FIELD);
+    for (const k of ['id', 'name', 'type', 'host', 'port', 'group', 'driveId', 'label', ...src]) if (d[k] !== undefined && d[k] !== null && !(k === 'label' && d[k] === '')) o[k] = d[k];
+    for (const k of Object.keys(d)) if (!(k in o) && !['label', ...src].includes(k)) o[k] = d[k];
     return o;
   });
   return out;
@@ -181,6 +192,7 @@ function validate(c) {
   if (!num(w.criticalRemainingMinutes, 0, 1440)) bad(['warnings', 'criticalRemainingMinutes'], 'Critical media: 0 to 1440 minutes');
   else if (lowOk && w.criticalRemainingMinutes > w.lowRemainingMinutes) bad(['warnings', 'criticalRemainingMinutes'], 'Critical media must be no more than low media');
   if (!num(w.staleTimecodeSeconds, 1, 60)) bad(['warnings', 'staleTimecodeSeconds'], 'Timecode stalled: 1 to 60 seconds');
+  if (!SW_TYPES[c.switcher.type]) bad(['switcher', 'type'], `Switcher: one of ${Object.values(SW_TYPES).join(', ')}`);
   const v = c.vmix;
   if (typeof v.host !== 'string' || (v.host !== '' && !validHost(v.host))) bad(['vmix', 'host'], `vMix IP address "${v.host}" isn't valid`);
   if (v.host && !int(v.port, 1, 65535)) bad(['vmix', 'port'], 'vMix port: 1 to 65535');
@@ -208,7 +220,10 @@ function validate(c) {
     }
     if (!str(d.group, 24)) bad(P('group'), `${who}: group up to 24 characters`);
     if (!str(d.label, 32)) bad(P('label'), `${who}: source label up to 32 characters`);
-    if (d.vmixInput !== null && !int(d.vmixInput, 1, 1000)) bad(P('vmixInput'), `${who}: vMix input 1 to 1000, or none`);
+    for (const [t, f] of Object.entries(SRC_FIELD)) {
+      const [lo, hi] = SRC_RANGE[f];
+      if (d[f] !== null && !int(d[f], lo, hi)) bad(P(f), `${who}: ${SRC_WORD[t]} ${lo} to ${hi}, or none`);
+    }
     if (d.type === 'hyperdeck') {
       if (typeof d.driveId !== 'string' || !/^[A-Za-z0-9]{1,4}$/.test(d.driveId)) bad(P('driveId'), `${who}: drive ID must be 1 to 4 letters or numbers`);
       else if (driveIds.has(d.driveId.toLowerCase())) bad(P('driveId'), `${who}: drive ID "${d.driveId}" is also ${driveIds.get(d.driveId.toLowerCase())}'s`);
@@ -381,6 +396,8 @@ class Device {
     const s = Object.assign({}, this.s);
     s.bypassed = !!runtime.bypass[s.id];
     s.vmixInput = this.c.vmixInput || null;
+    const f = srcField();
+    s.src = f && this.c[f] != null ? this.c[f] : null; // the switcher source this deck records
     s.prefix = runtime.prefix[s.id] || '';
     s.label = this.c.label || '';
     if (this.c.type === 'hyperdeck') s.driveId = this.c.driveId;
@@ -850,9 +867,51 @@ class Reaper extends Device {
   }
 }
 
+// ---------- switchers: what's on program, for the EDL ----------
+// Every switcher type reports the same thing: the picture on program (one source, or several in a
+// box), as switcher source IDs and names. setPicture() hands a change to the EDL; nothing that can
+// throw runs on that path. The live tally list (Settings → Switcher) shows each source's lamps and
+// the last 30 changes, so mapping a new switcher takes minutes.
+const srcField = () => SRC_FIELD[cfg.switcher.type] || null;
+const picKey = p => p ? p.ids.join('+') : '';
+const SwitcherBase = Base => class extends Base {
+  initSw(kind) { this.kind = kind; this.pic = null; this.changes = []; this.lamps = {}; }
+  setPicture(pic, at = Date.now()) {
+    if (!pic || !pic.ids.length || picKey(pic) === picKey(this.pic)) return;
+    this.pic = pic;
+    try { edl.onPicture(pic, at); } catch (e) { log(`EDL: error logging the cut to ${pic.ids.join('+')}: ${e.message}`); } // never stop the server
+  }
+  // a source's tally lamps changed (for the live tally list); text is what changed, e.g. "PGM on"
+  lamp(id, pgm, pvw, at = Date.now()) {
+    const l = this.lamps[id] || (this.lamps[id] = { pgm: false, pvw: false, at: 0 });
+    const what = [];
+    if (pgm !== l.pgm) what.push(pgm ? 'PGM on' : 'PGM off');
+    if (pvw !== l.pvw) what.push(pvw ? 'PVW on' : 'PVW off');
+    if (!what.length) return;
+    Object.assign(l, { pgm, pvw, at });
+    this.changes.unshift({ at, id: +id, name: this.nameOf(id), text: what.join(', ') });
+    if (this.changes.length > 30) this.changes.length = 30;
+  }
+  nameOf(id) { return String(id); }
+  carry(o) { this.pic = o.pic; this.lamps = o.lamps; this.changes = o.changes; } // the same switcher at a new address
+  reconfig() {}                                                                  // settings that don't need a new connection
+  swInfo(extra) {
+    const ids = new Set([...Object.keys(this.names || {}), ...Object.keys(this.lamps)].map(Number));
+    return Object.assign({
+      type: this.kind, label: SW_TYPES[this.kind], configured: true, online: !!this.s.online, error: this.s.error || '',
+      program: this.pic ? this.pic.ids : [], programTitle: this.pic ? this.pic.names.join(' + ') : '',
+      sources: [...ids].sort((a, b) => a - b).map(id => { const l = this.lamps[id] || {}; return { id, name: this.nameOf(id), pgm: !!l.pgm, pvw: !!l.pvw, at: l.at || 0 }; }),
+      changes: this.changes, range: SRC_RANGE[SRC_FIELD[this.kind]], field: SRC_FIELD[this.kind], word: SRC_WORD[this.kind],
+    }, extra);
+  }
+};
+
 // ---------- vMix TCP API (port 8099): program tally ----------
-class VMix extends TcpDevice {
-  constructor(c) { super(Object.assign({ id: 'vmix', name: 'vMix', port: 8099 }, c)); this.program = null; this.inputs = {}; this.tally = ''; }
+class VMix extends SwitcherBase(TcpDevice) {
+  constructor(c) { super(Object.assign({ id: 'vmix', name: 'vMix', port: 8099 }, c)); this.initSw('vmix'); this.program = null; this.inputs = {}; this.tally = ''; }
+  get names() { return this.inputs; }
+  carry(o) { super.carry(o); this.program = o.program; this.inputs = o.inputs; this.tally = o.tally; this.version = o.version; this.edition = o.edition; }
+  reconfig(c) { if (!DEMO) this.c = Object.assign({ id: 'vmix', name: 'vMix' }, c.vmix); }
   onConnect() {
     this.bbuf = Buffer.alloc(0); this.xmlLen = 0;
     this.set({ online: true, error: '' }); log('vMix: online');
@@ -873,10 +932,15 @@ class VMix extends TcpDevice {
       if (DEBUG && !/^XMLTEXT OK \d+$/.test(line)) log('vMix <<', line);
       const m = line.match(/^XML (\d+)$/); if (m) { this.xmlLen = +m[1]; continue; }
       let a;
-      if ((a = line.match(/^TALLY OK (\d*)/))) this.tally = a[1];
-      else if ((a = line.match(/^ACTS OK Input (\d+) 1/))) this.setProgram(+a[1]);
-      else if ((a = line.match(/^XMLTEXT OK (\d+)$/))) this.setProgram(+a[1]);
+      if ((a = line.match(/^TALLY OK (\d*)/))) { this.tally = a[1]; capture.add('vmix', { line }); this.lampsFromTally(); }
+      else if ((a = line.match(/^ACTS OK Input (\d+) 1/))) { capture.add('vmix', { line }); this.setProgram(+a[1]); }
+      else if ((a = line.match(/^XMLTEXT OK (\d+)$/))) { if (+a[1] !== this.program) capture.add('vmix', { line }); this.setProgram(+a[1]); }
     }
+  }
+  // TALLY OK 0120…: one digit per input, 1 = program, 2 = preview
+  lampsFromTally() {
+    const t = this.tally, at = Date.now();
+    for (let i = 0; i < t.length; i++) if (t[i] !== '0' || this.lamps[i + 1]) this.lamp(i + 1, t[i] === '1', t[i] === '2', at);
   }
   onXml(x) {
     const dec = s => s.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
@@ -885,7 +949,10 @@ class VMix extends TcpDevice {
       const n = tag.match(/\snumber="(\d+)"/), t = tag.match(/\stitle="([^"]*)"/);
       if (n) inputs[n[1]] = t ? dec(t[1]) : `Input ${n[1]}`;
     }
-    if (Object.keys(inputs).length) this.inputs = inputs;
+    if (Object.keys(inputs).length) {
+      if (JSON.stringify(inputs) !== JSON.stringify(this.inputs)) capture.add('vmix-names', { names: inputs });
+      this.inputs = inputs;
+    }
     const ver = x.match(/<version>([^<]*)<\/version>/), ed = x.match(/<edition>([^<]*)<\/edition>/);
     if (ver) this.version = ver[1];
     if (ed) this.edition = ed[1];
@@ -894,17 +961,50 @@ class VMix extends TcpDevice {
   setProgram(n, at = Date.now()) {
     if (!n || n === this.program) return;
     this.program = n;
-    try { edl.onCut(n, at); } catch (e) { log(`EDL: error logging the cut to vMix ${n}: ${e.message}`); } // never stop the server
+    this.setPicture({ ids: [n], names: [this.title(n)] }, at);
   }
   title(n) { return this.inputs[n] || (n ? `Input ${n}` : ''); }
+  nameOf(n) { return this.title(n); }
   info() {
-    return {
-      configured: true, online: this.s.online, error: this.s.error, host: this.c.host, version: this.version || '', edition: this.edition || '',
-      program: this.program, programTitle: this.title(this.program), tally: this.tally,
+    return this.swInfo({
+      where: `${this.c.host}:${this.c.port}`, host: this.c.host, version: this.version || '', edition: this.edition || '',
       inputs: Object.entries(this.inputs).map(([n, t]) => ({ n: +n, title: t })),
-    };
+    });
   }
 }
+
+// ---------- --debug: the switcher's tally, saved to captures/ for tools/replay-tally.js ----------
+// One JSON line per message: { t: ms since the capture started, kind, … }. Written in the background
+// a second at a time, and a failed write is only logged: it never touches the cut path.
+const capture = {
+  file: '', buf: [], t0: 0, error: '',
+  add(kind, o) {
+    if (!DEBUG || DEMO) return;
+    if (!this.t0) {
+      this.t0 = Date.now();
+      const t = new Date();
+      this.file = path.join(CFG_DIR, 'captures', `tally_${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}_${pad(t.getHours())}${pad(t.getMinutes())}${pad(t.getSeconds())}.jsonl`);
+      this.buf.push(JSON.stringify({ t: 0, kind: 'start', at: t.toISOString(), fps: EDL_CFG.fps }));
+      log(`DEBUG: saving the switcher's tally to ${this.file}`);
+    }
+    this.buf.push(JSON.stringify(Object.assign({ t: Date.now() - this.t0, kind }, o)));
+  },
+  flush() {
+    if (!this.buf.length || this.writing) return;
+    const text = this.buf.join('\n') + '\n'; this.buf = []; this.writing = true;
+    fs.mkdir(path.dirname(this.file), { recursive: true }, () => fs.appendFile(this.file, text, e => {
+      this.writing = false;
+      const why = e ? e.code || e.message : '';
+      if (why && why !== this.error) log(`DEBUG: can't save the tally capture: ${why}`);
+      this.error = why;
+    }));
+  },
+  flushSync() { // at shutdown
+    if (!this.buf.length) return;
+    try { fs.mkdirSync(path.dirname(this.file), { recursive: true }); fs.appendFileSync(this.file, this.buf.join('\n') + '\n'); this.buf = []; } catch {}
+  },
+};
+setInterval(() => capture.flush(), 1000);
 
 // ---------- EDL files: append-only, and a failed write never stops the server ----------
 // Text that can't be written (file open in Excel, network folder gone, disk full) waits in memory
@@ -947,13 +1047,16 @@ class LogFile {
 }
 
 // ---------- EDL logger ----------
+// the .txt log's source columns, per switcher (4 and 24 wide, as for vMix)
+const COL = { vmix: ['vMIX', 'vMIX INPUT TITLE        '] };
 // Record TC = line TC. Past midnight it carries on as 24:00:00:00, 24:00:01:00 … so the timeline
 // stays in order (or the timeline starts at edl.recordStart, if set). One .edl per show, with
 // 4-digit event numbers after 999 (or 999-event parts with edl.splitAt999). Each event is written
 // once, when the next cut gives it an out point; the last one at Stop. Nothing is rewritten.
 const edl = {
-  active: false, events: [], name: '', startedAt: 0, txt: null, cmx: [], open: [], df: false, days: 0,
-  deckFor(input) { return devices.filter(d => d.c.vmixInput && +d.c.vmixInput === +input); },
+  active: false, events: [], name: '', startedAt: 0, txt: null, cmx: [], open: [], df: false, days: 0, kind: 'vmix', swMoved: false,
+  // the decks recording a switcher source (by the active switcher's mapping field)
+  deckFor(id) { const f = srcField(); return f ? devices.filter(d => d.c[f] != null && +d.c[f] === +id) : []; },
   refDeck() { return devices.find(d => d.c.id === runtime.edlRef && d.s.online && d._tc); },
   stamp(ms) {
     const ref = this.refDeck();
@@ -972,7 +1075,9 @@ const edl = {
     const stem = `${safeName(cfg.showName) || 'SHOW'}_${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}_${pad(t.getHours())}${pad(t.getMinutes())}${pad(t.getSeconds())}`;
     let name = stem;
     for (let i = 2; fs.existsSync(path.join(EDL_DIR, name + '.txt')); i++) name = `${stem}-${i}`; // never overwrite a log
-    this.name = name; this.events = []; this.cmx = []; this.days = 0; this.df = false;
+    this.name = name; this.events = []; this.cmx = []; this.days = 0; this.df = false; this.swMoved = false;
+    this.kind = cfg.switcher.type in COL ? cfg.switcher.type : 'vmix';
+    const f = srcField();
     this.active = true; this.startedAt = Date.now();
     this.open = this.open.filter(f => f.unsaved); // an earlier log that still couldn't be saved keeps retrying
     this.txt = this.newFile(name + '.txt');
@@ -984,13 +1089,13 @@ const edl = {
       `ISO TC = timecode on the deck recording that camera at the moment of the cut`,
       '',
       'DECKS',
-      ...devices.map(d => `  ${d.c.name.padEnd(14)}${(d.c.label || '').padEnd(20)}${d.c.vmixInput ? 'vMix input ' + d.c.vmixInput : ''}`),
+      ...devices.map(d => `  ${d.c.name.padEnd(14)}${(d.c.label || '').padEnd(20)}${f && d.c[f] != null ? SRC_WORD[this.kind] + ' ' + d.c[f] : ''}`),
       '',
-      ['#', 'TIME OF DAY ', 'LINE TC    ', 'ISO TC     ', 'vMIX', 'vMIX INPUT TITLE        ', 'ISO DECK(S)'].join('\t'),
+      ['#', 'TIME OF DAY ', 'LINE TC    ', 'ISO TC     ', ...COL[this.kind], 'ISO DECK(S)'].join('\t'),
       '',
     ].join('\r\n'));
     log(`EDL: logging to ${this.txt.file}`);
-    if (vmix && vmix.program) this.onCut(vmix.program, Date.now(), true);
+    if (sw && sw.pic) this.onPicture(sw.pic, Date.now(), true);
   },
   stop() {
     if (!this.active) return;
@@ -1032,31 +1137,50 @@ const edl = {
     }
     return this.cmx[k - 1];
   },
-  onCut(input, at, initial = false) {
+  // a new picture on program: pic = { ids: [switcher source IDs], names: [their names] }. One source is
+  // a cut; two or more mapped cameras is a box (one multi-camera event, the first camera as the reel);
+  // a source no deck records is logged with no ISO, so the line cut is complete.
+  onPicture(pic, at, initial = false) {
     if (!this.active) return;
-    const decks = this.deckFor(input);
+    const prev = this.events[this.events.length - 1];
+    if (prev && at < prev.at) at = prev.at; // a backdated cut never goes before the one before it
+    const decks = [];
+    for (const id of pic.ids) for (const d of this.deckFor(id))
+      if (!decks.some(x => x.id === d.c.id)) decks.push({ id: d.c.id, src: id, name: d.c.name, label: d.c.label || '', tc: d.tcAt(at), recording: d.s.recording });
+    // the switcher was changed in Settings while logging: the new one's first picture is only a cut if it's different decks
+    if (this.swMoved && prev) {
+      this.swMoved = false;
+      const ids = x => x.map(d => d.id).sort().join();
+      if (decks.length && ids(decks) === ids(prev.decks)) return;
+    }
+    this.swMoved = false;
     const { lineTc, refStill } = this.stamp(at);
     if (!this.events.length) this.df = isDf(lineTc);
     const { abs, midnight } = this.place(lineTc);
-    const prev = this.events[this.events.length - 1];
+    const cams = pic.ids.filter(id => decks.some(d => d.src === id));
     const ev = {
-      n: this.events.length + 1, at, abs, input, title: vmix ? vmix.title(input) : `Input ${input}`,
-      lineTc, decks: decks.map(d => ({ id: d.c.id, name: d.c.name, label: d.c.label || '', tc: d.tcAt(at), recording: d.s.recording })),
+      n: this.events.length + 1, at, abs, kind: sw ? sw.kind : this.kind, ids: pic.ids.slice(), names: pic.names.slice(),
+      input: pic.ids.join('+'), title: pic.names.join(' + '), lineTc, decks, multi: cams.length > 1,
     };
     this.events.push(ev);
     const t = new Date(at);
     const tod = `${t.toTimeString().slice(0, 8)}.${pad(t.getMilliseconds(), 3)}`;
-    const p = ev.decks[0];
-    const deckTxt = ev.decks.length ? ev.decks.map(d => d.name + (d.label ? ` [${d.label}]` : '') + (d.recording ? '' : ' (NOT RECORDING)')).join(', ') : '— no ISO —';
+    const p = ev.decks[0], deckTxt = this.deckText(ev);
     let txt = '';
     if (midnight) txt += `-- MIDNIGHT${REC_START ? '' : ': in the .edl, record timecode carries on past 23:59:59:29 as 24:00:00:00 and up'}\r\n`;
     if (SPLIT && ev.n % 999 === 1 && ev.n > 1) txt += `-- EDL PART ${pad(this.part(ev.n), 2)} STARTS: cut ${pad(ev.n, 4)} is event 001 in ${this.name}_part${pad(this.part(ev.n), 2)}.edl\r\n`;
-    txt += [pad(ev.n, 4), tod, lineTc, (p && p.tc) || '--:--:--:--', String(input).padStart(4), ev.title.padEnd(24), deckTxt + (refStill ? '   [line TC deck not rolling]' : '')].join('\t') + '\r\n';
+    txt += [pad(ev.n, 4), tod, lineTc, (p && p.tc) || '--:--:--:--', ev.input.padStart(4), ev.title.padEnd(24), deckTxt + (refStill ? '   [line TC deck not rolling]' : '')].join('\t') + '\r\n';
     this.txt.add(txt);
     if (prev) this.writeEvent(prev, abs); // the previous cut now has its out point
     this.cmxFor(ev.n);                    // the .edl (or a new part) exists from its first cut
-    if (!initial) log(`EDL ${pad(ev.n, 4)}: vMix ${input} ${ev.title} → ${deckTxt}`);
+    if (!initial) log(`EDL ${pad(ev.n, 4)}: ${SW_TYPES[ev.kind]} ${ev.input} ${ev.title} → ${deckTxt}`);
     if (midnight) log(`EDL: passed midnight; record timecode carries on as ${framesToTcLong(this.recPos(abs), this.df)}`);
+  },
+  deckText(ev) {
+    const one = d => d.name + (d.label ? ` [${d.label}]` : '') + (d.recording ? '' : ' (NOT RECORDING)');
+    if (!ev.decks.length) return '— no ISO —';
+    if (!ev.multi) return ev.decks.map(one).join(', ');
+    return 'BOX: ' + ev.ids.map(id => ev.decks.filter(d => d.src === id).map(one).join(', ')).filter(Boolean).join(' + ');
   },
   // CMX 3600: record TC = line TC, source TC = ISO deck TC. Up to 999 the event number is 3 digits
   // and two spaces; from 1000 it's 4 digits and one space, so every other column stays in place.
@@ -1068,12 +1192,17 @@ const edl = {
     const srcIn = p && p.tc ? tcToFrames(p.tc, df) : recIn;
     const num = SPLIT ? (e.n - 1) % 999 + 1 : e.n;
     const tc = f => framesToTcLong(f, df);
-    this.cmxFor(e.n).add([
+    const cut = SPLIT ? `CUT ${pad(e.n, 4)}: ` : '';
+    const src = (id, name) => `${SRC_WORD[e.kind] || 'vMix input'} ${id} ${name}`;
+    const lines = [
       `${num < 1000 ? pad(num, 3) + '  ' : pad(num, 4) + ' '}${reel.padEnd(8)} V     C        ${tc(srcIn)} ${tc(srcIn + dur)} ${tc(recIn)} ${tc(recIn + dur)}`,
-      `* FROM CLIP NAME: ${p ? p.name : 'vMix ' + e.input}`,
-      `* COMMENT: ${SPLIT ? `CUT ${pad(e.n, 4)}: ` : ''}vMix input ${e.input} ${e.title}${p ? '' : ' (no ISO recording)'}${e.decks.length > 1 ? ' — also on ' + e.decks.slice(1).map(d => d.name).join(', ') : ''}`,
-      '', '',
-    ].join('\r\n'));
+      `* FROM CLIP NAME: ${p ? p.name : e.kind === 'vmix' ? 'vMix ' + e.input : e.title}`,
+    ];
+    if (e.multi) {
+      lines.push(`* COMMENT: ${cut}BOX: ${e.ids.map((id, i) => src(id, e.names[i])).join(' + ')}`);
+      lines.push(`* COMMENT: ALSO ON AIR: ${e.decks.slice(1).map(d => `${d.name}${d.tc ? ' ' + d.tc : ''}`).join(', ')}`);
+    } else lines.push(`* COMMENT: ${cut}${src(e.input, e.title)}${p ? '' : ' (no ISO recording)'}${e.decks.length > 1 ? ' — also on ' + e.decks.slice(1).map(d => d.name).join(', ') : ''}`);
+    this.cmxFor(e.n).add([...lines, '', ''].join('\r\n'));
   },
   info() {
     const bad = this.open.find(f => f.error), cur = this.cmx[this.cmx.length - 1];
@@ -1081,7 +1210,7 @@ const edl = {
       active: this.active, name: this.name, startedAt: this.startedAt, count: this.events.length,
       edlFile: cur ? cur.name : this.name ? `${this.name}${SPLIT ? '_part01' : ''}.edl` : '',
       saveError: bad ? `${bad.name}: ${bad.error}` : '',
-      recent: this.events.slice(-15).reverse().map(e => ({ n: e.n, at: e.at, input: e.input, title: e.title, lineTc: e.lineTc, decks: e.decks })),
+      recent: this.events.slice(-15).reverse().map(e => ({ n: e.n, at: e.at, kind: e.kind, input: e.input, title: e.title, lineTc: e.lineTc, decks: e.decks, multi: e.multi })),
     };
   },
 };
@@ -1197,11 +1326,17 @@ class SimVMix extends VMix {
   start() {
     this.set({ online: true, error: '' });
     this.inputs = { 1: 'Cam 1 Wide', 2: 'Cam 2 Dealer', 3: 'Cam 3 Seat 1-3', 4: 'Cam 4 Seat 4-6', 5: 'Cam 5 Seat 7-9', 6: 'Cam 6 Jib', 7: 'Cam 7 Rail', 8: 'Cam 8 Hand', 9: 'GFX Leaderboard', 10: 'Replay' };
-    this.setProgram(1);
-    const cut = () => { this.setProgram(1 + Math.floor(Math.random() * 10)); setTimeout(cut, 2500 + Math.random() * 6000); };
-    setTimeout(cut, 3000);
+    let pvw = 2;
+    const show = () => { this.tally = Array.from({ length: 10 }, (_, i) => i + 1 === this.program ? '1' : i + 1 === pvw ? '2' : '0').join(''); this.lampsFromTally(); };
+    this.setProgram(1); show();
+    const cut = () => {
+      if (this.stopped) return;
+      this.setProgram(pvw); pvw = 1 + Math.floor(Math.random() * 10); show();
+      this._t = setTimeout(cut, 2500 + Math.random() * 6000);
+    };
+    this._t = setTimeout(cut, 3000);
   }
-  stop() {}
+  stop() { this.stopped = true; clearTimeout(this._t); }
 }
 
 // ---------- boot ----------
@@ -1209,18 +1344,25 @@ const TYPES = { hyperdeck: HyperDeck, tascam: Tascam, reaper: Reaper };
 const devices = [];
 // each device holds its own entry of cfg.devices as .c, so a change on either page is seen by the driver at once
 const makeDevice = c => new (DEMO ? Sim : TYPES[c.type])(c);
-const makeVmix = () => DEMO ? new SimVMix({ host: 'demo' }) : (cfg.vmix.host ? new VMix(cfg.vmix) : null);
+// the switcher the EDL follows (demo mode: a simulated one of the same type)
+function makeSwitcher() {
+  const t = cfg.switcher.type;
+  if (DEMO) return t === 'vmix' ? new SimVMix({ host: 'demo' }) : null;
+  if (t === 'vmix') return cfg.vmix.host ? new VMix(cfg.vmix) : null;
+  return null;
+}
 for (const c of cfg.devices) {
   if (!TYPES[c.type]) { log(`config: ${c.name || c.id} has an unknown type "${c.type}" and is left out`); continue; }
   devices.push(makeDevice(c));
 }
-let vmix = makeVmix();
+if (DEMO && !isObj(cfgRaw.switcher)) cfg.switcher.type = 'vmix'; // demo mode has always simulated vMix
+let sw = makeSwitcher();
 {
   const problems = validate(cfg);
   if (problems.length) log(`config: ${problems.length} setting${problems.length > 1 ? 's need' : ' needs'} fixing on the Settings page: ${problems.slice(0, 5).map(p => p.msg).join('; ')}${problems.length > 5 ? '; …' : ''}`);
 }
 devices.forEach(d => d.start());
-if (vmix) vmix.start();
+if (sw) sw.start();
 const LISTEN_PORT = okNum(cfg.httpPort, 1, 65535, 3000);
 
 // ---------- settings: saving config.json ----------
@@ -1268,10 +1410,10 @@ const FIELD = { name: 'name', type: 'type', host: 'IP address', port: 'port', gr
 const TOP = { title: 'Title', showName: 'Show name', httpPort: 'HTTP port', pollMs: 'Poll interval', slowPollMs: 'Slow poll', timeoutMs: 'Timeout',
   startArmed: 'Start armed', allowFormat: 'Allow format', 'warnings.lowRemainingMinutes': 'Low media (minutes)',
   'warnings.criticalRemainingMinutes': 'Critical media (minutes)', 'warnings.staleTimecodeSeconds': 'Timecode stalled (seconds)',
-  'vmix.host': 'vMix IP address', 'vmix.port': 'vMix port', 'edl.fps': 'Frame rate', 'edl.dropFrame': 'Drop frame', 'edl.folder': 'EDL folder',
+  'switcher.type': 'Switcher', 'vmix.host': 'vMix IP address', 'vmix.port': 'vMix port', 'edl.fps': 'Frame rate', 'edl.dropFrame': 'Drop frame', 'edl.folder': 'EDL folder',
   'edl.splitAt999': 'EDL in 999-cut parts', 'edl.recordStart': 'EDL timeline start', 'drives.exfat': 'exFAT drive names', 'drives.hfs': 'HFS+ drive names' };
 const getPath = (o, k) => k.split('.').reduce((x, s) => x == null ? x : x[s], o);
-const showVal = (v, k = '') => k === 'edl.dropFrame' ? (v == null ? 'auto' : v ? 'on' : 'off')
+const showVal = (v, k = '') => k === 'edl.dropFrame' ? (v == null ? 'auto' : v ? 'on' : 'off') : k === 'switcher.type' ? SW_TYPES[v] || String(v)
   : v === true ? 'on' : v === false ? 'off' : v === null || v === undefined || v === '' ? '(none)' : String(v);
 const reelOf = name => safeName(name).replace(/_/g, '').slice(0, 8) || 'AX';
 const isBusy = d => !!d && (d.busy > 0 || !!d.formatting);
@@ -1289,6 +1431,8 @@ function folderProblem(dir) {
   try { fs.mkdirSync(dir, { recursive: true }); const f = path.join(dir, `.write-test-${process.pid}`); fs.writeFileSync(f, ''); fs.unlinkSync(f); return ''; }
   catch (e) { return WRITE_ERR[e.code] || e.code || e.message; }
 }
+// the switcher settings that need a new connection (demo mode: only the type, everything else is simulated)
+const swConn = c => JSON.stringify(DEMO ? [c.switcher.type] : c.switcher.type === 'vmix' ? ['vmix', c.vmix.host, +c.vmix.port] : [c.switcher.type]);
 function planChanges(cur, next) {
   const lines = [], confirm = [], refuse = [], restart = [];
   const ask = (key, msg) => confirm.push({ key, msg });
@@ -1300,7 +1444,11 @@ function planChanges(cur, next) {
     if (k.startsWith('edl.') && logging) refuse.push(`${label} can't change while the EDL is logging. Stop logging first, or put it back as it was.`);
   }
   if (next.httpPort !== cur.httpPort && next.httpPort !== LISTEN_PORT) restart.push(`The pages move to port ${next.httpPort} the next time the server starts (they stay on ${LISTEN_PORT} until then).`);
-  const vmixChanged = !DEMO && (cur.vmix.host !== next.vmix.host || +cur.vmix.port !== +next.vmix.port);
+  const curT = cur.switcher.type, nextT = next.switcher.type, fo = SRC_FIELD[curT], f = SRC_FIELD[nextT];
+  if (logging && curT !== nextT) ask('switcher', SRC_FIELD[nextT]
+    ? `The EDL is logging: from now on it follows ${SW_TYPES[nextT]} instead of ${SW_TYPES[curT] || curT}. A cut made while it connects is missed, and decks are matched by their ${SRC_WORD[nextT]}: a cut to a source no deck is mapped to is logged with no ISO.`
+    : `The EDL is logging and the switcher is being removed (${SW_TYPES[curT] || curT} → None): no more cuts will be logged.`);
+  const vmixChanged = !DEMO && curT === 'vmix' && nextT === 'vmix' && (cur.vmix.host !== next.vmix.host || +cur.vmix.port !== +next.vmix.port);
   if (vmixChanged && logging) ask('vmix', next.vmix.host ? 'The EDL is logging: a cut made while vMix reconnects is missed.' : 'The EDL is logging and vMix is being removed: no more cuts will be logged.');
   if (!DEMO && !logging && cur.edl.folder !== next.edl.folder) {
     const dir = path.resolve(CFG_DIR, next.edl.folder), why = folderProblem(dir);
@@ -1314,7 +1462,7 @@ function planChanges(cur, next) {
     if (isBusy(d)) refuse.push(`${c.name} is busy (a format or other command is running). Wait for it to finish before removing it.`);
     lines.push(`${c.name}: removed (disconnects)`);
     if (d && d.s.recording) ask(`rm-rec:${id}`, `${c.name} is recording. It will no longer be monitored; recording on the deck isn't affected.`);
-    if (logging && c.vmixInput) ask(`rm-map:${id}`, `The EDL is logging and ${c.name} is mapped to vMix input ${c.vmixInput}: cuts to that input will be logged with no ISO deck.`);
+    if (logging && fo && c[fo] != null) ask(`rm-map:${id}`, `The EDL is logging and ${c.name} is mapped to ${SRC_WORD[curT]} ${c[fo]}: cuts to that ${curT === 'vmix' ? 'input' : 'source'} will be logged with no ISO deck.`);
     if (logging && runtime.edlRef === id) ask(`rm-ref:${id}`, `${c.name} is the EDL's line timecode source: cuts will be stamped from this PC's clock instead, so record timecode jumps.`);
   }
   for (const c of next.devices) {
@@ -1333,10 +1481,10 @@ function planChanges(cur, next) {
       const keep = c.type === 'tascam' && changed.includes('password') && d && d.s.online ? ' (the working connection stays up; the new password is used the next time it logs in)' : '';
       lines.push(`${c.name}: ${desc}${keep}`);
     }
-    if (logging && changed.includes('name') && (o.vmixInput || c.vmixInput) && reelOf(o.name) !== reelOf(c.name))
+    if (logging && changed.includes('name') && f && (o[f] != null || c[f] != null) && reelOf(o.name) !== reelOf(c.name))
       ask(`rename:${c.id}`, `The EDL is logging: ${o.name}'s reel name changes from ${reelOf(o.name)} to ${reelOf(c.name)} from the next cut, so the NLE sees two reels for that deck.`);
-    if (logging && changed.includes('vmixInput'))
-      ask(`remap:${c.id}`, `The EDL is logging: ${c.name} ${c.vmixInput ? `goes to vMix input ${c.vmixInput}` : 'is unmapped'} from the next cut${o.vmixInput ? ` (it was on input ${o.vmixInput})` : ''}.`);
+    if (logging && f && changed.includes(f))
+      ask(`remap:${c.id}`, `The EDL is logging: ${c.name} ${c[f] != null ? `goes to ${SRC_WORD[nextT]} ${c[f]}` : 'is unmapped'} from the next cut${o[f] != null ? ` (it was on ${nextT === 'vmix' ? 'input' : 'source'} ${o[f]})` : ''}.`);
   }
   const kept = ds => ds.map(d => d.id).filter(id => curById.has(id) && nextById.has(id)).join();
   if (kept(cur.devices) !== kept(next.devices)) lines.push('Device order changed');
@@ -1366,13 +1514,15 @@ function applySettings(next) {
     list.push(d);
   }
   devices.splice(0, devices.length, ...list);
-  if (!DEMO && (prev.vmix.host !== next.vmix.host || +prev.vmix.port !== +next.vmix.port)) {
-    const old = vmix;
+  if (swConn(prev) !== swConn(next)) {
+    const old = sw, same = old && next.switcher.type === old.kind;
     if (old) old.stop();
-    vmix = makeVmix();
-    if (vmix) { if (old) { vmix.program = old.program; vmix.inputs = old.inputs; } vmix.start(); } // same program: no false cut on reconnect
-    log(vmix ? `vMix: ${old ? 'moved' : 'added'} in Settings (${next.vmix.host}:${next.vmix.port})` : 'vMix: removed in Settings');
-  } else if (vmix && !DEMO) vmix.c = Object.assign({ id: 'vmix', name: 'vMix' }, next.vmix);
+    sw = makeSwitcher();
+    if (sw) { if (same) sw.carry(old); sw.start(); } // same type: same program, so no false cut on reconnect
+    if (!same && edl.active) edl.swMoved = true;     // a new type: its first picture is only a cut if it's different decks
+    if (prev.switcher.type !== next.switcher.type) log(`Switcher: ${SW_TYPES[prev.switcher.type] || prev.switcher.type} → ${SW_TYPES[next.switcher.type]} in Settings`);
+    else if (next.switcher.type === 'vmix') log(sw ? `vMix: ${old ? 'moved' : 'added'} in Settings (${next.vmix.host}:${next.vmix.port})` : 'vMix: removed in Settings');
+  } else if (sw) sw.reconfig(next);
 }
 
 // Two screens can have Settings open, and the Control page edits names, labels and mapping too, so a save
@@ -1588,6 +1738,7 @@ async function testTarget(b) {
   // takes one session and HyperDecks may refuse a second, so it could knock the monitor off a live device.
   // (REAPER is plain HTTP, so it's always asked directly.)
   const at = x => x && String(x.c.host).toLowerCase() === host.toLowerCase() && +x.c.port === port;
+  const vmix = sw && sw.kind === 'vmix' ? sw : null;
   const live = type === 'reaper' ? null : [...devices, vmix].find(at);
   if (live && !(DEMO && live === vmix)) {
     const liveType = live === vmix ? 'vmix' : live.c.type;
@@ -1696,7 +1847,7 @@ const snapshot = () => {
     title: cfg.title || 'RECORD MONITOR', demo: DEMO, armed: runtime.armed, now: Date.now(), warnings: W,
     showName: cfg.showName, edlRef: runtime.edlRef, edlOffset: runtime.edlOffset,
     setup: SETUP, pinRequired: !!cfg.pin, settingsError: cfgSave.error, restartPort: cfg.httpPort !== LISTEN_PORT ? cfg.httpPort : null,
-    vmix: vmix ? vmix.info() : { configured: false },
+    sw: sw ? sw.info() : { configured: false, type: cfg.switcher.type, label: SW_TYPES[cfg.switcher.type] || '', field: srcField(), word: SRC_WORD[cfg.switcher.type] || '', range: SRC_RANGE[srcField()] || null, program: [], sources: [], changes: [] },
     edl: edl.info(),
     format: { templates: cfg.drives, limits: FS_LIMIT, lastLoad: runtime.lastLoad, lastLoadAt: runtime.lastLoadAt, lastWhen: whenText(runtime.lastLoadAt), lastFs: runtime.lastFs, allowed: cfg.allowFormat !== false },
     drives: loadSummary(),
@@ -1827,6 +1978,7 @@ function settingsInfo() {
     settings: clientView(cfg), pinSet: !!cfg.pin, demo: DEMO, setup: SETUP, fromRuntime: !DEMO && pendingFold, oldLayout: !DEMO && !SETUP && !cfgDisk.v3,
     edlLogging: edl.active, cfgFile: cfgPath, edlDir: EDL_DIR, listenPort: LISTEN_PORT, saveError: cfgSave.error,
     profiles: listProfiles(), profilesDir: PROFILES, types: DEVICE_TYPES, fpsList: FPS_LIST, sampleRates: SAMPLE_RATES,
+    switchers: { types: SW_TYPES, field: SRC_FIELD, word: SRC_WORD, range: SRC_RANGE },
   };
 }
 // the Settings page, profiles, Test and the PIN itself; [status, body] or null if it isn't one of these
@@ -1932,11 +2084,14 @@ const server = http.createServer(async (req, res) => {
         if (name !== cfg.showName) { cfg.showName = name; saveShowData(); }
         return json(res, 200, {});
       }
-      if (url === '/api/map') {
-        const d = devices.find(x => x.c.id === b.id);
+      if (url === '/api/map') { // a deck's source on the active switcher ({ input: null } = none)
+        const d = devices.find(x => x.c.id === b.id), t = cfg.switcher.type, f = srcField();
         if (!d) return json(res, 404, { error: 'no such device' });
-        const input = +b.input > 0 && +b.input <= 1000 ? Math.floor(+b.input) : null;
-        if (input !== (d.c.vmixInput || null)) { d.c.vmixInput = input; saveShowData(); log(`${b.id} mapped to ${input ? 'vMix input ' + input : 'no vMix input'}`); }
+        if (!f) return json(res, 400, { error: 'No switcher is set up (Settings → Switcher)' });
+        if (b.type && b.type !== t) return json(res, 409, { error: `The switcher is now ${SW_TYPES[t]}: reload the page` });
+        const [lo, hi] = SRC_RANGE[f], n = b.input === null || b.input === '' || b.input === undefined ? NaN : +b.input;
+        const v = Number.isInteger(n) && n >= lo && n <= hi ? n : null; // vMix: 0 is none, as before
+        if (v !== d.c[f]) { d.c[f] = v; saveShowData(); log(`${b.id} mapped to ${v != null ? SRC_WORD[t] + ' ' + v : 'no ' + SRC_WORD[t]}`); }
         return json(res, 200, {});
       }
       if (url === '/api/edl') {
@@ -1980,7 +2135,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(404); res.end();
   } catch (e) { if (!res.headersSent) json(res, 400, { error: e.message }); else res.end(); }
 }).listen(LISTEN_PORT, () => {
-  log(`${cfg.title || 'Record monitor'} ${DEMO ? '(DEMO MODE: settings are not saved; EDL logs go to edl-demo) ' : ''}${DEBUG ? '(DEBUG) ' : ''}— monitor http://localhost:${LISTEN_PORT}   control http://localhost:${LISTEN_PORT}/control   settings http://localhost:${LISTEN_PORT}/settings  (${devices.length} devices${vmix ? ', vMix' : ''})`);
+  log(`${cfg.title || 'Record monitor'} ${DEMO ? '(DEMO MODE: settings are not saved; EDL logs go to edl-demo) ' : ''}${DEBUG ? '(DEBUG) ' : ''}— monitor http://localhost:${LISTEN_PORT}   control http://localhost:${LISTEN_PORT}/control   settings http://localhost:${LISTEN_PORT}/settings  (${devices.length} devices${sw ? ', ' + SW_TYPES[sw.kind] : ''})`);
   if (SETUP) log(`No config file yet (${cfgPath}). Open http://localhost:${LISTEN_PORT}/settings to add the devices; Save creates it.`);
   else if (!DEMO && pendingFold) log('Settings: deck names, labels and vMix mapping are read from runtime-state.json, as in v2.4. The next settings save moves them into config.json (the current one is kept as config.backup.json).');
   else if (!DEMO && !cfgDisk.v3) log('Settings: config.json is in the v2.4 layout. The next settings save rewrites it in the new layout (the current one is kept as config.backup.json).');
@@ -2002,7 +2157,8 @@ const shutdown = () => {
       log(copy ? `Settings: config.json could not be saved; the settings are in ${copy}` : 'Settings: config.json COULD NOT BE SAVED ANYWHERE');
     }
   } catch {}
-  devices.forEach(d => d.stop && d.stop()); if (vmix) vmix.stop();
+  devices.forEach(d => d.stop && d.stop()); if (sw) sw.stop();
+  capture.flushSync();
   setTimeout(() => process.exit(0), 200);
 };
 process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);

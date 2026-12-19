@@ -178,7 +178,7 @@
     </div>
     <div style="overflow-x:auto">
       <table>
-        <thead><tr><th style="width:30px"><input type="checkbox" id="selAll" aria-label="Select all"></th><th>Device</th><th>State</th><th>Timecode</th><th class="hide-sm">Remain</th><th class="hide-sm">Media</th><th class="hide-sm">Clip name</th><th>Source</th><th>vMix input</th></tr></thead>
+        <thead><tr><th style="width:30px"><input type="checkbox" id="selAll" aria-label="Select all"></th><th>Device</th><th>State</th><th>Timecode</th><th class="hide-sm">Remain</th><th class="hide-sm">Media</th><th class="hide-sm">Clip name</th><th>Source</th><th id="srcHead">Switcher source</th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
     </div>
@@ -189,7 +189,7 @@
     <h2>Edit decision list</h2>
     <div class="edl-body">
       <div class="kv">
-        <span>vMix</span><span id="vmixState">—</span>
+        <span id="swLabel">Switcher</span><span id="vmixState">—</span>
         <span>Program</span><span class="vmix-pgm" id="vmixPgm">—</span>
         <span>Line TC from</span><select id="edlRef"></select>
         <span>Offset (frames)</span><input id="edlOffset" type="number" min="-300" max="300" step="1" style="width:90px">
@@ -197,7 +197,7 @@
       <button class="bigbtn" id="edlBtn">Start logging</button>
       <div class="edl-file" id="edlFile"></div>
       <div class="savebad" id="edlSave" hidden></div>
-      <div class="hint">Map each ISO deck to its vMix input in the Devices table. Decks with no input (line cut, graphics, delays, duplicates) are simply left out. Every cut is written to a .txt log and a CMX 3600 .edl as it happens.</div>
+      <div class="hint" id="edlHint">Map each ISO deck to the switcher source it records in the Devices table. Decks with no source (line cut, graphics, delays, duplicates) are simply left out. Every cut is written to a .txt log and a CMX 3600 .edl as it happens.</div>
     </div>
     <div class="cuts"><table><tbody id="cuts"></tbody></table></div>
     <div class="files" id="files"></div>
@@ -276,18 +276,23 @@ function buildRows() {
   built = S.devices.map(d => d.id).join(',');
   inputsKey = '';
 }
-function vmixOptions() {
-  const ins = S.vmix.inputs || [];
-  const max = Math.max(20, ...ins.map(i => i.n));
-  const titles = Object.fromEntries(ins.map(i => [i.n, i.title]));
-  let h = '<option value="0">— none —</option>';
-  for (let n = 1; n <= max; n++) h += `<option value="${n}">${n}${titles[n] ? ' · ' + esc(titles[n]) : ''}</option>`;
+// the mapping list: the switcher's sources with the names it sends, plus the usual numbers and any deck's current one
+function srcOptions() {
+  const sw = S.sw, names = Object.fromEntries((sw.sources || []).map(i => [i.id, i.name]));
+  if (!sw.range) return '<option value="">— no switcher —</option>';
+  const ids = new Set(Object.keys(names).map(Number));
+  const [lo, hi] = sw.type === 'vmix' ? [1, Math.max(20, ...ids)] : sw.type === 'tsl' ? [0, 126] : [1, 20]; // TSL 3.1 addresses are 0–126
+  for (let n = lo; n <= hi; n++) ids.add(n);
+  for (const d of S.devices) if (d.src != null) ids.add(d.src);
+  let h = '<option value="">— none —</option>';
+  for (const n of [...ids].sort((a, b) => a - b)) h += `<option value="${n}">${n}${names[n] ? ' · ' + esc(names[n]) : ''}</option>`;
   return h;
 }
 function updateRows() {
-  const key = JSON.stringify(S.vmix.inputs || []);
-  const opts = key !== inputsKey ? vmixOptions() : null;
-  const pgm = S.vmix.online ? S.vmix.program : null;
+  const key = JSON.stringify([S.sw.type, S.sw.sources.map(x => [x.id, x.name]), S.devices.map(d => d.src)]);
+  const opts = key !== inputsKey ? srcOptions() : null;
+  const pgm = S.sw.online ? S.sw.program : [];
+  $('srcHead').textContent = S.sw.word || 'Switcher source';
   for (const d of S.devices) {
     const tr = $('rows').querySelector(`tr[data-id="${CSS.escape(d.id)}"]`); if (!tr) continue;
     tr.classList.toggle('sel', sel.has(d.id));
@@ -297,7 +302,7 @@ function updateRows() {
     st.className = 'badge st' + (d.online && d.recording ? ' rec' : '') + (!d.online ? ' off' : '');
     const nEl = tr.querySelector('.n');
     if (nEl && nEl.textContent !== d.name) nEl.textContent = d.name;
-    tr.querySelector('.pd').innerHTML = pgm && d.vmixInput === pgm ? '<span class="pgmdot" title="On vMix program"></span>' : '';
+    tr.querySelector('.pd').innerHTML = d.src != null && pgm.includes(d.src) ? `<span class="pgmdot" title="On ${esc(S.sw.label)} program"></span>` : '';
     tr.querySelector('.tc').textContent = d.timecode || '--:--:--:--';
     tr.querySelector('.rm').textContent = fmtRem(d.remainingSec);
     tr.querySelector('.media').textContent = d.slots && d.slots.length ? d.slots.filter(s => s.mounted).map(s => `${s.ext ? 'USB' : s.slot}:${s.name || '—'}`).join('  ') || 'no media' : (d.remainingNote || '');
@@ -305,11 +310,11 @@ function updateRows() {
     const lb = tr.querySelector('.lbl');
     if (lb && !focused(lb)) {
       if (lb.value !== d.label) lb.value = d.label;
-      const vt = d.vmixInput ? ((S.vmix.inputs || []).find(i => i.n === d.vmixInput) || {}).title : '';
+      const vt = d.src != null ? (S.sw.sources.find(i => i.id === d.src) || {}).name : '';
       lb.placeholder = vt || 'e.g. PGM DIRTY';
     }
     const m = tr.querySelector('.map');
-    if (m && !focused(m)) { if (opts) m.innerHTML = opts; m.value = String(d.vmixInput || 0); }
+    if (m && !focused(m)) { if (opts) m.innerHTML = opts; m.value = d.src != null ? String(d.src) : ''; m.disabled = !S.sw.range; }
   }
   if (opts) inputsKey = key;
   $('selCount').textContent = `${sel.size} selected`;
@@ -332,7 +337,7 @@ $('rows').addEventListener('change', e => {
   const tr = e.target.closest('tr'); if (!tr || e.target.closest('.nm') || e.target.classList.contains('lbl')) return;
   const id = tr.dataset.id;
   if (e.target.classList.contains('pick')) { e.target.checked ? sel.add(id) : sel.delete(id); saveSel(); updateRows(); }
-  if (e.target.classList.contains('map')) post('/api/map', { id, input: +e.target.value });
+  if (e.target.classList.contains('map')) post('/api/map', { id, input: e.target.value === '' ? null : +e.target.value, type: S.sw.type }).then(r => { if (r && r.error) logLine(esc(r.error), 'bad'); });
 });
 function startRename(tr) {
   const id = tr.dataset.id, d = S.devices.find(x => x.id === id), td = tr.querySelector('.nm');
@@ -346,7 +351,7 @@ function startRename(tr) {
     if (done) return; done = true;
     const v = inp.value.trim();
     const reel = x => safe(x).replace(/_/g, '').slice(0, 8) || 'AX';
-    if (save && v && v !== d.name && S.edl.active && d.vmixInput && reel(v) !== reel(d.name)
+    if (save && v && v !== d.name && S.edl.active && d.src != null && reel(v) !== reel(d.name)
       && !confirm(`The EDL is logging: ${d.name}'s reel name changes from ${reel(d.name)} to ${reel(v)} from the next cut, so the NLE sees two reels for that deck.\n\nRename anyway?`)) save = false;
     if (save && v && v !== d.name) { n.textContent = v; await post('/api/rename', { id, name: v }); }
     inp.remove(); n.hidden = false; btn.hidden = false;
@@ -401,7 +406,7 @@ $('bRoll').onclick = async () => {
   if (!t.length) return;
   const jobs = [run('record', t.map(d => ({ id: d.id })))];
   if (S.edl.active) logLine('EDL already logging — kept the current file');
-  else if (!S.vmix.configured) logLine('EDL not started: vMix is not set up (Settings → Switcher)', 'bad');
+  else if (!S.sw.configured) logLine(`EDL not started: ${S.sw.range ? S.sw.label + ' is' : 'no switcher is'} not set up (Settings → Switcher)`, 'bad');
   else jobs.push(post('/api/edl', { action: 'start' }).then(r => { logLine(`EDL started: ${esc(r.name)}`, 'ok'); setTimeout(loadFiles, 500); }, () => logLine('EDL failed to start', 'bad')));
   await Promise.all(jobs);
 };
@@ -630,20 +635,21 @@ $('edlBtn').onclick = async () => {
     if (!confirm('Stop logging? The .txt and .edl files will be finalised.')) return;
     await post('/api/edl', { action: 'stop' }); loadFiles();
   } else {
-    if (!S.vmix.configured) return alert('vMix is not set up: add it on the Settings page (Switcher).');
+    if (!S.sw.configured) return alert(`${S.sw.range ? S.sw.label + ' is' : 'No switcher is'} not set up: add it on the Settings page (Switcher).`);
     await post('/api/edl', { action: 'start' }); setTimeout(loadFiles, 500);
   }
 };
 let refKey = '';
 function renderEdl() {
-  const v = S.vmix, e = S.edl;
-  $('vmixState').innerHTML = !v.configured ? '<span style="color:var(--warn)">not configured</span>'
-    : v.online ? `<span style="color:var(--ok)">connected</span> <span class="hint">${esc(v.host)}</span>` : `<span style="color:var(--warn)">offline</span> <span class="hint">${esc(v.error || '')}</span>`;
-  const pg = $('vmixPgm');
-  pg.className = 'vmix-pgm' + (v.online && v.program ? ' on' : '');
-  if (v.online && v.program) {
-    const decks = S.devices.filter(d => d.vmixInput === v.program).map(d => d.name);
-    pg.innerHTML = `${esc(v.program)} · ${esc(v.programTitle)} <span class="hint">${decks.length ? '→ ' + esc(decks.join(', ')) : '(no ISO)'}</span>`;
+  const v = S.sw, e = S.edl;
+  $('swLabel').textContent = v.label || 'Switcher';
+  $('vmixState').innerHTML = !v.configured ? `<span style="color:var(--warn)">${v.range ? 'not configured' : 'none'}</span>`
+    : v.online ? `<span style="color:var(--ok)">${v.type === 'tsl' ? 'receiving' : 'connected'}</span> <span class="hint">${esc(v.where || '')}</span>` : `<span style="color:var(--warn)">${v.type === 'tsl' ? 'no tally' : 'offline'}</span> <span class="hint">${esc(v.error || '')}</span>`;
+  const pg = $('vmixPgm'), on = v.online && v.program.length;
+  pg.className = 'vmix-pgm' + (on ? ' on' : '');
+  if (on) {
+    const decks = S.devices.filter(d => d.src != null && v.program.includes(d.src)).map(d => d.name);
+    pg.innerHTML = `${esc(v.program.join('+'))} · ${esc(v.programTitle)} <span class="hint">${decks.length ? '→ ' + esc(decks.join(', ')) : '(no ISO)'}</span>`;
   } else pg.textContent = '—';
   const rk = S.devices.map(d => d.id).join() + S.edlRef;
   if (rk !== refKey && !focused($('edlRef'))) {
@@ -659,7 +665,7 @@ function renderEdl() {
   if (e.saveError) $('edlSave').innerHTML = `<b>EDL NOT SAVING</b> — ${esc(e.saveError)}.<br>No cuts are lost: they're kept in memory and saved as soon as the file can be written.`;
   $('cuts').innerHTML = e.recent.map(c => {
     const p = c.decks[0];
-    return `<tr><td>${String(c.n).padStart(4, '0')}</td><td class="t">${new Date(c.at).toLocaleTimeString([], { hour12: false })}</td><td>${esc(c.lineTc)}</td><td>${esc(c.input)} ${esc(c.title)}</td><td class="${p ? '' : 'noiso'}">${p ? esc(c.decks.map(d => d.name).join(', ')) + ' ' + esc(p.tc || '') : 'no ISO'}</td></tr>`;
+    return `<tr><td>${String(c.n).padStart(4, '0')}</td><td class="t">${new Date(c.at).toLocaleTimeString([], { hour12: false })}</td><td>${esc(c.lineTc)}</td><td>${esc(c.input)} ${esc(c.title)}</td><td class="${p ? '' : 'noiso'}">${p ? (c.multi ? 'BOX ' : '') + esc(c.decks.map(d => d.name).join(c.multi ? ' + ' : ', ')) + ' ' + esc(p.tc || '') : 'no ISO'}</td></tr>`;
   }).join('');
 }
 async function loadFiles() {

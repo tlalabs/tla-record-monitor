@@ -93,6 +93,14 @@
   .plist .p b { font-weight: 700; word-break: break-all; }
   .plist .p .hint { margin-right: auto; }
   .pad { padding: 10px 14px 14px; }
+  .live { display: grid; gap: 8px; min-width: 0; max-width: 980px; }
+  .live .lt { max-height: 280px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+  .live table { width: 100%; border-collapse: collapse; font: 12px var(--mono); }
+  .live th { position: sticky; top: 0; background: var(--panel-2); text-align: left; font: 700 10px var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); padding: 5px 7px; }
+  .live td { padding: 4px 7px; border-top: 1px solid #1c2027; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
+  .lamp { display: inline-block; min-width: 34px; text-align: center; font: 700 10px var(--sans); letter-spacing: .08em; padding: 2px 4px; border-radius: 3px; color: var(--dim); background: #1b1f26; }
+  .lamp.pgm { background: var(--rec); color: #fff; } .lamp.pvw { background: #1a7a3e; color: #fff; }
+  .live .chg { max-height: 150px; overflow: auto; font: 11.5px var(--mono); color: var(--muted); line-height: 1.55; }
 
   .savebar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; background: #0e1115; border-top: 1px solid var(--line-2); padding: 10px 20px; display: grid; gap: 8px; }
   .savebar.dirty { border-top: 2px solid var(--warn); }
@@ -146,15 +154,15 @@
     <h2>Devices <span class="hint" id="devCount"></span></h2>
     <div style="overflow-x:auto">
       <table class="dev">
-        <thead><tr><th style="width:36px"></th><th style="min-width:150px">Name</th><th style="width:150px">Type</th><th style="min-width:140px">IP address</th><th style="width:86px">Port</th><th style="width:110px">Group</th><th style="width:64px" title="Used in this deck's drive names, e.g. DCK01_LOAD2">Drive</th><th style="min-width:140px">Source label</th><th style="width:170px">vMix input</th><th>Status</th><th style="width:1%"></th></tr></thead>
+        <thead><tr><th style="width:36px"></th><th style="min-width:150px">Name</th><th style="width:150px">Type</th><th style="min-width:140px">IP address</th><th style="width:86px">Port</th><th style="width:110px">Group</th><th style="width:64px" title="Used in this deck's drive names, e.g. DCK01_LOAD2">Drive</th><th style="min-width:140px">Source label</th><th style="width:170px" id="srcTh">vMix input</th><th>Status</th><th style="width:1%"></th></tr></thead>
         <tbody id="devs"></tbody>
       </table>
     </div>
-    <div class="adds"><span class="hint">Add</span><button data-add="hyperdeck">+ HyperDeck</button><button data-add="tascam">+ TASCAM</button><button data-add="reaper">+ REAPER</button><span class="hint">Changes here connect, reconnect or remove devices when you press Save. Names, labels and vMix inputs can also be changed on the Control page.</span></div>
+    <div class="adds"><span class="hint">Add</span><button data-add="hyperdeck">+ HyperDeck</button><button data-add="tascam">+ TASCAM</button><button data-add="reaper">+ REAPER</button><span class="hint">Changes here connect, reconnect or remove devices when you press Save. Names, labels and switcher sources can also be changed on the Control page.</span></div>
     <datalist id="groupList"></datalist>
   </section>
   <section><h2>Show</h2><div class="form" id="fShow"></div></section>
-  <section><h2>Switcher</h2><div class="form" id="fSwitch"></div></section>
+  <section class="wide"><h2>Switcher</h2><div class="form" id="fSwitch"></div></section>
   <section><h2>Drive names</h2><div class="form" id="fDrives"></div></section>
   <section><h2>Alarms</h2><div class="form" id="fAlarms"></div></section>
   <section><h2>Advanced</h2><div class="form" id="fAdv"></div></section>
@@ -241,7 +249,6 @@ let info = null;         // the Settings page's data (settings, profiles, …)
 let base = null;         // settings as last loaded or saved
 let form = null;         // settings as on this page
 let errors = [];         // problems the server found at the last save
-let swHost = '';         // the vMix address, kept while the switcher is set to none
 const open = new Set(), tests = {};
 
 // ---------- form fields ----------
@@ -294,19 +301,24 @@ function readVal(el) {
   if (t === 'tc') return v.trim() || null;
   if (t === 'fps') return Number(v);
   if (t === 'df') return { auto: null, on: true, off: false }[v];
-  if (t === 'vmix') return +v || null;
+  if (t === 'src') return v === '' ? null : Number(v);
   if (t === 'label') return v.toUpperCase();
   return v;
 }
 
 // ---------- devices ----------
 const typeOf = t => (info.types[t] || { label: t, fields: {}, port: '', group: '' });
-function vmixOptions(cur) {
-  const ins = (S && S.vmix && S.vmix.inputs) || [];
-  const max = Math.max(20, cur || 0, ...ins.map(i => i.n));
-  const titles = Object.fromEntries(ins.map(i => [i.n, i.title]));
-  let h = '<option value="0">— none —</option>';
-  for (let n = 1; n <= max; n++) h += `<option value="${n}">${n}${titles[n] ? ' · ' + esc(titles[n]) : ''}</option>`;
+// the deck field that maps it to a source on the switcher chosen on this page (vmixInput, …), or null for none
+const srcF = () => info.switchers.field[form.switcher.type] || null;
+const liveSw = () => S && S.sw && S.sw.configured && S.sw.type === form.switcher.type ? S.sw : null;
+function srcOptions(cur) {
+  const t = form.switcher.type, sw = liveSw(), names = Object.fromEntries(((sw && sw.sources) || []).map(i => [i.id, i.name]));
+  const ids = new Set(Object.keys(names).map(Number));
+  const [lo, hi] = t === 'vmix' ? [1, Math.max(20, ...ids)] : t === 'tsl' ? [0, 126] : [1, 20]; // TSL 3.1 addresses are 0–126
+  for (let n = lo; n <= hi; n++) ids.add(n);
+  if (cur != null) ids.add(cur);
+  let h = '<option value="">— none —</option>';
+  for (const n of [...ids].sort((a, b) => a - b)) h += `<option value="${n}">${n}${names[n] ? ' · ' + esc(names[n]) : ''}</option>`;
   return h;
 }
 function typeFields(d) {
@@ -337,8 +349,8 @@ function devRows() {
       <td><input type="number" ${at('port')} data-t="num" value="${esc(d.port ?? '')}" aria-label="Port"></td>
       <td><input ${at('group')} data-t="str" maxlength="24" list="groupList" value="${esc(d.group)}" aria-label="Group"></td>
       <td>${d.type === 'hyperdeck' ? `<input ${at('driveId')} data-t="str" maxlength="4" value="${esc(d.driveId ?? '')}" aria-label="Drive ID" title="Drive ID: used in this deck's drive names, e.g. DCK${esc(d.driveId || '01')}_LOAD2">` : '<span class="hint" style="padding-left:10px">—</span>'}</td>
-      <td><input class="lbl" ${at('label')} data-t="label" maxlength="32" value="${esc(d.label)}" placeholder="from vMix" aria-label="Source label"></td>
-      <td><select class="vsel" ${at('vmixInput')} data-t="vmix" aria-label="vMix input"></select></td>
+      <td><input class="lbl" ${at('label')} data-t="label" maxlength="32" value="${esc(d.label)}" placeholder="from switcher" aria-label="Source label"></td>
+      <td>${srcF() ? `<select class="vsel" ${at(srcF())} data-t="src" aria-label="${esc(info.switchers.word[form.switcher.type])}"></select>` : '<span class="hint" style="padding-left:10px">—</span>'}</td>
       <td class="st" data-st></td>
       <td><div class="acts">${more ? `<button class="small" data-act="more">${open.has(d.id) ? 'Less' : 'More'}</button>` : ''}<button class="small" data-act="test" title="Read-only check: never records, stops or formats">Test</button><button class="small danger" data-act="rm" title="Remove ${esc(d.name)}" aria-label="Remove ${esc(d.name)}">✕</button></div></td>
     </tr>
@@ -347,6 +359,7 @@ function devRows() {
 }
 let vmixKey = '';
 function renderDevices() {
+  $('srcTh').textContent = info.switchers.word[form.switcher.type] || 'Switcher source';
   $('devs').innerHTML = devRows();
   vmixKey = '';
   updateVmixSelects();
@@ -357,13 +370,14 @@ function renderDevices() {
   markErrors();
 }
 function updateVmixSelects() {
-  const key = JSON.stringify((S && S.vmix && S.vmix.inputs) || []);
+  const sw = liveSw(), f = srcF();
+  const key = JSON.stringify([form.switcher.type, sw ? sw.sources.map(x => [x.id, x.name]) : []]);
   let skipped = false;
   for (const sel of document.querySelectorAll('select.vsel')) {
-    const d = form.devices.find(x => x.id === sel.dataset.id); if (!d) continue;
+    const d = form.devices.find(x => x.id === sel.dataset.id); if (!d || !f) continue;
     if (document.activeElement === sel) { skipped = true; continue; } // never rebuild a list someone is choosing from
-    if (key !== vmixKey || !sel.options.length) sel.innerHTML = vmixOptions(d.vmixInput);
-    sel.value = String(d.vmixInput || 0);
+    if (key !== vmixKey || !sel.options.length || (d[f] != null && !sel.querySelector(`option[value="${d[f]}"]`))) sel.innerHTML = srcOptions(d[f]);
+    sel.value = d[f] != null ? String(d[f]) : '';
   }
   if (!skipped) vmixKey = key;
 }
@@ -401,7 +415,7 @@ function nextDriveId(id) {
 }
 function addDevice(type) {
   const T = typeOf(type), [id, name] = nextId(type);
-  form.devices.push(Object.assign({ id, name, type, host: '', port: T.port, group: T.group }, type === 'hyperdeck' ? { driveId: nextDriveId(id) } : {}, { label: '', vmixInput: null }, clone(T.fields)));
+  form.devices.push(Object.assign({ id, name, type, host: '', port: T.port, group: T.group }, type === 'hyperdeck' ? { driveId: nextDriveId(id) } : {}, { label: '' }, Object.fromEntries(Object.values(info.switchers.field).map(f => [f, null])), clone(T.fields)));
   if (Object.keys(T.fields).length) open.add(id);
   renderDevices(); dirtyUpdate();
   const el = document.querySelector(`[data-id="${CSS.escape(id)}"][data-f="host"]`); if (el) el.focus();
@@ -451,30 +465,43 @@ document.querySelector('.adds').addEventListener('click', e => { const b = e.tar
 
 // ---------- switcher ----------
 function renderSwitch() {
-  const on = !!form.vmix.host || swType === 'vmix';
-  $('fSwitch').innerHTML = `
-    <span class="lab">Type</span><div class="ctl"><select id="swType" style="max-width:200px"><option value="vmix"${on ? ' selected' : ''}>vMix</option><option value="none"${on ? '' : ' selected'}>None (no EDL)</option></select></div>
-    <div class="hint">The EDL follows this switcher's program output. TSL and ATEM are coming in a later version.${info.demo ? ' In demo mode vMix is always simulated.' : ''}</div>
-    <span class="lab">IP address</span><div class="ctl"><input type="text" data-k="vmix.host" data-t="str" maxlength="253" value="${esc(form.vmix.host)}" placeholder="192.168.10.50"${on ? '' : ' disabled'}></div>
-    <span class="lab">Port</span><div class="ctl"><input type="number" class="short" data-k="vmix.port" data-t="num" value="${esc(form.vmix.port ?? '')}"${on ? '' : ' disabled'}><button class="small" id="swTest"${on ? '' : ' disabled'} title="Read-only check">Test</button></div>
-    <div class="hint">vMix's TCP API is port 8099.</div>
-    <span class="lab"></span><div class="result ${swResult ? swResult.cls : ''}" id="swRes">${swResult ? esc(swResult.text) : ''}</div>`;
-  $('swType').onchange = e => {
-    swType = e.target.value;
-    if (swType === 'none') { swHost = form.vmix.host || swHost; form.vmix.host = ''; } else form.vmix.host = form.vmix.host || swHost;
-    renderSwitch(); dirtyUpdate();
-  };
-  $('swTest').onclick = async () => {
-    swResult = { cls: 'run', text: `Testing ${form.vmix.host}:${form.vmix.port}…` }; $('swRes').className = 'result run'; $('swRes').textContent = swResult.text;
-    const r = await post('/api/settings/test', { vmix: form.vmix });
+  const t = form.switcher.type, types = info.switchers.types;
+  let h = `<span class="lab">Type</span><div class="ctl"><select data-k="switcher.type" data-t="str" id="swType" style="max-width:200px">${Object.entries(types).map(([k, l]) => `<option value="${k}"${k === t ? ' selected' : ''}>${k === 'none' ? 'None (no EDL)' : esc(l)}</option>`).join('')}${types[t] ? '' : `<option selected value="${esc(t)}">${esc(t)} (unknown)</option>`}</select></div>
+    <div class="hint">The EDL follows this switcher's program output.${info.demo ? ' In demo mode the switcher is simulated.' : ''}</div>`;
+  if (t === 'vmix') h += `
+    <span class="lab">IP address</span><div class="ctl"><input type="text" data-k="vmix.host" data-t="str" maxlength="253" value="${esc(form.vmix.host)}" placeholder="192.168.10.50"></div>
+    <span class="lab">Port</span><div class="ctl"><input type="number" class="short" data-k="vmix.port" data-t="num" value="${esc(form.vmix.port ?? '')}"><button class="small" id="swTest" title="Read-only check">Test</button></div>
+    <div class="hint">vMix's TCP API is port 8099.</div>`;
+  if (t !== 'none') h += `<span class="lab"></span><div class="result ${swResult ? swResult.cls : ''}" id="swRes">${swResult ? esc(swResult.text) : ''}</div>`;
+  h += `<span class="lab" style="align-self:start;padding-top:2px">Live tally</span><div class="live" id="swLive"></div>`;
+  $('fSwitch').innerHTML = h;
+  liveKey = '';
+  renderLive();
+  if ($('swTest')) $('swTest').onclick = async () => {
+    const body = { vmix: form.vmix }, where = `${form.vmix.host}:${form.vmix.port}`;
+    swResult = { cls: 'run', text: `Testing ${where}…` }; $('swRes').className = 'result run'; $('swRes').textContent = swResult.text;
+    const r = await post('/api/settings/test', body);
     if (r.status === 401) return showLocked();
     swResult = { cls: r.ok === true ? 'ok' : r.ok ? 'warn' : 'bad', text: `${r.ok === true ? 'OK: ' : r.ok ? 'CHECK: ' : 'FAILED: '}${r.text || r.error || 'no answer'}` };
     $('swRes').className = 'result ' + swResult.cls; $('swRes').textContent = swResult.text;
   };
 }
-let swType = 'vmix', swResult = null;
-const swDefault = () => form.vmix.host || (info && info.setup) ? 'vmix' : 'none'; // a fresh install starts on vMix
-
+let swResult = null, liveKey = '';
+// what the running switcher reports, source by source: for mapping a new switcher, and to see which tally is program
+function renderLive() {
+  const el = $('swLive'); if (!el || !S) return;
+  const sw = S.sw, f = sw.field, t = (x, at) => at ? new Date(at).toLocaleTimeString([], { hour12: false }) : '';
+  let h;
+  if (!sw.configured) h = `<div class="hint">${sw.range ? `${esc(sw.label)} isn't set up yet.` : 'No switcher.'}${form.switcher.type !== sw.type ? ' Save to start the one chosen above.' : ''}</div>`;
+  else {
+    const decks = id => S.devices.filter(d => d.src === id).map(d => d.name).join(', ');
+    h = `<div class="hint">${esc(sw.label)}: <b style="color:${sw.online ? 'var(--ok)' : 'var(--warn)'}">${sw.online ? (sw.type === 'tsl' ? 'receiving' : 'connected') : (sw.type === 'tsl' ? 'no tally yet' : 'offline')}</b> ${esc(sw.where || '')}${sw.error ? ' · ' + esc(sw.error) : ''}${sw.extra ? ' · ' + esc(sw.extra) : ''}${form.switcher.type !== sw.type ? ` · <b>Showing the switcher running now</b>: save to change to ${esc(info.switchers.types[form.switcher.type] || form.switcher.type)}.` : ''}</div>`;
+    h += sw.sources.length ? `<div class="lt"><table><thead><tr><th>ID</th><th>Name</th><th>PGM</th><th>PVW</th><th>Changed</th><th>Deck</th></tr></thead><tbody>${sw.sources.map(x => `<tr><td>${x.id}</td><td title="${esc(x.name)}">${esc(x.name)}</td><td><span class="lamp${x.pgm ? ' pgm' : ''}">${x.pgm ? 'PGM' : '—'}</span></td><td><span class="lamp${x.pvw ? ' pvw' : ''}">${x.pvw ? 'PVW' : '—'}</span></td><td>${t(0, x.at)}</td><td title="${esc(decks(x.id))}">${esc(decks(x.id))}</td></tr>`).join('')}</tbody></table></div>`
+      : '<div class="hint">Nothing received yet.</div>';
+    if (sw.changes.length) h += `<div class="chg">${sw.changes.map(c => `${t(0, c.at)}  ${c.id} ${esc(c.name)}: ${esc(c.text)}`).join('<br>')}</div>`;
+  }
+  if (h !== liveKey) { el.innerHTML = h; liveKey = h; }
+}
 // ---------- PIN and profiles ----------
 function renderPin() {
   $('fPin').innerHTML = info.pinSet
@@ -564,7 +591,6 @@ $('pFile').onchange = async () => {
 };
 function fillForm(settings, errs) {
   form = settings; errors = errs || [];
-  swType = swDefault();
   renderAll();
 }
 
@@ -573,8 +599,8 @@ function renderBanners() {
   if (!info) return;
   const b = [];
   if (info.setup) b.push(['info', `<b>Welcome.</b> There's no config file yet. Add the devices and the switcher, then press <b>Save</b>: that creates <code>${esc(info.cfgFile)}</code>, and the Monitor and Control pages open.`]);
-  if (info.demo) b.push(['demo', '<b>Demo mode:</b> devices and vMix are simulated. Changes here work while the demo runs, but are not saved to disk. Demo EDL logs go to the edl-demo folder.']);
-  if (info.fromRuntime) b.push(['info', 'Deck names, source labels and vMix mapping are still kept in runtime-state.json, as in v2.4. The next save moves them into config.json; the current config.json is kept as config.backup.json.']);
+  if (info.demo) b.push(['demo', '<b>Demo mode:</b> devices and the switcher are simulated. Changes here work while the demo runs, but are not saved to disk. Demo EDL logs go to the edl-demo folder.']);
+  if (info.fromRuntime) b.push(['info', 'Deck names, source labels and the vMix mapping are still kept in runtime-state.json, as in v2.4. The next save moves them into config.json; the current config.json is kept as config.backup.json.']);
   else if (info.oldLayout) b.push(['info', 'config.json is in the v2.4 layout. The next save rewrites it in the new layout; the current file is kept as config.backup.json.']);
   if (S && S.settingsError) b.push(['warn', `<b>SETTINGS NOT SAVED TO DISK.</b> config.json: ${esc(S.settingsError)}. The changes are live, and are saved as soon as the file can be written.`]);
   if (S && S.restartPort) b.push(['info', `The HTTP port is set to ${esc(S.restartPort)}: the pages move there the next time the server starts (they're on ${esc(info.listenPort)} now).`]);
@@ -676,8 +702,11 @@ function drivePreview() {
   }
 }
 function onEdit(el) {
-  if (el.id === 'swType' || el.id === 'pFile' || el.closest('dialog')) return;
-  if (el.dataset.k) setK(form, el.dataset.k, readVal(el));
+  if (el.id === 'pFile' || el.closest('dialog')) return;
+  if (el.dataset.k) {
+    setK(form, el.dataset.k, readVal(el));
+    if (el.dataset.k === 'switcher.type') { swResult = null; renderSwitch(); renderDevices(); dirtyUpdate(); return; }
+  }
   else if (el.dataset.f) {
     const d = form.devices.find(x => x.id === el.dataset.id); if (!d) return;
     if (el.dataset.f === 'type') { if (d.type !== el.value) changeType(d, el.value); dirtyUpdate(); return; }
@@ -700,7 +729,7 @@ function result(kind, html, lines = []) {
 function msg(title, html) { $('mTitle').textContent = title; $('mBody').innerHTML = html; $('dMsg').showModal(); }
 $('mOk').onclick = () => $('dMsg').close();
 async function save(extra = {}) {
-  if (swType === 'vmix' && !String(form.vmix.host || '').trim()) {
+  if (form.switcher.type === 'vmix' && !String(form.vmix.host || '').trim()) {
     errors = [{ path: ['vmix', 'host'], msg: "vMix IP address needed (or set the switcher's type to None)" }]; markErrors(); return;
   }
   $('save').disabled = true; $('save').textContent = 'Saving…';
@@ -738,7 +767,7 @@ async function save(extra = {}) {
 $('save').onclick = () => save();
 $('discard').onclick = () => {
   if (!confirm('Discard the unsaved changes on this page?')) return;
-  form = clone(base); errors = []; swType = swDefault();
+  form = clone(base); errors = [];
   renderAll(); $('result').innerHTML = '';
 };
 window.addEventListener('beforeunload', e => { if (dirty()) { e.preventDefault(); e.returnValue = ''; } });
@@ -750,7 +779,6 @@ async function load() {
   if (r.status === 401) return showLocked();
   info = await r.json();
   base = info.settings; form = clone(base); errors = [];
-  swType = swDefault();
   $('locked').hidden = true; $('main').hidden = false; $('savebar').hidden = false;
   renderAll();
 }
@@ -764,7 +792,7 @@ $('lockGo').onclick = async () => {
   $('lockPin').value = '';
   const keep = form, keptBase = base;
   await load();
-  if (keep && keptBase) { base = keptBase; form = keep; swType = swDefault(); renderAll(); } // unsaved changes survive the lock
+  if (keep && keptBase) { base = keptBase; form = keep; renderAll(); } // unsaved changes survive the lock
 };
 $('lockPin').onkeydown = e => { if (e.key === 'Enter') $('lockGo').onclick(); };
 // pick up changes made elsewhere (a label typed on the Control page) while this page has no unsaved changes
@@ -776,7 +804,7 @@ setInterval(async () => {
   const n = await r.json();
   const changed = JSON.stringify(n.settings) !== JSON.stringify(base) || JSON.stringify(n.profiles) !== JSON.stringify(info.profiles) || n.pinSet !== info.pinSet;
   if (!changed || dirty()) return;
-  info = n; base = n.settings; form = clone(base); swType = swDefault();
+  info = n; base = n.settings; form = clone(base);
   renderAll();
 }, 10000);
 const es = new EventSource('/events');
@@ -784,7 +812,7 @@ es.onmessage = e => {
   S = JSON.parse(e.data);
   $('demo').hidden = !S.demo;
   if (!info || !form) return;
-  updateStatus(); updateVmixSelects(); renderBanners(); edlLock();
+  updateStatus(); updateVmixSelects(); renderBanners(); edlLock(); renderLive();
 };
 load();
 </script>

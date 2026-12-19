@@ -18,3 +18,4 @@ tools/runtime-state.json
 *.log
 
 node_modules/
+captures/

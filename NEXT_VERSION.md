@@ -197,6 +197,34 @@ pre-fills `DCK01_LOAD2` … `DCK16_LOAD2` with no typing; switching to HFS+ chan
 **Done when:** recorded TSL packets from a real Carbonite (captured with `--debug`) produce the same
 EDL as the operator's actual cuts on a test show, including dissolves and a box effect.
 
+> **Decided:** a box (two or more cameras on air) is one event: the first camera's deck is the reel,
+> and a comment names the others with their timecode. When no mapped source is on air, the sources
+> that are (graphics, VT, a camera with no ISO deck) are logged as a no-ISO event: reel AX, the
+> source name as the clip name, "(no ISO recording)". Several unmapped sources together make one
+> event. Keys never make an event.
+>
+> **Done in code** (TSL and the switcher layer). Settings → Switcher has the type (None, vMix, TSL,
+> ATEM), each type's own settings, a read-only Test and a **live tally** list (every source the
+> switcher reports, its PGM/PVW lamps, and the last 30 changes), which is the debug view. Each deck
+> has one mapping per switcher type (`vmixInput`, `tslSource`, `atemInput`), so changing switcher
+> doesn't lose the others. TSL: the monitor listens for 3.1 and 5.0 on UDP and TCP on one port
+> (default 40001); 3.1 program tally bit 1–4; 5.0 side and colour; **Only from** (one or more sender
+> addresses, e.g. the Ultrix's routed tally instead of the Carbonite's); **Longest dissolve** (default
+> 5 s: two cameras together for longer are a box, logged from when the second came on); mix logged
+> at start (default) or end; anything on air under 2 frames is ignored. `--debug` saves the switcher's
+> tally to `captures\`, and `tools/replay-tally.js` replays it into a monitor with its timing.
+>
+> Tested on the mock TSL switcher (3.1 over UDP and TCP, 5.0 over UDP and TCP, both mix timings, a
+> box forming and ending, no-ISO graphics and two unmapped sources together, keys, the program tally
+> bit changed while logging, a sender filter, garbage data, a `--debug` capture replayed to the same
+> cuts in the same order), in demo mode, on Node 18.15, and with vMix unchanged against its old tests.
+>
+> Still to check on the real kit, between shows: which 3.1 tally bit the Carbonite uses for program,
+> and that it's on for keys and both sides of a dissolve as the TSL documents suggest (the live tally
+> list shows this in a minute); a `--debug` capture of a test show compared with the operator's cut
+> list, dissolves and a box included; the Ultrix's routed tally through **Only from**; Windows
+> Firewall letting the tally in (the monitor's Test says when nothing arrives).
+
 
 ### 4a. ATEM adapter
 
@@ -244,6 +272,39 @@ without a switcher.
   cuts, mixes (logged at transition start), a key on and off, and M/E re-entry if the model has a
   second M/E.
 - The monitor stays connected for a full show alongside ATEM Software Control and Companion.
+
+> **Done in code.** `atem-connection` 3.11.1 (exact pin, 27 packages with what it needs, MIT
+> licensed), loaded only when the switcher is an ATEM; the release zip ships `node_modules`, so the
+> show PC needs no internet. Read-only: the monitor never sends the ATEM a command. Settings: IP
+> address, port (always 9910), program M/E (1–4), re-entry (on), SuperSource as a box (on), key
+> comments (off), mix logged at start (default) or end, and a Test that reports the model, protocol
+> version, M/E count and what's on program. A cut is logged when the program input changes; a mix,
+> dip, wipe or DVE when it starts (the incoming source is the preview input), or with timing at
+> "end" when program changes at its end; a source on program for under 2 frames is ignored. Input
+> names are the ATEM's long names; the mapping list shows cameras, black, bars, colours, media
+> players and SuperSource (Black can't be mapped). Re-entry follows another M/E's program on the
+> program M/E (and on through further M/Es); SuperSource is one event for the sources in its enabled
+> boxes, first box as the reel. Key comments put `-- KEY  … KEY 1 on: GFX (ATEM input 9)` lines in
+> the .txt only (DSKs only when the program M/E is M/E 1). A lost connection shows on the pages and
+> reconnects on its own; an ATEM that never answers says "no answer from <address> (still trying)";
+> no library in the folder says so in Settings instead of stopping the server. Demo mode has a
+> simulated 2-M/E ATEM with cuts, mixes, a key, a DSK, graphics, replay, SuperSource and re-entry,
+> and needs no library.
+>
+> Tested against a mock ATEM written for this (UDP, the protocol as the library speaks it): cuts;
+> T-bar moves at both mix timings (logged when the T-bar starts to move; nothing for a T-bar moved
+> and brought back at "end"); a source on program for under 2 frames; keys and DSKs; SuperSource,
+> with its boxes changed on air; re-entry and a cut on the re-entered M/E; M/E 2 as program; an input
+> renamed; a dropped and restored connection; bad data; an ATEM that doesn't answer; a missing
+> library; Ctrl+C shutdown; a `--debug` capture replayed to the same cuts in the same order; and no
+> command packet ever sent. Also in demo mode, and on Node 18.15.
+>
+> Still to check on the real kit, between shows: the library loading on the show PC from the zip;
+> a test show on the real ATEM compared with the operator's cuts (cuts, mixes at their start, a key
+> on and off, re-entry if it has a second M/E, SuperSource if used); the monitor staying connected
+> for a full show alongside ATEM Software Control and Companion; the ATEM model and firmware it was
+> tested on (re-test after any ATEM update); Windows Firewall (allow Node.js on the show network
+> the first time Windows asks).
 ---
 
 ## 5. Smaller fixes and polish

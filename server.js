@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // WPT Record Monitor — monitors and controls HyperDecks, a TASCAM DA-6400 and
-// REAPER, follows the switcher's program tally (vMix, or TSL from a Carbonite, Ultrix …), and writes
-// an edit decision list.
-// No dependencies: Node 18.15+.
+// REAPER, follows the switcher's program tally (vMix, TSL from a Carbonite, Ultrix …, or a Blackmagic
+// ATEM), and writes an edit decision list.
+// No dependencies (Node 18.15+), except the ATEM library (atem-connection, in node_modules), which is
+// only loaded when the switcher is an ATEM.
 //
 //   node server.js                 use ./config.json (if there isn't one yet, set up on the Settings page)
 //   node server.js my-show.json    use another config
-//   node server.js --demo          simulated devices + simulated vMix (writes nothing to disk)
+//   node server.js --demo          simulated devices and switcher (vMix, TSL or ATEM; writes nothing but EDL logs)
 //   node server.js --debug         also print raw TASCAM / switcher traffic, and save the switcher's
 //                                  tally to captures/ (replay it with tools/replay-tally.js)
 
@@ -59,6 +60,7 @@ const DEFAULTS = {
   switcher: { type: 'vmix', transitionAt: 'start' },
   vmix: { host: '', port: 8099 },
   tsl: { port: 40001, version: 'auto', tally31: 1, side: 'any', color: 'red', from: '', longestDissolve: 5 },
+  atem: { host: '', port: 9910, me: 1, reentry: true, superSource: true, keyComments: false },
   edl: { fps: 29.97, dropFrame: null, folder: 'edl', splitAt999: false, recordStart: null },
   drives: { exfat: 'DCK{drive}_LOAD{load}', hfs: 'Deck{drive}_Load{load}' },
 };
@@ -68,10 +70,10 @@ const DEVICE_TYPES = {
   reaper: { label: 'REAPER', port: 8080, group: 'Audio', fields: { username: '', password: '', recordPath: '', channels: 64, sampleRate: 48000, bitDepth: 24, fps: 30 } },
 };
 // the switchers the EDL can follow, and the device field that maps a deck to each one's sources
-const SW_TYPES = { none: 'None', vmix: 'vMix', tsl: 'TSL' };
-const SRC_FIELD = { vmix: 'vmixInput', tsl: 'tslSource' };
-const SRC_WORD = { vmix: 'vMix input', tsl: 'TSL source' };
-const SRC_RANGE = { vmixInput: [1, 1000], tslSource: [0, 65534] };
+const SW_TYPES = { none: 'None', vmix: 'vMix', tsl: 'TSL', atem: 'ATEM' };
+const SRC_FIELD = { vmix: 'vmixInput', tsl: 'tslSource', atem: 'atemInput' };
+const SRC_WORD = { vmix: 'vMix input', tsl: 'TSL source', atem: 'ATEM input' };
+const SRC_RANGE = { vmixInput: [1, 1000], tslSource: [0, 65534], atemInput: [1, 65535] };
 const TSL_SIDES = ['any', 'left', 'text', 'right'], TSL_COLORS = { red: 1, green: 2, amber: 3 };
 const FPS_LIST = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
 const SAMPLE_RATES = [44100, 48000, 88200, 96000, 176400, 192000];
@@ -87,9 +89,11 @@ function normalize(raw) {
   for (const k of NUMERIC) c[k] = numify(c[k]);
   // a config from before the switcher setting: vMix if it has a vMix address (or nothing yet: a fresh install starts on vMix)
   if (!isObj(c.switcher)) c.switcher = { type: (isObj(c.vmix) && c.vmix.host) || !(Array.isArray(c.devices) && c.devices.length) ? 'vmix' : 'none' };
-  for (const k of ['warnings', 'switcher', 'vmix', 'tsl', 'edl', 'drives']) c[k] = Object.assign({}, DEFAULTS[k], isObj(c[k]) ? c[k] : {});
+  for (const k of ['warnings', 'switcher', 'vmix', 'tsl', 'atem', 'edl', 'drives']) c[k] = Object.assign({}, DEFAULTS[k], isObj(c[k]) ? c[k] : {});
   for (const k of ['port', 'tally31', 'longestDissolve']) c.tsl[k] = numify(c.tsl[k]);
   if (c.tsl.from == null) c.tsl.from = '';
+  for (const k of ['port', 'me']) c.atem[k] = numify(c.atem[k]);
+  if (c.atem.host == null) c.atem.host = '';
   for (const k of Object.keys(c.warnings)) c.warnings[k] = numify(c.warnings[k]);
   c.vmix.port = numify(c.vmix.port); if (c.vmix.host == null) c.vmix.host = '';
   c.edl.fps = numify(c.edl.fps);
@@ -125,7 +129,7 @@ function fillDriveIds(devs) {
 // the config.json layout: known settings first, in a fixed order, then anything else that was in the file
 function serialize(c) {
   const out = { configVersion: 3 };
-  for (const k of ['title', 'showName', 'httpPort', 'pollMs', 'slowPollMs', 'timeoutMs', 'startArmed', 'allowFormat', 'pin', 'warnings', 'switcher', 'vmix', 'tsl', 'edl', 'drives'])
+  for (const k of ['title', 'showName', 'httpPort', 'pollMs', 'slowPollMs', 'timeoutMs', 'startArmed', 'allowFormat', 'pin', 'warnings', 'switcher', 'vmix', 'tsl', 'atem', 'edl', 'drives'])
     if (c[k] !== undefined) out[k] = c[k];
   for (const k of Object.keys(c)) if (!(k in out) && k !== 'devices') out[k] = c[k];
   out.devices = (c.devices || []).map(d => {
@@ -210,6 +214,11 @@ function validate(c) {
   if (!TSL_COLORS[ts.color]) bad(['tsl', 'color'], 'TSL 5.0 program colour: red, green or amber');
   if (typeof ts.from !== 'string' || ts.from.split(',').map(x => x.trim()).filter(Boolean).some(h => !validHost(h))) bad(['tsl', 'from'], 'Only from: IP addresses separated by commas, or empty for any');
   if (!num(ts.longestDissolve, 0.5, 30)) bad(['tsl', 'longestDissolve'], 'Longest dissolve: 0.5 to 30 seconds');
+  const at = c.atem;
+  if (typeof at.host !== 'string' || (at.host !== '' && !validHost(at.host))) bad(['atem', 'host'], `ATEM IP address "${at.host}" isn't valid`);
+  if (!int(at.port, 1, 65535)) bad(['atem', 'port'], 'ATEM port: 1 to 65535 (an ATEM is always 9910)');
+  if (!int(at.me, 1, 4)) bad(['atem', 'me'], 'ATEM program M/E: 1 to 4');
+  for (const k of ['reentry', 'superSource', 'keyComments']) if (typeof at[k] !== 'boolean') bad(['atem', k], `ATEM ${k}: on or off`);
   const v = c.vmix;
   if (typeof v.host !== 'string' || (v.host !== '' && !validHost(v.host))) bad(['vmix', 'host'], `vMix IP address "${v.host}" isn't valid`);
   if (v.host && !int(v.port, 1, 65535)) bad(['vmix', 'port'], 'vMix port: 1 to 65535');
@@ -1231,6 +1240,156 @@ class TslSwitcher extends SwitcherBase(Device) {
 }
 const localIps = () => Object.values(os.networkInterfaces()).flat().filter(i => i && i.family === 'IPv4' && !i.internal).map(i => i.address);
 
+// ---------- Blackmagic ATEM (UDP 9910, through the atem-connection library): read-only ----------
+// The monitor only reads the switcher's state; it never sends it a command. The picture is the program
+// M/E's background: a cut is logged when its program input changes; a mix, wipe or dip when it starts
+// (the incoming source is preview while the transition runs), or with the mix timing at "end", when the
+// program input changes at its end. Keys and DSKs are never cuts (with "key comments" on, a line in the
+// .txt says when one goes on or off). Another M/E's program on the program M/E (re-entry) is followed to
+// what that M/E shows, and SuperSource is a box of the sources in its boxes, in box order.
+let atemLib = null;
+function loadAtemLib() {
+  if (atemLib) return atemLib;
+  let lib;
+  try { lib = require('atem-connection'); }
+  catch (e) {
+    const missing = e.code === 'MODULE_NOT_FOUND' && /'atem-connection'/.test(String(e.message).split('\n')[0]);
+    throw new Error(missing ? "the ATEM library isn't installed in this folder: use the release zip, which has it in the node_modules folder (or run  npm ci  here)"
+      : `the ATEM library didn't load (${String(e.message).split('\n')[0]}): reinstall the release zip`);
+  }
+  // left to itself, the library takes over Ctrl+C and quits at once, before the EDL is closed and the TASCAM logged out
+  try { const tc = require(require.resolve('threadedclass', { paths: [path.dirname(require.resolve('atem-connection'))] })); tc.ThreadedClassManager.handleExit = tc.RegisterExitHandlers.NO; } catch {}
+  return (atemLib = lib);
+}
+const ATEM_ME_OUT = id => id >= 10010 && id < 10100 && id % 10 === 0 ? id / 10 - 1001 : -1; // M/E n's program output
+const ATEM_SSRC = id => id >= 6000 && id < 6010 ? id - 6000 : -1;
+// sources a picture can be made of in the live list: cameras and other inputs, black, bars, colours, media players, SuperSource
+const ATEM_LISTED = i => i && [0, 1, 2, 3, 4, 6].includes(i.internalPortType) && i.inputId < 10000;
+// the program picture from the switcher's state: the source IDs on air, in order (several = SuperSource)
+function atemPicture(st, a, end) {
+  const mes = (st && st.video && st.video.mixEffects) || [], out = [], seen = new Set();
+  const add = (id, depth) => {
+    if (depth > 6) return;
+    const k = ATEM_ME_OUT(id), s = ATEM_SSRC(id);
+    if (k >= 0 && a.reentry && mes[k] && !seen.has(k)) return me(k, depth + 1);
+    if (s >= 0 && a.superSource) {
+      const on = ((((st.video.superSources || [])[s]) || {}).boxes || []).filter(b => b && b.enabled);
+      if (on.length) { for (const b of on) add(b.source, depth + 1); return; }
+    }
+    if (!out.includes(id)) out.push(id);
+  };
+  const me = (k, depth) => {
+    seen.add(k);
+    const m = mes[k], tp = m.transitionPosition || {}, sel = (m.transitionProperties || {}).selection;
+    const bg = Array.isArray(sel) ? sel.includes(1) : sel === undefined || !!(sel & 1);
+    add(!end && tp.inTransition && bg ? m.previewInput : m.programInput, depth);
+  };
+  if (mes[a.me - 1]) me(a.me - 1, 0);
+  return out;
+}
+// tally lamps as the ATEM's multiviewer shows them: everything visible on the program M/E, and its preview
+function atemLamps(st, a) {
+  const mes = (st && st.video && st.video.mixEffects) || [], pgm = new Set(), pvw = new Set();
+  const walk = (id, set, seen, depth = 0) => {
+    if (id == null || depth > 6) return;
+    set.add(id);
+    const k = ATEM_ME_OUT(id), s = ATEM_SSRC(id);
+    if (k >= 0 && mes[k] && !seen.has(k)) me(k, set, seen, depth + 1);
+    if (s >= 0) for (const b of (((st.video.superSources || [])[s]) || {}).boxes || []) if (b && b.enabled) walk(b.source, set, seen, depth + 1);
+  };
+  const me = (k, set, seen, depth) => {
+    seen.add(k);
+    const m = mes[k];
+    walk(m.programInput, set, seen, depth);
+    if (m.transitionPosition && m.transitionPosition.inTransition) walk(m.previewInput, set, seen, depth);
+    for (const u of m.upstreamKeyers || []) if (u && u.onAir) walk(u.fillSource, set, seen, depth);
+    if (k === 0) for (const d of st.video.downstreamKeyers || []) if (d && (d.onAir || d.inTransition) && d.sources) walk(d.sources.fillSource, set, seen, depth);
+  };
+  const m = mes[a.me - 1];
+  if (m) { me(a.me - 1, pgm, new Set(), 0); walk(m.previewInput, pvw, new Set([a.me - 1])); }
+  return { pgm, pvw };
+}
+class AtemSwitcher extends SwitcherBase(Device) {
+  constructor(c) {
+    super({ id: 'atem', name: 'ATEM', type: 'atem', host: c.atem.host });
+    this.initSw('atem');
+    this.cfg = c; this.names = {}; this.st = null; this.cand = null; this.keys = null; this.libErrors = 0;
+    this.set({ online: false, error: 'connecting' });
+  }
+  get settleMs() { return Math.round(2000 / EDL_CFG.fps); } // two frames
+  start() {
+    const a = this.cfg.atem;
+    let lib;
+    try { lib = loadAtemLib(); } catch (e) { this.set({ online: false, error: e.message }); log(`ATEM: ${e.message}`); return; }
+    try {
+      const atem = this.atem = new lib.BasicAtem({ disableMultithreaded: true, disableExitHandlers: true, maxReconnectDelay: 5000, debugBuffers: DEBUG });
+      atem.on('connected', () => this.safe(() => {
+        if (this.stopped) return;
+        this.set({ online: true, error: '' });
+        log(`ATEM: connected to ${a.host} (${this.model()})`);
+        this.onState(atem.state);
+      }));
+      atem.on('disconnected', () => this.safe(() => { if (!this.stopped) { this.set({ online: false, error: 'connection lost: reconnecting' }); log(`ATEM: lost the connection to ${a.host}; reconnecting`); } }));
+      atem.on('stateChanged', st => this.safe(() => { if (!this.stopped && atem.status === 2) this.onState(st); }));
+      atem.on('error', e => { this.libErrors++; if (DEBUG || this.libErrors <= 5) log(`ATEM: ${e}`); });
+      atem.on('info', m => this.safe(() => { // with --debug: every packet from the ATEM, for the capture
+        const r = DEBUG && /^RECV ([0-9a-f]+)$/.exec(m);
+        if (r && r[1].length > 24) capture.add('atem', { hex: r[1].slice(24) }); else if (DEBUG && !r && !/^SEND /.test(m)) log(`ATEM: ${m}`);
+      }));
+      atem.connect(a.host, +a.port || 9910).catch(e => this.set({ online: false, error: String(e && e.message || e) }));
+      this._wait = setTimeout(() => { if (!this.s.online && this.s.error === 'connecting') this.set({ error: `no answer from ${a.host} (still trying)` }); }, 6000);
+    } catch (e) { this.set({ online: false, error: `the ATEM library failed: ${e.message}` }); }
+  }
+  stop() {
+    this.stopped = true;
+    clearTimeout(this._settle); clearTimeout(this._wait);
+    if (this.atem) { const atem = this.atem; this.atem = null; atem.removeAllListeners(); atem.on('error', () => {}); atem.destroy().catch(() => {}); }
+  }
+  safe(fn) { try { fn(); } catch (e) { log(`ATEM: ${e.message}`); } } // nothing from the ATEM stops the server
+  model() { const i = (this.st || (this.atem && this.atem.state) || {}).info || {}; return [i.productIdentifier || 'ATEM', i.apiVersion ? `protocol ${i.apiVersion >> 16}.${i.apiVersion & 0xffff}` : ''].filter(Boolean).join(', '); }
+  carry(o) { super.carry(o); this.names = o.names; }
+  reconfig(c) { this.cfg = c; if (this.st) this.onState(this.st); } // M/E, re-entry, SuperSource, mix timing: applied to the state as it is
+  nameOf(id) { return this.names[id] || ((this.st && this.st.inputs && this.st.inputs[id]) || {}).longName || `ATEM ${id}`; }
+  meCount() { return ((this.st && this.st.video && this.st.video.mixEffects) || []).filter(Boolean).length; }
+  onState(st) {
+    if (!st || !st.video) return;
+    this.st = st;
+    const a = this.cfg.atem, at = Date.now(), names = {};
+    for (const i of Object.values(st.inputs || {})) if (ATEM_LISTED(i)) names[i.inputId] = i.longName || i.shortName || `ATEM ${i.inputId}`;
+    this.names = names;
+    const meOk = !!(st.video.mixEffects || [])[a.me - 1];
+    const err = meOk ? '' : `this ATEM has no M/E ${a.me} (it has ${this.meCount()}): change the program M/E in Settings`;
+    if (this.s.online && this.s.error !== err) { this.set({ error: err }); if (err) log(`ATEM: ${err}`); }
+    // lamps for the live tally list
+    const { pgm, pvw } = atemLamps(st, a);
+    for (const id of new Set([...Object.keys(names).map(Number), ...pgm, ...pvw, ...Object.keys(this.lamps).map(Number)])) this.lamp(id, pgm.has(id), pvw.has(id), at);
+    if (!meOk) return;
+    // keys: never a cut; with key comments on, a line in the .txt
+    const m = st.video.mixEffects[a.me - 1], now = {};
+    (m.upstreamKeyers || []).forEach((u, i) => { if (u) now[`KEY ${i + 1}`] = [!!u.onAir, u.fillSource]; });
+    if (a.me === 1) (st.video.downstreamKeyers || []).forEach((d, i) => { if (d) now[`DSK ${i + 1}`] = [!!d.onAir, d.sources && d.sources.fillSource]; });
+    if (this.keys && a.keyComments) for (const [k, [on, fill]] of Object.entries(now)) if (this.keys[k] && this.keys[k][0] !== on) edl.note(`${k} ${on ? 'on' : 'off'}${fill != null ? `: ${this.nameOf(fill)} (${SRC_WORD.atem} ${fill})` : ''}`, at);
+    this.keys = now;
+    // the picture, once it has held for two frames
+    const ids = atemPicture(st, a, this.cfg.switcher.transitionAt === 'end');
+    if (!ids.length) return;
+    const pic = { ids, names: ids.map(id => this.nameOf(id)) }, key = picKey(pic);
+    if (this.cand && this.cand.key === key) return;
+    clearTimeout(this._settle);
+    this.cand = { key, pic, at };
+    if (!this.pic) return this.setPicture(pic, at);   // the first picture after connecting
+    if (key === picKey(this.pic)) return;           // back to what's logged within two frames: nothing
+    this._settle = setTimeout(() => this.safe(() => { if (this.cand && this.cand.key === key && !this.stopped) this.setPicture(this.cand.pic, this.cand.at); }), this.settleMs);
+  }
+  info() {
+    const a = this.cfg.atem, n = this.meCount();
+    return this.swInfo({
+      where: DEMO ? '' : `${a.host}${+a.port !== 9910 ? ':' + a.port : ''}`,
+      extra: this.st ? `${this.model()}, M/E ${a.me} of ${n || '?'}${this.libErrors ? `, ${this.libErrors} unreadable` : ''}` : '',
+    });
+  }
+}
+
 // ---------- --debug: the switcher's tally, saved to captures/ for tools/replay-tally.js ----------
 // One JSON line per message: { t: ms since the capture started, kind, … }. Written in the background
 // a second at a time, and a failed write is only logged: it never touches the cut path.
@@ -1306,7 +1465,7 @@ class LogFile {
 
 // ---------- EDL logger ----------
 // the .txt log's source columns, per switcher (4 and 24 wide, as for vMix)
-const COL = { vmix: ['vMIX', 'vMIX INPUT TITLE        '], tsl: ['TSL ', 'TSL SOURCE NAME         '] };
+const COL = { vmix: ['vMIX', 'vMIX INPUT TITLE        '], tsl: ['TSL ', 'TSL SOURCE NAME         '], atem: ['ATEM', 'ATEM INPUT NAME         '] };
 // Record TC = line TC. Past midnight it carries on as 24:00:00:00, 24:00:01:00 … so the timeline
 // stays in order (or the timeline starts at edl.recordStart, if set). One .edl per show, with
 // 4-digit event numbers after 999 (or 999-event parts with edl.splitAt999). Each event is written
@@ -1450,6 +1609,14 @@ const edl = {
     const p = decks[0], deckTxt = this.deckText(ev);
     this.txt.add(`-- BOX (cut ${pad(ev.n, 4)}) ISO TC ${(p && p.tc) || '--:--:--:--'}: ${ev.input} ${ev.title} → ${deckTxt}. In the .edl, cut ${pad(ev.n, 4)} is one event on ${p ? reelOf(p.name) : 'AX'}'s reel\r\n`);
     log(`EDL ${pad(ev.n, 4)}: is a box: ${SW_TYPES[ev.kind]} ${ev.input} ${ev.title} → ${deckTxt}`);
+  },
+  // a line in the .txt only (ATEM key comments: "DSK 1 on: Lower Third"); not a cut, not in the .edl
+  note(text, at = Date.now()) {
+    if (!this.active || !this.events.length) return;
+    try {
+      const t = new Date(at);
+      this.txt.add(`-- KEY\t${t.toTimeString().slice(0, 8)}.${pad(t.getMilliseconds(), 3)}\t${this.stamp(at).lineTc}\t${text}\r\n`);
+    } catch (e) { log(`EDL: error noting "${text}": ${e.message}`); } // runs just before a cut is worked out: never throws
   },
   deckText(ev) {
     const one = d => d.name + (d.label ? ` [${d.label}]` : '') + (d.recording ? '' : ' (NOT RECORDING)');
@@ -1642,6 +1809,46 @@ class SimTsl extends TslSwitcher {
   stop() { this.stopped = true; clearTimeout(this._t); for (const r of Object.values(this.raw)) clearTimeout(r.timer); clearTimeout(this._box); }
 }
 
+// demo: an ATEM 2 M/E, as its state would come from the library (cameras 1–8, GFX, replay, a lower third
+// on the media player, SuperSource, M/E 2 re-entered)
+class SimAtem extends AtemSwitcher {
+  start() {
+    this.set({ online: true, error: '' });
+    const names = { 1: 'CAM 1 WIDE', 2: 'CAM 2 DEALER', 3: 'CAM 3 SEAT 1-3', 4: 'CAM 4 SEAT 4-6', 5: 'CAM 5 SEAT 7-9', 6: 'CAM 6 JIB', 7: 'CAM 7 RAIL', 8: 'CAM 8 HAND',
+      9: 'GFX LEADERBOARD', 10: 'REPLAY', 0: 'Black', 3010: 'LOWER 3RD', 6000: 'SuperSource', 10020: 'ME 2 Program' };
+    const st = { info: { productIdentifier: 'ATEM (demo)', apiVersion: 0x2001e }, inputs: {}, video: {} };
+    for (const [id, n] of Object.entries(names)) st.inputs[id] = { inputId: +id, longName: n, internalPortType: +id === 0 ? 1 : +id < 1000 ? 0 : +id === 3010 ? 4 : +id === 6000 ? 6 : 128 };
+    const me = (pgm, pvw) => ({ programInput: pgm, previewInput: pvw, transitionPosition: { inTransition: false, handlePosition: 0 }, transitionProperties: { style: 0, selection: [1] }, upstreamKeyers: [{ upstreamKeyerId: 0, onAir: false, fillSource: 3010 }] });
+    st.video.mixEffects = [me(1, 2), me(5, 6)];
+    st.video.downstreamKeyers = [{ onAir: false, inTransition: false, sources: { fillSource: 9, cutSource: 9 } }];
+    st.video.superSources = [{ boxes: [{ enabled: true, source: 1 }, { enabled: true, source: 2 }, { enabled: false, source: 3 }, { enabled: false, source: 4 }] }];
+    const m = st.video.mixEffects[0], tp = m.transitionPosition;
+    const upd = () => this.safe(() => this.onState(st));
+    const later = (ms, fn) => { this._t = setTimeout(() => { if (!this.stopped) fn(); }, ms); };
+    const cam = () => { let c; do c = 1 + Math.floor(Math.random() * 8); while (c === m.programInput); return c; };
+    const cut = to => { m.previewInput = m.programInput; m.programInput = to; upd(); };
+    const next = () => { m.previewInput = cam(); upd(); later(2500 + Math.random() * 5000, step); };
+    const step = () => {
+      const r = Math.random(), to = m.previewInput >= 1 && m.previewInput <= 8 && m.previewInput !== m.programInput ? m.previewInput : cam();
+      if (r < 0.45) { cut(to); return next(); }                                                             // cut
+      if (r < 0.65) { // 1 s mix: the incoming camera is preview while the transition runs
+        m.previewInput = to; tp.inTransition = true; const t0 = Date.now();
+        const go = () => { const p = (Date.now() - t0) / 1000; if (p < 1) { tp.handlePosition = Math.round(p * 10000); upd(); later(40, go); } else { tp.inTransition = false; tp.handlePosition = 0; cut(to); next(); } };
+        return later(40, go);
+      }
+      if (r < 0.75) { m.upstreamKeyers[0].onAir = true; upd(); return later(4000, () => { m.upstreamKeyers[0].onAir = false; upd(); next(); }); } // lower third
+      if (r < 0.82) { st.video.downstreamKeyers[0].onAir = true; upd(); return later(4000, () => { st.video.downstreamKeyers[0].onAir = false; upd(); next(); }); } // DSK bug
+      if (r < 0.88) { cut(9); return later(4000, () => { cut(to); next(); }); }                             // full-screen graphics
+      if (r < 0.93) { cut(10); return later(5000, () => { cut(to); next(); }); }                            // replay
+      if (r < 0.97) { const b = st.video.superSources[0].boxes; b[0].source = to; b[1].source = cam(); cut(6000); return later(9000, () => { cut(cam()); next(); }); } // SuperSource: two cameras
+      st.video.mixEffects[1].programInput = 1 + Math.floor(Math.random() * 8); cut(10020); later(5000, () => { cut(to); next(); }); // M/E 2 re-entered
+    };
+    this.st = st; upd();
+    later(3000, step);
+  }
+  stop() { this.stopped = true; clearTimeout(this._t); clearTimeout(this._settle); }
+}
+
 // ---------- boot ----------
 const TYPES = { hyperdeck: HyperDeck, tascam: Tascam, reaper: Reaper };
 const devices = [];
@@ -1650,9 +1857,10 @@ const makeDevice = c => new (DEMO ? Sim : TYPES[c.type])(c);
 // the switcher the EDL follows (demo mode: a simulated one of the same type)
 function makeSwitcher() {
   const t = cfg.switcher.type;
-  if (DEMO) return t === 'vmix' ? new SimVMix({ host: 'demo' }) : t === 'tsl' ? new SimTsl(cfg) : null;
+  if (DEMO) return t === 'vmix' ? new SimVMix({ host: 'demo' }) : t === 'tsl' ? new SimTsl(cfg) : t === 'atem' ? new SimAtem(cfg) : null;
   if (t === 'vmix') return cfg.vmix.host ? new VMix(cfg.vmix) : null;
   if (t === 'tsl') return new TslSwitcher(cfg);
+  if (t === 'atem') return cfg.atem.host ? new AtemSwitcher(cfg) : null;
   return null;
 }
 for (const c of cfg.devices) {
@@ -1709,14 +1917,15 @@ setInterval(flushConfig, 5000);
 function saveShowData() { if (cfgDisk.v3) writeConfig(false); saveRuntime(); }
 
 // ---------- settings: what a save will do, and doing it live ----------
-const FIELD = { name: 'name', type: 'type', host: 'IP address', port: 'port', group: 'group', driveId: 'drive ID', label: 'source label', vmixInput: 'vMix input', tslSource: 'TSL source',
+const FIELD = { name: 'name', type: 'type', host: 'IP address', port: 'port', group: 'group', driveId: 'drive ID', label: 'source label', vmixInput: 'vMix input', tslSource: 'TSL source', atemInput: 'ATEM input',
   password: 'password', username: 'username', recordPath: 'record path', channels: 'channels', sampleRate: 'sample rate', bitDepth: 'bit depth', fps: 'timecode fps' };
 const TOP = { title: 'Title', showName: 'Show name', httpPort: 'HTTP port', pollMs: 'Poll interval', slowPollMs: 'Slow poll', timeoutMs: 'Timeout',
   startArmed: 'Start armed', allowFormat: 'Allow format', 'warnings.lowRemainingMinutes': 'Low media (minutes)',
   'warnings.criticalRemainingMinutes': 'Critical media (minutes)', 'warnings.staleTimecodeSeconds': 'Timecode stalled (seconds)',
   'switcher.type': 'Switcher', 'switcher.transitionAt': 'Log a mix at', 'vmix.host': 'vMix IP address', 'vmix.port': 'vMix port',
   'tsl.port': 'TSL port', 'tsl.version': 'TSL version', 'tsl.tally31': 'TSL 3.1 program tally', 'tsl.side': 'TSL 5.0 tally', 'tsl.color': 'TSL 5.0 program colour',
-  'tsl.from': 'TSL only from', 'tsl.longestDissolve': 'Longest dissolve (seconds)', 'edl.fps': 'Frame rate', 'edl.dropFrame': 'Drop frame', 'edl.folder': 'EDL folder',
+  'tsl.from': 'TSL only from', 'tsl.longestDissolve': 'Longest dissolve (seconds)', 'atem.host': 'ATEM IP address', 'atem.port': 'ATEM port',
+  'atem.me': 'ATEM program M/E', 'atem.reentry': 'Follow M/E re-entry', 'atem.superSource': 'SuperSource as a box', 'atem.keyComments': 'Key comments in the .txt', 'edl.fps': 'Frame rate', 'edl.dropFrame': 'Drop frame', 'edl.folder': 'EDL folder',
   'edl.splitAt999': 'EDL in 999-cut parts', 'edl.recordStart': 'EDL timeline start', 'drives.exfat': 'exFAT drive names', 'drives.hfs': 'HFS+ drive names' };
 const getPath = (o, k) => k.split('.').reduce((x, s) => x == null ? x : x[s], o);
 const showVal = (v, k = '') => k === 'edl.dropFrame' ? (v == null ? 'auto' : v ? 'on' : 'off') : k === 'switcher.type' ? SW_TYPES[v] || String(v)
@@ -1738,7 +1947,8 @@ function folderProblem(dir) {
   catch (e) { return WRITE_ERR[e.code] || e.code || e.message; }
 }
 // the switcher settings that need a new connection (demo mode: only the type, everything else is simulated)
-const swConn = c => JSON.stringify(DEMO ? [c.switcher.type] : c.switcher.type === 'vmix' ? ['vmix', c.vmix.host, +c.vmix.port] : c.switcher.type === 'tsl' ? ['tsl', +c.tsl.port] : [c.switcher.type]);
+const swConn = c => JSON.stringify(DEMO ? [c.switcher.type] : c.switcher.type === 'vmix' ? ['vmix', c.vmix.host, +c.vmix.port] : c.switcher.type === 'tsl' ? ['tsl', +c.tsl.port]
+  : c.switcher.type === 'atem' ? ['atem', c.atem.host, +c.atem.port] : [c.switcher.type]);
 function planChanges(cur, next) {
   const lines = [], confirm = [], refuse = [], restart = [];
   const ask = (key, msg) => confirm.push({ key, msg });
@@ -1760,6 +1970,10 @@ function planChanges(cur, next) {
   if (logging && curT === 'tsl' && nextT === 'tsl' && tslMeaning.length)
     ask('tsl', tslMeaning.includes('port') ? 'The EDL is logging: tally sent while the monitor moves to the new TSL port is missed, and the switcher must send to the new port.'
       : 'The EDL is logging: which tally counts as program changes now, so the picture may change and be logged as a cut.');
+  if (logging && curT === 'atem' && nextT === 'atem' && !DEMO && (cur.atem.host !== next.atem.host || +cur.atem.port !== +next.atem.port))
+    ask('atem', next.atem.host ? 'The EDL is logging: a cut made while the monitor connects to the ATEM at the new address is missed.' : 'The EDL is logging and the ATEM is being removed: no more cuts will be logged.');
+  else if (logging && curT === 'atem' && nextT === 'atem' && ['me', 'reentry', 'superSource'].some(k => !same(cur.atem[k], next.atem[k])))
+    ask('atem', 'The EDL is logging: what counts as the program picture changes now, so it may change and be logged as a cut.');
   if (!DEMO && !logging && cur.edl.folder !== next.edl.folder) {
     const dir = path.resolve(CFG_DIR, next.edl.folder), why = folderProblem(dir);
     if (why) ask(`folder:${dir}`, `The EDL folder ${dir} can't be written to (${why}). Logs started there will show EDL NOT SAVING until it can.`);
@@ -1832,6 +2046,7 @@ function applySettings(next) {
     if (!same && edl.active) edl.swMoved = true;     // a new type: its first picture is only a cut if it's different decks
     if (prev.switcher.type !== next.switcher.type) log(`Switcher: ${SW_TYPES[prev.switcher.type] || prev.switcher.type} → ${SW_TYPES[next.switcher.type]} in Settings`);
     else if (next.switcher.type === 'vmix') log(sw ? `vMix: ${old ? 'moved' : 'added'} in Settings (${next.vmix.host}:${next.vmix.port})` : 'vMix: removed in Settings');
+    else if (next.switcher.type === 'atem') log(sw ? `ATEM: ${old ? 'moved' : 'added'} in Settings (${next.atem.host})` : 'ATEM: removed in Settings');
   } else if (sw) sw.reconfig(next);
 }
 
@@ -2064,9 +2279,40 @@ async function probeTsl(c) {
   if (!got.n) return { ok: 'warn', text: `listened on ${port} for 4 s: nothing received${errs.length ? ` (${errs.join('; ')})` : ''}. ${where} Also check Windows Firewall lets Node.js receive on this port.` };
   return { ok: true, text: `listened on ${port} for 4 s: ${got.n} packet${got.n === 1 ? '' : 's'} from ${[...got.from].join(', ')} (TSL ${[...got.v].join(', ')}). Save to start using it.` };
 }
+// read-only: connects, reads what the ATEM is and what's on program, and disconnects (or answers from the live connection)
+async function probeAtem(c) {
+  const host = String(c.host || '').trim(), port = +c.port || 9910, me = +c.me || 1;
+  if (!validHost(host)) return { ok: false, text: host ? `"${host}" isn't a valid IP address` : "enter the ATEM's IP address first" };
+  const describe = st => {
+    const i = st.info || {}, mes = (st.video.mixEffects || []).filter(Boolean).length, m = (st.video.mixEffects || [])[me - 1];
+    const ins = Object.values(st.inputs || {}).filter(x => x && x.internalPortType === 0).length, nm = id => ((st.inputs || {})[id] || {}).longName || '';
+    return `${i.productIdentifier || 'ATEM'}${i.apiVersion ? ` (protocol ${i.apiVersion >> 16}.${i.apiVersion & 0xffff})` : ''}, ${mes} M/E${mes === 1 ? '' : 's'}, ${ins} inputs; ${m ? `M/E ${me} program: input ${m.programInput} ${nm(m.programInput)}` : `there's no M/E ${me}: choose another program M/E`}`;
+  };
+  const live = sw && sw.kind === 'atem' && !DEMO && String(sw.cfg.atem.host).toLowerCase() === host.toLowerCase() && +sw.cfg.atem.port === port ? sw : null;
+  if (live) {
+    if (!live.s.online || !live.st) return { ok: false, text: `the monitor is trying to connect to ${host}: ${live.s.error || 'no answer yet'}. Check the address, the network, and that the ATEM is on.` };
+    return { ok: true, text: `connected: ${describe(live.st)}` };
+  }
+  let lib;
+  try { lib = loadAtemLib(); } catch (e) { return { ok: false, text: e.message }; }
+  let atem;
+  try {
+    atem = new lib.BasicAtem({ disableMultithreaded: true, disableExitHandlers: true, maxReconnectDelay: 5000 });
+    atem.on('error', () => {});
+    const ok = await new Promise(res => {
+      const t = setTimeout(() => res(false), 5000);
+      atem.once('connected', () => { clearTimeout(t); res(true); });
+      atem.connect(host, port).catch(() => { clearTimeout(t); res(false); });
+    });
+    if (!ok) return { ok: false, text: `no answer from ${host} in 5 s. Check the address (ATEM Setup shows it), the network, and that the ATEM is on.` };
+    return { ok: true, text: `${describe(atem.state)}. Read only: nothing on the ATEM was changed. Save to start using it.` };
+  } catch (e) { return { ok: false, text: `the ATEM library failed: ${e.message}` }; }
+  finally { if (atem) { atem.removeAllListeners(); atem.on('error', () => {}); atem.destroy().catch(() => {}); } }
+}
 async function testTarget(b) {
   if (DEMO) return { ok: 'warn', text: "Demo mode: devices are simulated, so there's nothing real to test." };
   if (isObj(b.tsl)) return probeTsl(b.tsl);
+  if (isObj(b.atem)) return probeAtem(b.atem);
   const isVmix = isObj(b.vmix), c = isVmix ? b.vmix : isObj(b.device) ? b.device : {};
   const type = isVmix ? 'vmix' : c.type, host = String(c.host || '').trim(), port = +c.port;
   const typeName = t => t === 'vmix' ? 'vMix' : (DEVICE_TYPES[t] || {}).label || t;
@@ -2334,8 +2580,8 @@ async function settingsRoute(req, res, url, q, b) {
   if (url === '/api/settings' && !post) return [200, settingsInfo()];
   if (url === '/api/settings' && post) return saveSettings(b);
   if (url === '/api/settings/test' && post) {
-    const r = await testTarget(b), c = b.vmix || b.tsl || b.device || {};
-    log(`TEST ${c.name || (b.vmix ? 'vMix' : b.tsl ? 'TSL' : c.type)} ${b.tsl ? 'port' : c.host + ':'}${c.port}: ${r.ok === true ? 'OK' : r.ok ? 'CHECK' : 'FAILED'}: ${r.text}`);
+    const r = await testTarget(b), c = b.vmix || b.tsl || b.atem || b.device || {};
+    log(`TEST ${c.name || (b.vmix ? 'vMix' : b.tsl ? 'TSL' : b.atem ? 'ATEM' : c.type)} ${b.tsl ? 'port ' + c.port : c.host + (c.port ? ':' + c.port : '')}: ${r.ok === true ? 'OK' : r.ok ? 'CHECK' : 'FAILED'}: ${r.text}`);
     return [200, r];
   }
   if (url === '/api/settings/import' && post) return settingsFromText(String(b.text || ''));

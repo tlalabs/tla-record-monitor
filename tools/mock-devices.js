@@ -9,6 +9,7 @@
 //   node tools/mock-devices.js --tsl 5.0 --tsl-tcp   the mock TSL switcher sends 5.0 over TCP (default 3.1 over UDP)
 //   node server.js tools/mock-config.json      (in a second window)
 //   node server.js tools/mock-config-tsl.json  the same decks, with the mock TSL switcher instead of vMix
+//   node server.js tools/mock-config-atem.json the same decks, with the mock ATEM (needs the ATEM library: npm ci)
 //
 // Drive names: each mock HyperDeck's USB drive starts as DCKnn_LOAD1 (nn = its number, 19907 → 07).
 // Type  name 7 DCK07_LOAD3  and Enter to rename deck 7's USB drive, to test the Format dialog's load
@@ -39,6 +40,13 @@
 //          tsl auto · tsl fast 500 80 · tsl mode 5.0 tcp.  A test script sends the same as lines to TCP
 //          19940 (CUT 2, MIX 3 1000, BOX 1 2, ON 4, OFF 4, HOLD, AUTO, FAST 500 80, MODE 5.0 TCP 40001,
 //          RAW <hex>, REFRESH 0, ALLOFF); each line is answered OK.
+//   9910   a mock ATEM (2 M/E; UDP, the ATEM protocol as the atem-connection library speaks it). Inputs 1–8
+//          CAM 1–8, 9 GFX, 10 VT 1, 3010 Media Player 1, 6000 SuperSource (boxes CAM 1 + CAM 2), 10020 M/E 2's
+//          program (re-entry; M/E 2 has CAM 3 on program). With a monitor connected it cuts, mixes, keys,
+//          goes to SuperSource, a DSK, GFX and M/E 2 every 2 s. In this window:  atem cut 2 · atem mix 3 1000 ·
+//          atem key 1 on · atem dsk 1 on · atem box 1 2 · atem hold · atem auto · atem drop · atem up.  A test
+//          script sends the same as lines to TCP 19950 (CUT 2, MIX 3 1000, TBAR 4 5000, TBAR OFF, KEY 1 ON,
+//          DSK 1 OFF, BOX 1 2 3, NAME 1 WIDE, HOLD, AUTO, FAST 300 100, DROP, UP, RAWCMD <hex>).
 // Each HyperDeck and vMix connection is logged, so a test can see which devices reconnected.
 
 'use strict';
@@ -194,6 +202,7 @@ function vmix(ports) {
   process.stdin.on('data', d => {
     const l = String(d).trim(), m = l.match(/^fast (\d+)(?: (\d+))?$/i), n = l.match(/^name (\d+) (\S+)$/i);
     if (/^tsl /i.test(l)) { if (!tslCommand(l)) log('TSL: commands are cut N, mix N ms, box A B, key on, key off, on N, off N, hold, auto, fast N ms, mode 3.1|5.0 udp|tcp'); }
+    else if (/^atem /i.test(l)) { if (!atemCommand(l)) log('ATEM: commands are cut N [me], mix N ms [me], pvw N [me], tbar N pos [me], tbar off, key K on|off [me], dsk K on|off, box A B [C D], name N text, hold, auto, fast N ms, drop, up'); }
     else if (m) fastCuts(+m[1], +m[2] || 80);
     else if (/^auto$/i.test(l)) { auto = true; log('vMix: cutting every 1.5 s again'); }
     else if (n) { if (decks[+n[1]]) decks[+n[1]].setName(n[2]); else log(`there's no mock deck ${n[1]}`); }
@@ -273,3 +282,114 @@ function tslSender() {
   return l => { const m = l.match(/^tsl (.+)$/i); return m ? command(m[1]) : false; };
 }
 const tslCommand = tslSender();
+
+// ---------- ATEM switcher (UDP 9910, the protocol the monitor reads through the atem-connection library) ----------
+// Only what the monitor reads: version, topology, input names, program and preview, transitions, keys,
+// DSKs and SuperSource boxes. A 2 M/E switcher: inputs 1–8 cameras, 9 GFX, 10 VT 1; M/E 2's program
+// (10020) can be put on M/E 1 (re-entry); SuperSource 6000 starts with boxes CAM 1 and CAM 2.
+function atemMock() {
+  const dgram = require('dgram');
+  const arg = n => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : null; };
+  const port = +(arg('--atem-port') || 9910);
+  const inputs = { 0: ['Black', 'BLK', 1], 1000: ['Color Bars', 'BARS', 2], 2001: ['Color 1', 'COL1', 3], 2002: ['Color 2', 'COL2', 3],
+    3010: ['Media Player 1', 'MP1', 4], 3011: ['Media Player 1 Key', 'MP1K', 5], 3020: ['Media Player 2', 'MP2', 4], 3021: ['Media Player 2 Key', 'MP2K', 5],
+    6000: ['SuperSource', 'SSRC', 6], 9: ['GFX', 'GFX', 0], 10: ['VT 1', 'VT1', 0],
+    10010: ['Program', 'PGM', 128], 10011: ['Preview', 'PVW', 128], 10020: ['ME 2 Program', 'M2PG', 128], 10021: ['ME 2 Preview', 'M2PV', 128] };
+  for (let i = 1; i <= 8; i++) inputs[i] = [`CAM ${i}`, `CAM${i}`, 0];
+  const me = [{ pgm: 1, pvw: 2, inT: false, pos: 0, keys: [false, false], fill: [9, 3010] }, { pgm: 3, pvw: 4, inT: false, pos: 0, keys: [false, false], fill: [9, 3020] }];
+  const dsk = [{ on: false, fill: 3010, cut: 3011 }, { on: false, fill: 3020, cut: 3021 }];
+  const boxes = [{ en: true, src: 1 }, { en: true, src: 2 }, { en: false, src: 3 }, { en: false, src: 4 }];
+  const cmd = (name, body) => { const b = Buffer.alloc(8 + body.length); b.writeUInt16BE(b.length, 0); b.write(name, 4, 'ascii'); body.copy(b, 8); return b; };
+  const C = {
+    ver: () => { const b = Buffer.alloc(4); b.writeUInt16BE(2, 0); b.writeUInt16BE(30, 2); return cmd('_ver', b); }, // protocol 2.30 (8.1.1)
+    pin: () => { const b = Buffer.alloc(44); b.write('Mock ATEM 2 M/E', 0, 'latin1'); return cmd('_pin', b); },
+    top: () => { const b = Buffer.alloc(28); [2, 24, 2, 6, 0, 2, 1, 1, 4, 1, 1, 1].forEach((v, i) => { b[i] = v; }); return cmd('_top', b); },
+    meC: k => cmd('_MeC', Buffer.from([k, 2, 0, 0])),
+    inPr: id => { const [n, s, t] = inputs[id], b = Buffer.alloc(36); b.writeUInt16BE(+id, 0); b.write(n.slice(0, 19), 2, 'latin1'); b.write(s.slice(0, 4), 22, 'latin1'); b.writeUInt16BE(t ? 0 : 1, 28); b[32] = t; b[34] = 0x1f; b[35] = 3; return cmd('InPr', b); },
+    prgI: k => { const b = Buffer.alloc(4); b[0] = k; b.writeUInt16BE(me[k].pgm, 2); return cmd('PrgI', b); },
+    prvI: k => { const b = Buffer.alloc(8); b[0] = k; b.writeUInt16BE(me[k].pvw, 2); return cmd('PrvI', b); },
+    trSS: k => cmd('TrSS', Buffer.from([k, 0, 1, 0, 1, 0, 0, 0])), // mix, background
+    trPs: k => { const b = Buffer.alloc(8); b[0] = k; b[1] = me[k].inT ? 1 : 0; b[2] = me[k].inT ? 15 : 0; b.writeUInt16BE(me[k].pos, 4); return cmd('TrPs', b); },
+    keBP: (k, i) => { const b = Buffer.alloc(20); b[0] = k; b[1] = i; b.writeUInt16BE(me[k].fill[i], 6); b.writeUInt16BE(me[k].fill[i], 8); return cmd('KeBP', b); },
+    keOn: (k, i) => cmd('KeOn', Buffer.from([k, i, me[k].keys[i] ? 1 : 0, 0])),
+    dskB: i => { const b = Buffer.alloc(8); b[0] = i; b.writeUInt16BE(dsk[i].fill, 2); b.writeUInt16BE(dsk[i].cut, 4); return cmd('DskB', b); },
+    dskS: i => cmd('DskS', Buffer.from([i, dsk[i].on ? 1 : 0, 0, 0, 0, 0, 0, 0])),
+    ssbp: j => { const b = Buffer.alloc(24); b[1] = j; b[2] = boxes[j].en ? 1 : 0; b.writeUInt16BE(boxes[j].src, 4); return cmd('SSBP', b); },
+    inCm: () => cmd('InCm', Buffer.from([1, 0, 0, 0])),
+  };
+  const dump = () => [C.ver(), C.pin(), C.top(), C.meC(0), C.meC(1), ...Object.keys(inputs).map(C.inPr),
+    ...[0, 1].flatMap(k => [C.prgI(k), C.prvI(k), C.trSS(k), C.trPs(k), C.keBP(k, 0), C.keBP(k, 1), C.keOn(k, 0), C.keOn(k, 1)]),
+    C.dskB(0), C.dskB(1), C.dskS(0), C.dskS(1), ...[0, 1, 2, 3].map(C.ssbp), C.inCm()];
+  const sock = dgram.createSocket('udp4'), clients = new Map();
+  let sessN = 0, drop = false;
+  const pkt = (cl, flags, payload = Buffer.alloc(0)) => {
+    const b = Buffer.alloc(12 + payload.length);
+    b.writeUInt16BE((flags << 11) | b.length, 0); b.writeUInt16BE(cl.sess, 2);
+    if (flags & 1) { cl.id = (cl.id + 1) % 32768; b.writeUInt16BE(cl.id, 10); }
+    payload.copy(b, 12); sock.send(b, cl.port, cl.addr);
+  };
+  const send = (cl, cmds) => { let cur = [], len = 0; for (const b of cmds) { if (len + b.length > 1300 && cur.length) { pkt(cl, 1, Buffer.concat(cur)); cur = []; len = 0; } cur.push(b); len += b.length; } if (cur.length) pkt(cl, 1, Buffer.concat(cur)); };
+  const out = cmds => { if (!drop) for (const cl of clients.values()) if (cl.ready) send(cl, cmds); };
+  sock.on('message', (b, r) => {
+    if (b.length < 12 || drop) return;
+    const key = `${r.address}:${r.port}`, flags = b[0] >> 3;
+    let cl = clients.get(key);
+    if (flags & 2) { // hello: a new connection
+      cl = { addr: r.address, port: r.port, sess: b.readUInt16BE(2), id: 0, last: Date.now(), ready: false };
+      clients.set(key, cl);
+      const h = Buffer.alloc(20); h.writeUInt16BE((2 << 11) | 20, 0); h.writeUInt16BE(cl.sess, 2); h[12] = 2; sock.send(h, r.port, r.address);
+      log(`ATEM: connection from ${key}`);
+      return;
+    }
+    if (!cl) return;
+    cl.last = Date.now();
+    if (!cl.ready && flags & 16) { cl.ready = true; cl.sess = 0x8000 + (++sessN % 0x7fff); send(cl, dump()); }
+    if (flags & 1) { const a = Buffer.alloc(12); a.writeUInt16BE((16 << 11) | 12, 0); a.writeUInt16BE(cl.sess, 2); a.writeUInt16BE(b.readUInt16BE(10), 4); sock.send(a, r.port, r.address); cl.cmds = (cl.cmds || 0) + 1; log(`ATEM: ${key} sent a command packet (${b.length - 12} bytes): ${b.subarray(12, 20).toString('latin1').replace(/[^ -~]/g, '.')}`); }
+  });
+  setInterval(() => {
+    for (const [k, cl] of clients) {
+      if (Date.now() - cl.last > 6000) { clients.delete(k); log(`ATEM: ${k} disconnected`); continue; }
+      if (cl.ready && !drop) pkt(cl, 1); // keepalive: the client answers each with an ack
+    }
+  }, 500);
+  sock.bind(port, '127.0.0.1', () => log(`ATEM: listening on UDP 127.0.0.1:${port} (control on 19950)`));
+  // ---- what the switcher does ----
+  let timers = [], auto = true, fast = 0;
+  const later = (ms, fn) => timers.push(setTimeout(fn, ms));
+  const cut = (n, k = 0) => { const m = me[k]; if (m.pgm === n) return; m.pvw = m.pgm; m.pgm = n; out([C.prgI(k), C.prvI(k)]); };
+  const mix = (n, ms, k = 0) => {
+    const m = me[k], t0 = Date.now(); m.pvw = n; m.inT = true; m.pos = 0; out([C.prvI(k), C.trPs(k)]);
+    const step = () => { const p = Math.min(1, (Date.now() - t0) / ms); if (p < 1) { m.pos = Math.round(p * 10000); out([C.trPs(k)]); later(40, step); } else { const o = m.pgm; m.pgm = n; m.pvw = o; m.inT = false; m.pos = 0; out([C.prgI(k), C.prvI(k), C.trPs(k)]); } };
+    later(40, step);
+  };
+  const seq = [() => cut(2), () => cut(1), () => mix(3, 1000), () => { me[0].keys[0] = true; out([C.keOn(0, 0)]); }, () => { me[0].keys[0] = false; out([C.keOn(0, 0)]); },
+    () => cut(6000), () => cut(1), () => { dsk[0].on = true; out([C.dskS(0)]); }, () => { dsk[0].on = false; out([C.dskS(0)]); }, () => cut(9), () => cut(10020), () => cut(1)];
+  let s = 0;
+  setInterval(() => { if (auto && !fast && clients.size) seq[s++ % seq.length](); }, 2000);
+  const command = l => {
+    const w = l.trim().split(/\s+/), c = (w[0] || '').toUpperCase(), n = w.slice(1).map(Number), k = x => Math.max(0, Math.min(1, (x || 1) - 1));
+    if (c === 'CUT') cut(n[0], k(n[1]));
+    else if (c === 'PVW') { me[k(n[1])].pvw = n[0]; out([C.prvI(k(n[1]))]); }
+    else if (c === 'MIX') mix(n[0], n[1] || 1000, k(n[2]));
+    else if (c === 'TBAR') { const m = me[k(n[2])]; if (/^off$/i.test(w[1])) { m.inT = false; m.pos = 0; } else { m.pvw = n[0]; m.inT = true; m.pos = n[1] || 5000; } out([C.prvI(k(n[2])), C.trPs(k(n[2]))]); }
+    else if (c === 'KEY') { const m = me[k(n[2])], i = Math.max(0, Math.min(1, (n[0] || 1) - 1)); m.keys[i] = /^on$/i.test(w[2]); out([C.keOn(k(n[2]), i)]); }
+    else if (c === 'DSK') { const i = Math.max(0, Math.min(1, (n[0] || 1) - 1)); dsk[i].on = /^on$/i.test(w[2]); out([C.dskS(i)]); }
+    else if (c === 'BOX') { boxes.forEach((b, j) => { b.en = j < n.length && n[j] > 0; if (b.en) b.src = n[j]; }); out([0, 1, 2, 3].map(C.ssbp)); }
+    else if (c === 'NAME') { const id = n[0]; inputs[id] = [w.slice(2).join(' '), (inputs[id] || [])[1] || 'SRC', (inputs[id] || [])[2] || 0]; out([C.inPr(id)]); }
+    else if (c === 'HOLD') { auto = false; timers.forEach(clearTimeout); timers = []; }
+    else if (c === 'AUTO') auto = true;
+    else if (c === 'FAST') { if (fast) return true; fast = n[0] || 100; const iv = setInterval(() => { cut(me[0].pgm === 1 ? 2 : 1); if (--fast <= 0) { clearInterval(iv); auto = false; log('ATEM: fast cuts done, holding'); } }, n[1] || 80); }
+    else if (c === 'DROP') { drop = true; log('ATEM: not answering (the monitor should show it offline and reconnect)'); }
+    else if (c === 'UP') { drop = false; log('ATEM: answering again'); }
+    else if (c === 'RAWCMD') out([Buffer.from(w[1] || '', 'hex')]);
+    else return false;
+    return true;
+  };
+  net.createServer(sk => {
+    sk.on('error', () => {});
+    let buf = '';
+    sk.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (l) sk.write(command(l) ? 'OK\r\n' : 'ERROR\r\n'); } });
+  }).listen(19950, '127.0.0.1');
+  return l => { const m = l.match(/^atem (.+)$/i); return m ? command(m[1]) : false; };
+}
+const atemCommand = atemMock();

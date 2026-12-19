@@ -1,17 +1,20 @@
 # WPT Record Monitor
 
 Live record-status monitoring and control for 16 Blackmagic HyperDecks, a TASCAM DA-6400
-and REAPER, plus an edit decision list built from vMix program tally.
+and REAPER, plus an edit decision list built from the switcher's program tally: vMix, a TSL
+switcher (Ross Carbonite, Ultrix, Acuity and others) or a Blackmagic ATEM.
 
 - **Monitor** (`http://<server>:3000`): record state, timecode and media remaining for every
-  device, with alarms if anything armed isn't recording. The deck feeding vMix program gets
-  a red bar.
+  device, with alarms if anything armed isn't recording. The deck feeding the switcher's program
+  gets a red bar.
 - **Control** (`http://<server>:3000/control`): record, stop, name clips, format media,
-  map decks to vMix inputs, and run the EDL logger.
+  map decks to switcher sources, and run the EDL logger.
 - **Settings** (`http://<server>:3000/settings`): devices, switcher, frame rate, EDL options,
   alarms, show profiles and an optional PIN. Changes apply live, with no restart and no file editing.
 
-No dependencies, just Node.js 18.15 or newer.
+Needs Node.js 18.15 or newer, and nothing else. The one exception is the ATEM: its library
+(`atem-connection`) comes ready in the release zip's `node_modules` folder, so the show PC needs no
+internet. Keep that folder next to `server.js`. Without it, everything but the ATEM still works.
 
 ## Running it (Windows)
 
@@ -19,25 +22,27 @@ Open the folder in File Explorer, click the address bar, type `cmd`, press Enter
 
 ```
 node server.js            real devices
-node server.js --demo     simulated devices and vMix, to try everything safely
-node server.js --debug    real devices, printing raw TASCAM / vMix traffic
+node server.js --demo     simulated devices and switcher, to try everything safely
+node server.js --debug    real devices, printing raw TASCAM / switcher traffic, and saving
+                          the switcher's tally to the captures folder
 ```
 
 Keep that window open while you work. Ctrl+C stops it cleanly (it closes any open EDL and
 logs out of the TASCAM).
 
 **First time, on a new PC:** with no `config.json` in the folder the server still starts, and
-every page opens the Settings page. Add the decks, the TASCAM and vMix there, press **Save**, and
+every page opens the Settings page. Add the decks, the TASCAM and the switcher there, press **Save**, and
 `config.json` is created.
 
-**Demo mode** simulates every device and vMix. Settings changes work while it runs but are never
+**Demo mode** simulates every device and the switcher set in Settings → Switcher (vMix, TSL or
+ATEM: change the type there to try another). Settings changes work while it runs but are never
 saved: demo mode doesn't write `config.json`, `runtime-state.json` or profiles. Its EDL logs go to
 an `edl-demo` folder, so they never mix with real show logs.
 
 ## Updating from v2.4
 
-Copy the new `server.js`, `public` and `tools` over the old ones. Keep your `config.json` and
-`runtime-state.json`: they work as they are.
+Copy the new `server.js`, `public`, `tools`, `node_modules`, `package.json` and `package-lock.json`
+over the old ones. Keep your `config.json` and `runtime-state.json`: they work as they are.
 
 - Nothing in either file changes until you first press **Save** on the Settings page.
 - That first Save rewrites `config.json` in the new layout and keeps the original as
@@ -63,18 +68,20 @@ browser warns before you leave with unsaved changes. The live updates never over
 
 - **Devices:** one row per device: order (▲ ▼, which is the order on every page), name, type, IP
   address, port, group, drive ID (HyperDecks: the `01` in `DCK01_LOAD2`, see Drive names below),
-  source label, vMix input, and live status with model and firmware.
+  source label, switcher source (vMix input, TSL source or ATEM input, for the switcher set below),
+  and live status with model and firmware.
   **More** opens the TASCAM password, or REAPER's login, record path, channels, sample rate and bit depth.
   **+ HyperDeck / + TASCAM / + REAPER** add a row; ✕ removes one.
 - **Show:** title, show name, frame rate, drop frame (auto / on / off), EDL folder, 999-cut parts,
   timeline start.
-- **Switcher:** vMix or none, IP address, port.
+- **Switcher:** None, vMix, TSL or ATEM, with each one's settings and a live tally list (see
+  **Switchers** under Edit decision list).
 - **Drive names:** how Format names the drives, one template for exFAT and one for HFS+ (below).
 - **Alarms:** low and critical media minutes, timecode-stalled seconds, start armed.
 - **Advanced:** poll interval, slow poll, timeout, HTTP port (used from the next start; the page
   says so), allow format.
 
-**Test** next to a device or vMix checks it without changing anything: it never records, stops
+**Test** next to a device or the switcher checks it without changing anything: it never records, stops
 or formats. It reports OK with the model and firmware, or the exact problem (wrong IP, nothing on
 that port, wrong password, the deck refusing a second connection). If the monitor is already
 connected to that address, Test answers from that connection rather than opening a second one,
@@ -109,13 +116,15 @@ nothing is saved. Then the change is applied live:
 - added devices connect and removed ones disconnect;
 - a new poll interval takes effect without dropping connections;
 - changing the TASCAM password doesn't drop a working login: the new one is used the next time it logs in;
-- moving vMix to a new address keeps the current program source, so no false cut is logged;
+- moving the switcher to a new address keeps the current program source, so no false cut is logged;
 - the EDL keeps logging through a save.
 
 **Save asks first** (a list of what will happen, and an OK) before it removes or reconnects a deck
 that's recording, or uses an EDL folder that can't be written. While the EDL is logging it also asks
-before removing a deck mapped to vMix, changing a deck's vMix input, renaming a mapped deck (its reel
-name changes from the next cut), removing or reconnecting the line TC deck, or moving vMix. Frame rate, EDL folder and
+before removing a deck mapped to the switcher, changing a deck's switcher source, renaming a mapped deck (its reel
+name changes from the next cut), removing or reconnecting the line TC deck, changing or moving the
+switcher, or changing how its tally is read (TSL port, version, program tally or Only from; ATEM
+program M/E, re-entry or SuperSource), since cuts can be missed or logged differently from then on. Frame rate, EDL folder and
 the other EDL settings can't change while logging (they're greyed out), and a deck that's formatting
 can't be changed until it finishes.
 
@@ -146,14 +155,15 @@ Switch between pages with the **Monitor / Control / Settings** tabs at the top l
 **Renaming a device:** click the ✎ next to its name (or double-click the name), type, press
 Enter. Esc, or an empty name, cancels. The new name is used everywhere: monitor tiles, logs, and
 EDL files (reel names use the first 8 letters and numbers), and it's saved with the settings, so
-the Settings page shows it too. While the EDL is logging, renaming a deck mapped to vMix asks first,
+the Settings page shows it too. While the EDL is logging, renaming a deck mapped to the switcher asks first,
 because its reel name changes from the next cut. Keep names short (about 10 characters) so they
 fit on the monitor tiles.
 
 **Source labels:** type in the Source column to say what a deck is recording, such as
 PGM DIRTY, PGM CLEAN or GFX. Enter saves; clearing it removes it. The label shows under the
 deck name on the monitor, next to the deck in the EDL text log, and in a deck list at the top
-of every log. For a deck mapped to vMix with no label, the vMix input title is shown in grey.
+of every log. For a deck mapped to the switcher with no label, the switcher's name for that
+source is shown in grey.
 
 Select devices with the checkboxes, or with All, None and one button for each group in use
 (Video, Audio, or your own groups from the Settings page), then:
@@ -176,25 +186,102 @@ Select devices with the checkboxes, or with All, None and one button for each gr
 
 ## Edit decision list
 
-1. On the Control page, set each **ISO deck's vMix input** in the Devices table. Leave line
+1. On the Control page, set each **ISO deck's switcher source** (vMix input, TSL source or ATEM
+   input; the list shows the names the switcher sends) in the Devices table. Leave line
    cut, graphics, delay and duplicate decks as "none". If two decks record the same camera,
    map both; the first is used as the source and the others are listed in the log.
 2. Pick **Line TC from**: the deck recording the line cut is ideal. If it's left on
    *Computer time of day*, the PC's clock is used, which only matches if your decks are on
    time-of-day timecode and the PC's clock is accurate.
 3. Press **Start logging** before the show; press **Stop logging** after. Every program change
-   in vMix goes into the .txt immediately, and into the .edl as soon as the next cut gives it an
+   on the switcher goes into the .txt immediately, and into the .edl as soon as the next cut gives it an
    out point. If the PC crashes, the .txt has every cut and the .edl has all but the shot on air.
 
 Two files are written to the EDL folder (`edl` next to `config.json` unless you set another on the Settings page). The Control page lists each
 show's files together, with its cut count and a **Download all (.zip)** link:
 
 - **`SHOW_date_time.txt`**: a readable cut list: time of day, line timecode, the ISO deck's
-  own timecode at the cut, vMix input number and title, and which deck(s) hold that camera.
-  Cuts to inputs with no ISO deck (graphics, replays) say "no ISO".
+  own timecode at the cut, the switcher's source number and name, and which deck(s) hold that camera.
+  Cuts to sources with no ISO deck (graphics, replays) say "no ISO". A box shows
+  `BOX: HD 01 + HD 02`.
 - **`SHOW_date_time.edl`**: CMX 3600 for Resolve / Premiere / Avid. Record timecode = line
   timecode, source timecode = ISO deck timecode, reel = deck name (`HD01`, `HD02`…), and
-  unmapped inputs come in as AX events with a comment.
+  sources with no ISO deck come in as AX events named after the source, with "(no ISO recording)"
+  in the comment.
+
+### Switchers
+
+Settings → Switcher sets which switcher the EDL follows. Whatever the switcher, the EDL gets the
+same thing: the picture on program, as one source or (for a box) several.
+
+- **vMix**: its IP address and port 8099. Each program change is a cut.
+- **TSL** (Ross Carbonite, Ultrix, Acuity and other switchers that send TSL UMD 3.1 or 5.0): the
+  switcher sends tally to this PC, so the monitor only listens. Set the switcher's TSL output to this
+  PC's IP address and the **Listen on port** (40001 unless you change it); UDP and TCP both work.
+  TSL program tally is on for everything on air (keys, boxes, both sides of a dissolve), so:
+  - only sources mapped to a deck count as cameras, so a graphics key over a camera is never a cut;
+  - a camera coming on is a cut (or, with **Log a mix at** set to the end, the camera before it
+    going off);
+  - two cameras on air together for longer than **Longest dissolve** (5 s) are a box: the cut to
+    the second camera becomes one multi-camera event, from when it came on, with a `-- BOX` line in
+    the .txt;
+  - with no camera on air, what is on air (full-screen graphics, VT) is logged as a no-ISO event
+    named after the source; several at once make one event;
+  - anything on air for under two frames is ignored.
+
+  **3.1 program tally** picks which of the four 3.1 tally bits is program (usually tally 1);
+  **5.0 program tally** picks the side and colour. **Only from** follows one sender (or several,
+  separated by commas) and ignores the rest: use it to follow the Ultrix's routed tally instead of the
+  Carbonite's, so tally follows the camera if routes change during the show.
+- **ATEM**: the ATEM's IP address (port 9910). The monitor reads the switcher like another copy of
+  ATEM Software Control, and never changes anything on it. Unlike TSL, the ATEM says which input is
+  on the program bus, so keys and DSKs are never cuts.
+  - **Program M/E**: the M/E that is the show (M/E 1 on most switchers).
+  - A mix, dip, wipe or DVE transition is logged when it starts (the incoming source is preview at
+    that moment), or at its end with **Log a mix at** set to the end. At the start, a T-bar moved
+    part way and back logs the cut and the cut back; at the end, it logs nothing.
+  - **Re-entry** (on): when another M/E's program is on the program M/E, the EDL logs what that M/E
+    shows, not "M/E 2".
+  - **SuperSource** (on): SuperSource on program is a box of the sources in its boxes, the first box
+    as the reel. Off: it's logged as one source with no ISO.
+  - **Key comments** (off): a line in the .txt when an upstream key or DSK goes on or off air, for
+    example `KEY 1 on: GFX (ATEM input 9)`. Never a cut, and never in the .edl. DSKs are noted only
+    when the program M/E is M/E 1, as they're on M/E 1's output.
+  - A source on program for under two frames is ignored. If the connection drops, the pages say so
+    and the monitor reconnects on its own; a cut made while it was away is logged when it's back.
+
+**A box** (TSL two cameras, ATEM SuperSource) is one event in the .edl: the first camera's deck is
+the reel, and the comment names the other cameras with their decks' timecode, so the editor can
+rebuild the box from the ISOs.
+
+**Live tally.** Under the switcher settings, the Settings page lists every source the switcher
+reports, with its PGM and PVW lamps, and the last 30 changes. Use it to map a new switcher (the
+names are the switcher's own) and, for TSL, to check which tally bit is program: PGM must follow the
+program bus only. **Test** checks the switcher without changing anything. For vMix it reports the
+version and number of inputs; for the ATEM, the model, protocol version, M/Es, inputs and what's on
+program. If the monitor is already connected to that address, Test answers from that connection;
+otherwise it connects, reads, and disconnects. For TSL it reports what has arrived (listening for up
+to 4 seconds if TSL isn't running yet) and lists this PC's IP addresses to put in the switcher.
+
+**Recording the tally for later.** Started with `--debug`, the monitor saves everything the switcher
+sends to a file in the `captures` folder next to `config.json`. To log a show again from that file
+without the switcher (between shows, never on the show's own monitor):
+
+1. Stop the show's monitor (Ctrl+C), copy `config.json` to another folder, and start the monitor on
+   the copy: `node server.js C:\replay\config.json`. The copy connects to the decks and TASCAM as
+   usual (it only reads unless you press a button), which is why the show's monitor must be stopped:
+   the TASCAM takes one control session. With the EDL folder left as `edl`, the copy's logs go
+   next to the copy, apart from the show's.
+2. On the copy's Settings → Switcher, point it at the replay: vMix `127.0.0.1` port `18199`, ATEM
+   `127.0.0.1` port `19910`, or TSL on port `40001` with **Only from** empty.
+3. Press **Start logging** on the copy, then in a second window:
+
+```
+node tools\replay-tally.js captures\tally_2026-12-19_200102.jsonl
+```
+
+For vMix and the ATEM the replay acts as the switcher and starts when the monitor connects; for TSL
+it sends the captured packets to 127.0.0.1:40001. `--speed 4` plays it four times faster.
 
 **Long shows.** The .edl stays one file all show. Events 001–999 are standard CMX 3600; from
 cut 1000 the event number has four digits (`1000 HD01 …`) and every other column stays in its
@@ -224,8 +311,8 @@ the .txt numbering, the .edl layout, that every event starts where the last one 
 the .edl's timecodes match the .txt. It only reads the files.
 
 **Accuracy.** Deck timecode is read four times a second and projected forward to the moment
-vMix reports the cut, so expect each event to be within a frame or two. vMix also takes a
-moment to report a cut; if you consistently see cuts landing late or early in the edit, set
+the switcher reports the cut, so expect each event to be within a frame or two. The switcher also
+takes a moment to report a cut; if you consistently see cuts landing late or early in the edit, set
 **Offset (frames)** (negative = earlier).
 
 **Relinking.** HyperDeck files usually don't carry a reel name, so in Resolve set each clip's
@@ -241,7 +328,7 @@ marks it "(NOT RECORDING)". If the line TC deck isn't rolling, the log flags tha
 | Tile | Meaning |
 |---|---|
 | Red **● REC** badge | Recording, all good |
-| Red bar across the top, red **V3** tag | That deck's vMix input is on program |
+| Red bar across the top, red **V3** tag | That deck's source is on program (**V** vMix input, **T** TSL source, **A** ATEM input) |
 | **Flashing amber** | Not recording, offline, or media critical (while armed) |
 | Amber outline | Media low, or timecode not advancing while in record |
 | Grey, faded | Bypassed |
@@ -295,11 +382,21 @@ select the decks (All), press **Format…**.
 - **TASCAM DA-6400**: port 23. The password (Settings, **More** on its row) is the unit's network password (default `DA-6400`).
   Close the DA-6400 Control iPad app and any Companion connection to it; the unit may
   allow only one network control session.
+- **vMix**: its TCP API is on port 8099 and needs no setup.
+- **TSL switcher** (Carbonite): in the switcher's TSL/UMD output (or tally device) setup, send TSL
+  3.1 or 5.0 to the monitor PC's IP address on the port set in Settings (40001). The first time,
+  Windows Firewall asks whether Node.js may receive on the network: allow it on private networks.
+  If Test says nothing arrives, check that prompt was allowed and the switcher sends to the right
+  address.
+- **ATEM**: give it a fixed IP address on the show network (ATEM Setup); USB control isn't
+  supported. The ATEM takes a limited number of network control connections: the monitor uses one,
+  alongside ATEM Software Control, Companion and any hardware panel. New ATEM firmware sometimes
+  needs a library update, so re-test after updating the ATEM.
 - **REAPER**: Preferences → Control/OSC/web → Add → Web browser interface, port 8080.
   The record path (Settings, **More**) lets the monitor calculate time remaining from free disk space.
 
 ## Before show day
 
-All device control and the vMix/EDL path were tested against simulated devices, not real
+All device control and the switcher/EDL path were tested against simulated devices, not real
 hardware. Bench-test each function on your actual decks, **especially Format**, using
 media with nothing on it you need.

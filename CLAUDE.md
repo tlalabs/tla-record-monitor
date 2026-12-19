@@ -1,8 +1,8 @@
 # WPT Record Monitor
 
 A record-status monitor, deck control panel and EDL logger for a live TV production kit:
-16 Blackmagic HyperDecks, a TASCAM DA-6400 multitrack recorder and REAPER, with vMix as the
-switcher. It runs as a small Node.js server on a Windows PC on the show network and serves web
+16 Blackmagic HyperDecks, a TASCAM DA-6400 multitrack recorder and REAPER, with vMix, a TSL
+switcher (Ross Carbonite, Ultrix …) or a Blackmagic ATEM as the switcher. It runs as a small Node.js server on a Windows PC on the show network and serves web
 pages to any screen on that network.
 
 The user is a broadcast engineer (not a software developer) who runs this on live shows. Explain
@@ -19,8 +19,11 @@ changes in production terms, keep the UI operable under pressure, and never surp
   Real-hardware testing is done with the user, between shows, with blank media.
 - Read-only checks against real devices (connecting, polling status, `--debug` captures) are fine
   once the user has said the kit isn't recording a show.
+- The switcher side is read-only by design: the monitor never sends vMix a function, never sends a
+  TSL packet, and never calls the ATEM library's `sendCommand` or any of its command methods (cut,
+  auto, change program …). Keep it that way.
 - Never edit or overwrite the user's `config.json` or `runtime-state.json` without asking. They hold
-  the real deck IPs, the TASCAM password, and the deck names, labels and vMix mappings. Never start
+  the real deck IPs, the TASCAM password, and the deck names, labels and switcher mappings. Never start
   `node server.js` with no config argument in this folder for testing: that is the real config (and
   a Settings save there rewrites it). Test the fresh-install path from a scratch copy of the app.
 - Format must keep its safety checks: typed FORMAT confirmation, a second confirm, skip recording
@@ -34,11 +37,19 @@ and fails; Smart App Control blocks unsigned `.bat` files):
 
 ```
 node server.js                         real devices, ./config.json
-node server.js --demo                  everything simulated, including vMix
-node server.js --debug                 print raw TASCAM / vMix traffic
-node tools/mock-devices.js             mock HyperDecks, TASCAM and vMix on 127.0.0.1
+node server.js --demo                  everything simulated, including the switcher (the one set in
+                                       Settings → Switcher: vMix, TSL or ATEM)
+node server.js --debug                 print raw TASCAM / switcher traffic, and save the switcher's
+                                       tally to captures\ (for tools/replay-tally.js)
+node tools/mock-devices.js             mock HyperDecks, TASCAM, vMix, TSL switcher and ATEM on 127.0.0.1
 node server.js tools/mock-config.json  the real drivers against those mocks (port 3009)
                                        (a Settings save rewrites tools/mock-config.json: use a copy)
+node server.js tools/mock-config-tsl.json   the same decks, following the mock TSL switcher
+node server.js tools/mock-config-atem.json  the same decks, following the mock ATEM
+node tools/mock-devices.js --tsl 5.0 --tsl-tcp   the mock TSL switcher sends 5.0 over TCP (default 3.1, UDP)
+node tools/replay-tally.js captures\tally_….jsonl   replay a --debug capture into a monitor (see its header)
+npm ci                                 install the ATEM library from package-lock.json (needs internet;
+                                       the release zip already has node_modules)
 node tools/mock-devices.js --tc 23:58:00:00   mock deck timecode starts there (midnight tests)
 node tools/mock-devices.js --decks 16          16 mock HyperDecks (19901–19916), for drive names
 node server.js tools/mock-config-16.json       the 16-deck mock config (use a copy: saves rewrite it)
@@ -59,6 +70,14 @@ TASCAM 19923, vMix 18099), the mocks run spares for Settings tests: HyperDeck 19
 19924 (one session each), and vMix on 18100 as well (same state as 18099, so a vMix address change
 can be tested without a false cut). The mocks log each HyperDeck and vMix connect and disconnect, and each TASCAM login, which shows
 whether a settings save reconnected a device.
+
+The mock TSL switcher sends tally to the monitor at 127.0.0.1:40001 (3.1 over UDP unless told
+otherwise) and takes test commands as lines on TCP 19940; the mock ATEM answers on UDP 9910 and takes
+test commands on TCP 19950. Both go through cuts, mixes, keys, a box and graphics on their own; the
+header of `tools/mock-devices.js` lists their commands (`tsl cut 2`, `atem mix 3 1000` … in its
+window). The mock ATEM logs "sent a command packet" if a client ever sends it one, so a test can
+prove the monitor stayed read-only. `tools/mock-config-atem.json` needs the ATEM library
+(`node_modules`); nothing else does.
 
 Pages: `/` monitor, `/control` control, `/settings` settings. Ctrl+C shuts down cleanly (closes the
 EDL, logs out of the TASCAM, and writes `config_unsaved.json` if `config.json` still can't be saved).
@@ -89,29 +108,61 @@ EDL, logs out of the TASCAM, and writes `config_unsaved.json` if `config.json` s
     "Login Successful". Commands are `0` + hex code + LF CR, at least 20 ms apart. Telnet IAC
     negotiation is stripped and refused.
   - `Reaper`: REAPER web interface, `GET /_/TRANSPORT`, record `/_/1013`, stop `/_/1016`.
+  - switchers: `SW_TYPES`, and per type the device field that maps a deck to a source
+    (`SRC_FIELD`: `vmixInput`, `tslSource`, `atemInput`). `SwitcherBase` (a mixin) is what every
+    switcher shares: `setPicture()` hands the program picture (`{ids, names}`: one source, or
+    several for a box) to `edl.onPicture()`, deduplicated and inside try/catch; `upgradePicture()`
+    turns the open event into a box (`edl.upgrade()`); `lamp()` keeps each source's PGM/PVW lamps and
+    the last 30 changes for the live tally list; `swInfo()` is what the pages show. `makeSwitcher()`
+    builds the one for `cfg.switcher.type`; `swConn()` says when a save needs a new connection
+    (otherwise `reconfig()`), and `carry()` keeps the program across a move so no false cut is logged.
   - `VMix`: vMix TCP API on 8099. `SUBSCRIBE ACTS` for program changes, `XMLTEXT vmix/active` polled
     every 500 ms as a backstop, `XML` every 5 s for input titles.
+  - `TslSwitcher`: listens for TSL UMD 3.1 and 5.0 on UDP and TCP on one port (`tsl.port`, default
+    40001), optionally only from given senders (`tsl.from`). Program tally is on for everything on
+    air, so the picture is worked out from it: mapped sources are cameras; a camera coming on is a
+    cut (or the one before going off, with `switcher.transitionAt` = `end`); two cameras held together
+    longer than `tsl.longestDissolve` are a box; with no camera on air, the unmapped sources on air
+    are logged as a no-ISO event; anything shorter than 2 frames is ignored.
+  - `AtemSwitcher`: through the `atem-connection` library (`loadAtemLib()` requires it only when
+    an ATEM is set, and stops it taking over Ctrl+C). Read-only. `atemPicture()` reads the program
+    M/E's background (the preview input while a transition runs, with timing `start`), follows
+    re-entry to the M/E that's on it (`atem.reentry`), and turns SuperSource into a box of its
+    enabled boxes (`atem.superSource`). `atemLamps()` feeds the live tally list; key and DSK changes
+    go to the .txt as `-- KEY` lines with `atem.keyComments`. A 2-frame settle drops a source that
+    passes through program for less than that.
+  - `capture`: with `--debug`, every tally message the switcher sends, as JSON lines in
+    `captures/tally_<date>_<time>.jsonl` next to the config (written in the background; never in the
+    cut path). `tools/replay-tally.js` plays one back.
   - `LogFile`: every EDL file write. Append-only; a failed write never throws (it would crash the
-    server from inside the vMix socket handler): the text waits in memory, is retried on the next
+    server from inside a switcher's socket handler): the text waits in memory, is retried on the next
     cut and every 3 s, and `edl.rescue()` writes `_recovered` copies at shutdown.
   - `edl`: the EDL logger. Appends to a `.txt` cut list and a CMX 3600 `.edl`; each .edl event is
     written once, when the next cut sets its out point (the last one at Stop). One file by default,
     4-digit event numbers from 1000 (one space after, so the other columns don't move);
     `edl.splitAt999` writes 999-event parts instead. Record TC = line TC, counted on past midnight
     as 24:00:00:00+ (`place()`); `edl.recordStart` starts the timeline at a fixed TC instead.
+    `edl.onPicture()` is the cut: the decks come from the active switcher's mapping (`deckFor()`).
+    A box is one event with the first camera's deck as the reel and the others in a comment (the
+    .txt deck column says `BOX: HD 01 + HD 02`); `edl.upgrade()` makes the open event a box after
+    the fact (TSL), with a `-- BOX` line in the .txt. A picture with no mapped source is an AX
+    event named after the source, "(no ISO recording)". `edl.note()` writes a `-- KEY` line (.txt only).
+    The .txt's source columns are per switcher (`COL`).
   - `edlShows()` / `zipFiles()`: the EDL file list grouped by show, and its .zip download (deflate
     from Node's own zlib).
-  - `Sim` / `SimVMix`: demo-mode simulators (demo drives are named from the exFAT template, Load 1).
-  - boot: `devices` (one array, changed in place by settings saves), `makeDevice()`, `makeVmix()`.
+  - `Sim` / `SimVMix` / `SimTsl` / `SimAtem`: demo-mode simulators (demo drives are named from the
+    exFAT template, Load 1). `SimAtem` feeds `AtemSwitcher` a made-up state, so the demo needs no
+    library; `SimTsl` feeds `TslSwitcher` tally as if from a Carbonite.
+  - boot: `devices` (one array, changed in place by settings saves), `makeDevice()`, `makeSwitcher()`.
   - saving config: `writeConfig()` / `flushConfig()`: the only writer of `config.json`. Keeps
     `config.backup.json`, writes atomically (tmp + rename), keeps a hand edit made while running as
     `config.outside-edit.json` (detected by hash), and on failure keeps the change live, sets
     `cfgSave.error` (shown on every page) and retries every 5 s. `saveShowData()` is the Control
     page's path (names, labels, mapping, show name).
   - `planChanges()`: what a save will do, what needs the user's OK (keys like `rm-rec:hd03`,
-    `rename:hd02`, `vmix`, `folder:`), what's refused (EDL settings while logging, a busy deck).
+    `rename:hd02`, `vmix` / `tsl` / `atem` / `switcher`, `folder:`), what's refused (EDL settings while logging, a busy deck).
     `reconnectReason()` decides which devices reconnect. `applySettings()` applies live: only
-    changed devices reconnect, poll timers `retime()` without reconnecting, a vMix move keeps the
+    changed devices reconnect, poll timers `retime()` without reconnecting, a switcher move keeps the
     program so no false cut is logged.
   - merge: `flatSettings()` / `mergeSettings()`. A save sends `base` (the page as loaded) and `next`;
     only fields the page changed are applied, and a field changed elsewhere since is a 409 conflict
@@ -124,8 +175,10 @@ EDL, logs out of the TASCAM, and writes `config_unsaved.json` if `config.json` s
     `lastLoadAt` / `lastFs`. `POST /api/format/check` returns the plan for the dialog, so the dialog
     and the server always see the same check. `loadSummary()` is the Control page's "Drives: LOAD 2
     on all 16".
-  - Test probes (`probeHyperDeck`, `probeTascam`, `probeVmix`, `probeReaper`) and `testTarget()`:
-    read-only, and an address the monitor already holds is answered from the live connection.
+  - Test probes (`probeHyperDeck`, `probeTascam`, `probeVmix`, `probeReaper`, `probeTsl`,
+    `probeAtem`) and `testTarget()`: read-only, and an address the monitor already holds is answered
+    from the live connection. `probeTsl` listens for up to 4 s and lists this PC's addresses;
+    `probeAtem` connects for up to 5 s, reads the model and program, and disconnects.
   - profiles (`profiles/` next to the config), PIN (scrypt hash in `cfg.pin`, cookie sessions in
     memory, 12 h, 5 wrong tries = 1 minute lockout per IP).
   - HTTP server: `/events` (server-sent events, full snapshot 4×/s), `/api/*` endpoints (settings
@@ -136,20 +189,31 @@ EDL, logs out of the TASCAM, and writes `config_unsaved.json` if `config.json` s
 - `public/settings.html`: settings page. Edits live only on the page (`form`) until Save; the 4×/s
   updates only touch status cells, and the 10 s refresh skips while anything is unsaved or focused.
 - `config.example.json`: config template (`configVersion: 3`). The user's real `config.json` is not in git.
-  Since v3 it also holds deck names, source labels (`label`), vMix mapping (`vmixInput`) and show name.
+  Since v3 it also holds deck names, source labels (`label`), switcher mapping (`vmixInput`,
+  `tslSource`, `atemInput`: one each, so a deck keeps its mapping for every switcher) and show name.
 - `runtime-state.json` (created at run time): armed, bypass, clip prefixes, EDL reference deck and
   offset, the load formatted last (`lastLoad`, `lastLoadAt`, `lastFs`), plus a copy of the labels so
   v2.4 still shows them after a rollback.
 - Written next to the config at run time, all git-ignored: `config.backup.json`,
   `config.outside-edit.json`, `config_unsaved.json`, `profiles/`, `edl-demo/`.
 - `tools/`: mock devices and their configs (`mock-config.json` 3 decks, `mock-config-16.json` 16
-  decks; mock output goes to `tools/mock-edl/`), and
-  `check-edl.js`, which checks a show's .txt and .edl against each other (read-only).
+  decks, `mock-config-tsl.json` and `mock-config-atem.json` the 3 decks on the mock TSL switcher
+  and mock ATEM; mock output goes to `tools/mock-edl/`),
+  `check-edl.js`, which checks a show's .txt and .edl against each other (read-only), and
+  `replay-tally.js`, which plays a `--debug` tally capture back into a monitor with its timing (it
+  acts as vMix or the ATEM, or sends the TSL packets).
+- `package.json` / `package-lock.json`: the one dependency, `atem-connection` pinned to 3.11.1 (and
+  what it pulls in, 27 packages). `node_modules/` is git-ignored; the release zip ships it (`npm ci`
+  rebuilds it from the lock file). Its native part (`@julusian/freetype2`, used only for ATEM
+  graphics we never touch) has prebuilt Windows binaries, so no compiler is needed.
+- Written next to the config with `--debug`: `captures/` (git-ignored).
 
 ## Conventions
 
-- **No npm dependencies**, except the ATEM library planned in `NEXT_VERSION.md` item 4a. Plain
-  Node 18.15+.
+- **No npm dependencies**, except the ATEM library (`atem-connection`, exact version in
+  `package.json`, item 4a). Plain Node 18.15+. Load it only through `loadAtemLib()`, only when the
+  switcher is an ATEM, so everything else runs without `node_modules`. A library update is a change
+  to test like any other (mocks, then the real ATEM between shows).
 - Device names, labels and anything from devices go through `esc()` before going into HTML.
 - File-safe names use `safeName()`: anything outside `A–Z a–z 0–9 _ -` becomes `_`.
 - Volume name limits: exFAT 11 characters, HFS+ 27. TASCAM file-name user word: 31. A volume name
@@ -165,7 +229,9 @@ EDL, logs out of the TASCAM, and writes `config_unsaved.json` if `config.json` s
 - The Settings Test button stays read-only: never a record, stop or format, and never a second
   connection to an address the monitor already holds (the TASCAM takes one session).
 - EDL files are written only through `LogFile`. Nothing that can throw may run in the cut path
-  (`VMix.setProgram` → `edl.onCut`): an exception there stops the whole server mid-show.
+  (`setPicture()` → `edl.onPicture()`, for every switcher): an exception there stops the whole
+  server mid-show. The TSL and ATEM handlers (UDP and TCP data, the ATEM library's events) run
+  inside try/catch (`safe()`), so bad data from those switchers is logged, never fatal.
 
 ## Verified vs unverified
 
@@ -179,6 +245,17 @@ hardware. Treat these as open questions, and use `--debug` captures from the rea
   `<edition>` fields in the XML (shown by Test).
 - Settings Test: the TASCAM `0F` version request / `8F` reply and the `exit` logout; HyperDeck
   `software version` in `device info`, and its `120 connection rejected` when another client holds it.
+- TSL: written from the TSL UMD 3.1 and 5.0 documents, not from a capture. Open: which 3.1 tally
+  bit (or 5.0 side and colour) a real Carbonite uses for program; whether it sends program tally for
+  keys and both sides of a dissolve as assumed; its 5.0 screen and index numbering; its refresh rate;
+  that the picture rules give the operator's cuts on a real show, dissolves and boxes included (a
+  `--debug` capture plus the operator's cut list, replayed with `tools/replay-tally.js`).
+- ATEM: the library is real (atem-connection 3.11.1) but has only talked to the mock ATEM here,
+  which speaks protocol 2.30 (firmware 8.1.1 era) as the library does. Open: a real ATEM's state for
+  transitions (preview input while `inTransition`), re-entry and SuperSource; key and DSK
+  `onAir`; the connection count with ATEM Software Control and Companion connected; staying
+  connected through a full show; the library loading on the Windows show PC from the zip's
+  `node_modules`; Windows Firewall letting the replies in.
 
 Confirmed on the real kit: the HyperDecks connect and report status; the TASCAM originally
 disconnected repeatedly (fixed in v2.1 by the login sequence above, but not yet re-confirmed).
@@ -190,3 +267,6 @@ Resolve and Premiere import checks on the real kit are still open. Item 2 (Setti
 in code; its checks on the real kit (Test and live apply against the real decks, TASCAM and vMix,
 between shows) are still open. Item 3 (drive names, load check) is done in code; its real-kit checks
 (11-character exFAT names kept, HFS+ on USB and card slots, read-back timing) are still open.
+Item 4 (EDL from vMix, TSL or ATEM) is done in code; its real-kit checks (a Carbonite capture against
+the operator's cut list, and a test show on a real ATEM alongside Software Control and Companion)
+are still open.

@@ -1,9 +1,17 @@
 {
   "name": "wpt-record-monitor",
   "version": "2.4.0",
-  "description": "Record monitor, deck control and vMix EDL logger for HyperDecks, TASCAM DA-6400 and REAPER",
+  "description": "Record monitor, deck control and EDL logger (vMix, TSL or ATEM tally) for HyperDecks, TASCAM DA-6400 and REAPER",
   "main": "server.js",
-  "scripts": { "start": "node server.js", "demo": "node server.js --demo" },
-  "engines": { "node": ">=18.15" },
-  "private": true
+  "scripts": {
+    "start": "node server.js",
+    "demo": "node server.js --demo"
+  },
+  "engines": {
+    "node": ">=18.15"
+  },
+  "private": true,
+  "dependencies": {
+    "atem-connection": "3.11.1"
+  }
 }

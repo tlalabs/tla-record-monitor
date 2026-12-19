@@ -1,0 +1,19 @@
+{
+  "title": "MOCK ATEM",
+  "showName": "MOCK",
+  "httpPort": 3009,
+  "pollMs": 250,
+  "slowPollMs": 2000,
+  "timeoutMs": 3000,
+  "startArmed": false,
+  "allowFormat": true,
+  "switcher": { "type": "atem", "transitionAt": "start" },
+  "vmix": { "host": "127.0.0.1", "port": 18099 },
+  "atem": { "host": "127.0.0.1", "port": 9910, "me": 1, "reentry": true, "superSource": true, "keyComments": true },
+  "edl": { "fps": 29.97, "dropFrame": null, "folder": "mock-edl" },
+  "devices": [
+    { "id": "hd01", "name": "HD 01", "type": "hyperdeck", "host": "127.0.0.1", "port": 19901, "group": "Video", "vmixInput": 1, "atemInput": 1 },
+    { "id": "hd02", "name": "HD 02", "type": "hyperdeck", "host": "127.0.0.1", "port": 19902, "group": "Video", "vmixInput": 2, "atemInput": 2 },
+    { "id": "tascam", "name": "TASCAM", "type": "tascam", "host": "127.0.0.1", "port": 19923, "password": "DA-6400", "group": "Audio" }
+  ]
+}

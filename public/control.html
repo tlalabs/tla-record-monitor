@@ -283,6 +283,7 @@ function srcOptions() {
   const ids = new Set(Object.keys(names).map(Number));
   const [lo, hi] = sw.type === 'vmix' ? [1, Math.max(20, ...ids)] : sw.type === 'tsl' ? [0, 126] : [1, 20]; // TSL 3.1 addresses are 0–126
   for (let n = lo; n <= hi; n++) ids.add(n);
+  for (const n of ids) if (n < lo) ids.delete(n); // ATEM: Black (0) can't be mapped
   for (const d of S.devices) if (d.src != null) ids.add(d.src);
   let h = '<option value="">— none —</option>';
   for (const n of [...ids].sort((a, b) => a - b)) h += `<option value="${n}">${n}${names[n] ? ' · ' + esc(names[n]) : ''}</option>`;

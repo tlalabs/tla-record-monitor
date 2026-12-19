@@ -30,6 +30,14 @@
     "from": "",
     "longestDissolve": 5
   },
+  "atem": {
+    "host": "",
+    "port": 9910,
+    "me": 1,
+    "reentry": true,
+    "superSource": true,
+    "keyComments": false
+  },
   "edl": {
     "fps": 29.97,
     "dropFrame": null,
@@ -51,7 +59,8 @@
       "group": "Video",
       "driveId": "01",
       "vmixInput": 1,
-      "tslSource": 1
+      "tslSource": 1,
+      "atemInput": 1
     },
     {
       "id": "hd02",
@@ -62,7 +71,8 @@
       "group": "Video",
       "driveId": "02",
       "vmixInput": 2,
-      "tslSource": 2
+      "tslSource": 2,
+      "atemInput": 2
     },
     {
       "id": "hd03",
@@ -73,7 +83,8 @@
       "group": "Video",
       "driveId": "03",
       "vmixInput": 3,
-      "tslSource": 3
+      "tslSource": 3,
+      "atemInput": 3
     },
     {
       "id": "hd04",
@@ -84,7 +95,8 @@
       "group": "Video",
       "driveId": "04",
       "vmixInput": 4,
-      "tslSource": 4
+      "tslSource": 4,
+      "atemInput": 4
     },
     {
       "id": "hd05",
@@ -95,7 +107,8 @@
       "group": "Video",
       "driveId": "05",
       "vmixInput": 5,
-      "tslSource": 5
+      "tslSource": 5,
+      "atemInput": 5
     },
     {
       "id": "hd06",
@@ -106,7 +119,8 @@
       "group": "Video",
       "driveId": "06",
       "vmixInput": 6,
-      "tslSource": 6
+      "tslSource": 6,
+      "atemInput": 6
     },
     {
       "id": "hd07",
@@ -117,7 +131,8 @@
       "group": "Video",
       "driveId": "07",
       "vmixInput": 7,
-      "tslSource": 7
+      "tslSource": 7,
+      "atemInput": 7
     },
     {
       "id": "hd08",
@@ -128,7 +143,8 @@
       "group": "Video",
       "driveId": "08",
       "vmixInput": 8,
-      "tslSource": 8
+      "tslSource": 8,
+      "atemInput": 8
     },
     {
       "id": "hd09",

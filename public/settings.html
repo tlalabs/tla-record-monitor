@@ -316,6 +316,7 @@ function srcOptions(cur) {
   const ids = new Set(Object.keys(names).map(Number));
   const [lo, hi] = t === 'vmix' ? [1, Math.max(20, ...ids)] : t === 'tsl' ? [0, 126] : [1, 20]; // TSL 3.1 addresses are 0–126
   for (let n = lo; n <= hi; n++) ids.add(n);
+  for (const n of ids) if (n < lo) ids.delete(n); // ATEM: Black (0) can't be mapped
   if (cur != null) ids.add(cur);
   let h = '<option value="">— none —</option>';
   for (const n of [...ids].sort((a, b) => a - b)) h += `<option value="${n}">${n}${names[n] ? ' · ' + esc(names[n]) : ''}</option>`;
@@ -484,16 +485,29 @@ function renderSwitch() {
     <div class="hint">The IP address of the one sender to follow (several: separate with commas). For example the Ultrix's routed tally instead of the Carbonite's, so tally follows the camera if routes change. Empty: any.</div>
     <span class="lab">Longest dissolve</span><div class="ctl"><input type="number" class="short" step="0.5" data-k="tsl.longestDissolve" data-t="num" value="${esc(form.tsl.longestDissolve ?? '')}"><span class="hint">seconds</span></div>
     <div class="hint">Two cameras on program for longer than this are a box or split: one multi-camera event, with the first camera as the reel. Shorter is a dissolve.</div>`;
-  if (t === 'tsl') h += `
+  const chk = (k, text) => `<label class="chk"><input type="checkbox" data-k="${k}" data-t="bool"${getK(form, k) ? ' checked' : ''}> ${esc(text)}</label>`;
+  if (t === 'atem') h += `
+    <span class="lab">IP address</span><div class="ctl"><input type="text" data-k="atem.host" data-t="str" maxlength="253" value="${esc(form.atem.host)}" placeholder="192.168.10.240"></div>
+    <span class="lab">Port</span><div class="ctl"><input type="number" class="short" data-k="atem.port" data-t="num" value="${esc(form.atem.port ?? '')}"><button class="small" id="swTest" title="Read-only: connects, reads the model and what's on program, and disconnects">Test</button></div>
+    <div class="hint">The ATEM's own address (ATEM Setup shows it); the port is always 9910 (another only for a replay or the mocks). The monitor only reads from the ATEM, like another copy of ATEM Software Control: it never changes anything on the switcher.</div>
+    <span class="lab">Program M/E</span><div class="ctl">${sel('atem.me', [1, 2, 3, 4].map(n => [n, 'M/E ' + n]), 140)}</div>
+    <div class="hint">The M/E whose program is the show (M/E 1 on most switchers).</div>
+    <span class="lab">Re-entry</span><div class="ctl">${chk('atem.reentry', "Another M/E on program: log what that M/E shows")}</div>
+    <span class="lab">SuperSource</span><div class="ctl">${chk('atem.superSource', 'A box: one event for the sources in its boxes, the first box as the reel')}</div>
+    <div class="hint">Off: SuperSource is logged as one source, with no ISO.</div>
+    <span class="lab">Key comments</span><div class="ctl">${chk('atem.keyComments', 'Note keys and DSKs going on and off in the .txt')}</div>
+    <div class="hint">For example "DSK 1 on: Media Player 1". Never a cut, and never in the .edl.</div>`;
+  if (t === 'tsl' || t === 'atem') h += `
     <span class="lab">Log a mix at</span><div class="ctl">${sel('switcher.transitionAt', [['start', 'The start (the new source comes on)'], ['end', 'The end (the old source goes off)']], 320)}</div>
-    <div class="hint">Cuts are logged as they happen either way. Keys and DSKs over a camera are never logged as cuts; only sources mapped to a deck count as cameras.</div>`;
+    <div class="hint">${t === 'atem' ? 'Mixes, dips, wipes and DVE transitions. Cuts are logged as they happen either way, and keys and DSKs are never logged as cuts.' : 'Cuts are logged as they happen either way. Keys and DSKs over a camera are never logged as cuts; only sources mapped to a deck count as cameras.'}</div>`;
   if (t !== 'none') h += `<span class="lab"></span><div class="result ${swResult ? swResult.cls : ''}" id="swRes">${swResult ? esc(swResult.text) : ''}</div>`;
   h += `<span class="lab" style="align-self:start;padding-top:2px">Live tally</span><div class="live" id="swLive"></div>`;
   $('fSwitch').innerHTML = h;
   liveKey = '';
   renderLive();
   if ($('swTest')) $('swTest').onclick = async () => {
-    const body = t === 'tsl' ? { tsl: form.tsl } : { vmix: form.vmix }, where = t === 'tsl' ? `TSL on port ${form.tsl.port} (listening up to 4 s)` : `${form.vmix.host}:${form.vmix.port}`;
+    const body = t === 'tsl' ? { tsl: form.tsl } : t === 'atem' ? { atem: form.atem } : { vmix: form.vmix };
+    const where = t === 'tsl' ? `TSL on port ${form.tsl.port} (listening up to 4 s)` : t === 'atem' ? `the ATEM at ${form.atem.host} (up to 5 s)` : `${form.vmix.host}:${form.vmix.port}`;
     swResult = { cls: 'run', text: `Testing ${where}…` }; $('swRes').className = 'result run'; $('swRes').textContent = swResult.text;
     const r = await post('/api/settings/test', body);
     if (r.status === 401) return showLocked();
@@ -681,8 +695,8 @@ function liveCheck(el) {
   const f = el.dataset.f || el.dataset.k, v = el.value.trim();
   let bad = '';
   if (f === 'host' && v && !validHost(v)) bad = `"${v}" isn't a valid IP address`;
-  if (f === 'vmix.host' && v && !validHost(v)) bad = `"${v}" isn't a valid IP address`;
-  if ((f === 'port' || f === 'vmix.port' || f === 'tsl.port' || f === 'httpPort') && v && !(Number.isInteger(+v) && +v >= 1 && +v <= 65535)) bad = 'port must be 1 to 65535';
+  if ((f === 'vmix.host' || f === 'atem.host') && v && !validHost(v)) bad = `"${v}" isn't a valid IP address`;
+  if ((f === 'port' || f === 'vmix.port' || f === 'tsl.port' || f === 'atem.port' || f === 'httpPort') && v && !(Number.isInteger(+v) && +v >= 1 && +v <= 65535)) bad = 'port must be 1 to 65535';
   if (f === 'tsl.from' && v && v.split(',').map(x => x.trim()).filter(Boolean).some(h => !validHost(h))) bad = 'IP addresses separated by commas';
   if (f === 'tsl.longestDissolve' && v && !(+v >= 0.5 && +v <= 30)) bad = '0.5 to 30 seconds';
   if (f === 'name' && !v) bad = 'a name is needed';
@@ -748,6 +762,9 @@ $('mOk').onclick = () => $('dMsg').close();
 async function save(extra = {}) {
   if (form.switcher.type === 'vmix' && !String(form.vmix.host || '').trim()) {
     errors = [{ path: ['vmix', 'host'], msg: "vMix IP address needed (or set the switcher's type to None)" }]; markErrors(); return;
+  }
+  if (form.switcher.type === 'atem' && !String(form.atem.host || '').trim()) {
+    errors = [{ path: ['atem', 'host'], msg: "ATEM IP address needed (or set the switcher's type to None)" }]; markErrors(); return;
   }
   $('save').disabled = true; $('save').textContent = 'Saving…';
   let r;

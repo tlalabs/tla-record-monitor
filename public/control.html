@@ -173,7 +173,7 @@
       <button class="small" data-sel="none">None</button>
       <span class="sep"></span>
       <button class="rec" id="bRoll" title="Start recording on the selected devices and start the EDL log together" style="background:#a3121b;border-color:#ff4d55;box-shadow:inset 0 0 0 1px #ff4d55">● Rec + EDL</button>
-      <button class="stop" id="bEnd" title="Stop recording on the selected devices and close the EDL log together" style="box-shadow:inset 0 0 0 2px #ff4d55">■ Stop + EDL</button>
+      <button class="stop" id="bEnd" title="Stop recording on the selected devices and close the EDL log together. With nothing selected, it only closes the EDL log: nothing stops recording." style="box-shadow:inset 0 0 0 2px #ff4d55">■ Stop + EDL</button>
       <span class="sep"></span>
       <button class="rec" id="bRec">● Record</button>
       <button class="stop" id="bStop">■ Stop</button>
@@ -421,16 +421,23 @@ $('bRoll').onclick = async () => {
   else jobs.push(post('/api/edl', { action: 'start' }).then(r => { logLine(`EDL started: ${esc(r.name)}`, 'ok'); setTimeout(loadFiles, 500); }, () => logLine('EDL failed to start', 'bad')));
   await Promise.all(jobs);
 };
+// Stop + EDL: the question says exactly what will stop, and what keeps recording (with nothing selected,
+// only the EDL log is closed)
 $('bEnd').onclick = async () => {
   const t = selected().filter(d => d.caps.includes('stop'));
   const rolling = t.filter(d => d.recording);
-  const what = [];
-  if (t.length) what.push(`stop recording on ${rolling.length ? rolling.map(d => d.name).join(', ') : t.length + ' devices'}`);
-  if (S.edl.active) what.push(`close the EDL log (${S.edl.count} cut${S.edl.count === 1 ? '' : 's'})`);
-  if (!what.length) return;
-  if (!confirm(what.join('\nand ') .replace(/^./, x => x.toUpperCase()) + '?')) return;
+  const others = S.devices.filter(d => d.recording && !t.some(x => x.id === d.id));
+  const names = l => l.length <= 6 ? l.map(d => d.name).join(', ') : `${l.length} devices`;
+  const cuts = `${S.edl.count} cut${S.edl.count === 1 ? '' : 's'}`;
+  const lines = [];
+  if (t.length && S.edl.active) lines.push(`Stop recording on ${rolling.length ? names(rolling) : `the ${t.length} selected device${t.length === 1 ? '' : 's'} (not recording now)`} and close the EDL log (${cuts})?`);
+  else if (t.length) lines.push(`Stop recording on ${rolling.length ? names(rolling) : `the ${t.length} selected device${t.length === 1 ? '' : 's'} (not recording now)`}? The EDL isn't logging.`);
+  else if (S.edl.active) lines.push(`Close the EDL log (${cuts})?`, '', 'No devices are selected, so only the EDL log closes: nothing stops recording.');
+  else return;
+  if (others.length) lines.push(`${names(others)} ${others.length === 1 ? 'keeps' : 'keep'} recording${t.length ? ' (not selected)' : ''}.`);
+  if (!confirm(lines.join('\n'))) return;
   const jobs = [];
-  if (S.edl.active) jobs.push(post('/api/edl', { action: 'stop' }).then(r => { logLine(`EDL closed: ${esc(r.name)} (${r.count} cut${r.count === 1 ? '' : 's'})`, 'ok'); loadFiles(); }, () => logLine('EDL failed to stop', 'bad')));
+  if (S.edl.active) jobs.push(post('/api/edl', { action: 'stop' }).then(r => { logLine(`EDL closed: ${esc(r.name)} (${r.count} cut${r.count === 1 ? '' : 's'})${t.length ? '' : '. No devices were stopped.'}`, 'ok'); loadFiles(); }, () => logLine('EDL failed to stop', 'bad')));
   else logLine('EDL was not logging');
   if (t.length) jobs.push(run('stop', t.map(d => ({ id: d.id }))));
   await Promise.all(jobs);

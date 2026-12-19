@@ -54,6 +54,7 @@ const DEFAULTS = {
   warnings: { lowRemainingMinutes: 30, criticalRemainingMinutes: 10, staleTimecodeSeconds: 3 },
   vmix: { host: '', port: 8099 },
   edl: { fps: 29.97, dropFrame: null, folder: 'edl', splitAt999: false, recordStart: null },
+  drives: { exfat: 'DCK{drive}_LOAD{load}', hfs: 'Deck{drive}_Load{load}' },
 };
 const DEVICE_TYPES = {
   hyperdeck: { label: 'HyperDeck', port: 9993, group: 'Video', fields: {} },
@@ -72,7 +73,7 @@ function normalize(raw) {
   delete c.configVersion;
   for (const k of Object.keys(DEFAULTS)) if (!isObj(DEFAULTS[k]) && c[k] === undefined) c[k] = DEFAULTS[k];
   for (const k of NUMERIC) c[k] = numify(c[k]);
-  for (const k of ['warnings', 'vmix', 'edl']) c[k] = Object.assign({}, DEFAULTS[k], isObj(c[k]) ? c[k] : {});
+  for (const k of ['warnings', 'vmix', 'edl', 'drives']) c[k] = Object.assign({}, DEFAULTS[k], isObj(c[k]) ? c[k] : {});
   for (const k of Object.keys(c.warnings)) c.warnings[k] = numify(c.warnings[k]);
   c.vmix.port = numify(c.vmix.port); if (c.vmix.host == null) c.vmix.host = '';
   c.edl.fps = numify(c.edl.fps);
@@ -85,23 +86,78 @@ function normalize(raw) {
     if (!o.vmixInput) o.vmixInput = null;
     return o;
   });
+  fillDriveIds(c.devices);
   return c;
+}
+// Each HyperDeck has a drive ID for its drive names (DCK01_LOAD2), separate from its display name, so a
+// renamed or reordered deck keeps its drive names. A missing one comes from the number in the device ID
+// (hd01 → 01), or else the next free number.
+function fillDriveIds(devs) {
+  const hds = devs.filter(d => d.type === 'hyperdeck');
+  for (const d of hds) if (typeof d.driveId === 'number' && Number.isInteger(d.driveId) && d.driveId >= 0) d.driveId = pad(d.driveId);
+  const used = new Set(hds.map(d => typeof d.driveId === 'string' ? d.driveId.trim().toLowerCase() : '').filter(Boolean));
+  for (const d of hds) {
+    if (typeof d.driveId === 'string' && d.driveId.trim()) { d.driveId = d.driveId.trim(); continue; }
+    const m = String(d.id).match(/(\d+)(?!.*\d)/);
+    let id = m ? pad(m[1]) : '';
+    if (!id || used.has(id.toLowerCase())) { let n = 1; while (used.has(pad(n))) n++; id = pad(n); }
+    d.driveId = id; used.add(id.toLowerCase());
+  }
+  for (const d of devs) if (d.type !== 'hyperdeck') delete d.driveId;
 }
 // the config.json layout: known settings first, in a fixed order, then anything else that was in the file
 function serialize(c) {
   const out = { configVersion: 3 };
-  for (const k of ['title', 'showName', 'httpPort', 'pollMs', 'slowPollMs', 'timeoutMs', 'startArmed', 'allowFormat', 'pin', 'warnings', 'vmix', 'edl'])
+  for (const k of ['title', 'showName', 'httpPort', 'pollMs', 'slowPollMs', 'timeoutMs', 'startArmed', 'allowFormat', 'pin', 'warnings', 'vmix', 'edl', 'drives'])
     if (c[k] !== undefined) out[k] = c[k];
   for (const k of Object.keys(c)) if (!(k in out) && k !== 'devices') out[k] = c[k];
   out.devices = (c.devices || []).map(d => {
     const o = {};
-    for (const k of ['id', 'name', 'type', 'host', 'port', 'group', 'label', 'vmixInput']) if (d[k] !== undefined && d[k] !== null && !(k === 'label' && d[k] === '')) o[k] = d[k];
+    for (const k of ['id', 'name', 'type', 'host', 'port', 'group', 'driveId', 'label', 'vmixInput']) if (d[k] !== undefined && d[k] !== null && !(k === 'label' && d[k] === '')) o[k] = d[k];
     for (const k of Object.keys(d)) if (!(k in o) && !['label', 'vmixInput'].includes(k)) o[k] = d[k];
     return o;
   });
   return out;
 }
 const clientView = c => { const v = clone(c); delete v.pin; return v; };
+
+// ---------- drive (volume) names ----------
+// One template per filesystem, e.g. DCK{drive}_LOAD{load} for exFAT. HyperDecks take letters, numbers,
+// _ and - in a volume name; a name that doesn't fit is refused, never cut short.
+const FS_LIMIT = { exFAT: 11, 'HFS+': 27 };
+const FS_KEY = { exFAT: 'exfat', 'HFS+': 'hfs' };
+const DRIVE_TOKENS = ['drive', 'load', 'slot', 'show', 'date'];
+const VOL_RE = /^[A-Za-z0-9_-]+$/;
+const ymd = (t = new Date()) => `${String(t.getFullYear()).slice(2)}${pad(t.getMonth() + 1)}${pad(t.getDate())}`;
+const tplTokens = tpl => [...String(tpl).matchAll(/\{([^{}]*)\}/g)].map(m => m[1]);
+const fillDrive = (tpl, v) => String(tpl).replace(/\{(\w+)\}/g, (m, k) => k in v ? String(v[k]) : m);
+// a template as a pattern, to read the load number back out of a drive's current volume name
+const tplCache = new Map();
+function tplPattern(tpl) {
+  if (!tplCache.has(tpl)) {
+    let re = '';
+    for (const part of String(tpl).split(/(\{\w+\})/)) {
+      const k = (part.match(/^\{(\w+)\}$/) || [])[1];
+      if (k === 'load') re += '([1-9])';
+      else if (k === 'date') re += '\\d{6}';
+      else if (k) re += '[A-Za-z0-9_-]+?';
+      else re += part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+    tplCache.set(tpl, tplTokens(tpl).includes('load') ? new RegExp(`^${re}$`, 'i') : null);
+  }
+  return tplCache.get(tpl);
+}
+// the load a volume name shows (from either filesystem's template), or null
+function loadOf(name) {
+  for (const key of Object.values(FS_KEY)) {
+    const re = tplPattern(cfg.drives[key]), m = re && String(name || '').match(re);
+    if (m) return +m[1];
+  }
+  return null;
+}
+const nameProblem = (name, fsType) => !name ? 'no name'
+  : !VOL_RE.test(name) ? `"${name}" has characters a volume name can't use (letters, numbers, _ and - only)`
+  : name.length > FS_LIMIT[fsType] ? `"${name}" is ${name.length} characters; ${fsType} allows ${FS_LIMIT[fsType]}` : '';
 // an IPv4 address (a typo like 192.168.10.1011 is caught) or a plain host name
 const validHost = h => typeof h === 'string' && (/^[\d.]+$/.test(h)
   ? /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h) && h.split('.').every(n => +n <= 255)
@@ -136,7 +192,7 @@ function validate(c) {
   if (typeof e.splitAt999 !== 'boolean') bad(['edl', 'splitAt999'], '999-cut parts: on or off');
   if (e.recordStart !== null && !(typeof e.recordStart === 'string' && /^([01]\d|2[0-3])[:;][0-5]\d[:;][0-5]\d[:;]\d\d$/.test(e.recordStart)))
     bad(['edl', 'recordStart'], 'Timeline start: a timecode like 01:00:00:00, or empty to follow line timecode');
-  const ids = new Set(), addrs = new Map();
+  const ids = new Set(), addrs = new Map(), driveIds = new Map();
   c.devices.forEach((d, i) => {
     const P = k => ['devices', d.id, k], who = (typeof d.name === 'string' && d.name.trim()) || d.id || `Device ${i + 1}`;
     if (typeof d.id !== 'string' || !/^[A-Za-z0-9_-]{1,24}$/.test(d.id)) bad(P('id'), `${who}: the ID must be 1 to 24 letters, numbers, _ or -`);
@@ -153,6 +209,11 @@ function validate(c) {
     if (!str(d.group, 24)) bad(P('group'), `${who}: group up to 24 characters`);
     if (!str(d.label, 32)) bad(P('label'), `${who}: source label up to 32 characters`);
     if (d.vmixInput !== null && !int(d.vmixInput, 1, 1000)) bad(P('vmixInput'), `${who}: vMix input 1 to 1000, or none`);
+    if (d.type === 'hyperdeck') {
+      if (typeof d.driveId !== 'string' || !/^[A-Za-z0-9]{1,4}$/.test(d.driveId)) bad(P('driveId'), `${who}: drive ID must be 1 to 4 letters or numbers`);
+      else if (driveIds.has(d.driveId.toLowerCase())) bad(P('driveId'), `${who}: drive ID "${d.driveId}" is also ${driveIds.get(d.driveId.toLowerCase())}'s`);
+      else driveIds.set(d.driveId.toLowerCase(), who);
+    }
     if (d.type === 'tascam' && !str(d.password, 64)) bad(P('password'), `${who}: password up to 64 characters`);
     if (d.type === 'reaper') {
       if (!str(d.username, 64)) bad(P('username'), `${who}: username up to 64 characters`);
@@ -164,6 +225,22 @@ function validate(c) {
       if (!num(d.fps, 1, 120)) bad(P('fps'), `${who}: timecode fps 1 to 120`);
     }
   });
+  const hds = c.devices.filter(d => d.type === 'hyperdeck' && typeof d.driveId === 'string' && /^[A-Za-z0-9]{1,4}$/.test(d.driveId));
+  for (const [fsType, key] of Object.entries(FS_KEY)) {
+    const t = c.drives[key], P = ['drives', key], label = `${fsType} drive names`;
+    if (!str(t, 60) || !t.trim()) { bad(P, `${label}: a template such as ${DEFAULTS.drives[key]}`); continue; }
+    const unknown = tplTokens(t).find(k => !DRIVE_TOKENS.includes(k));
+    if (unknown !== undefined) { bad(P, `${label}: {${unknown}} isn't a token (use {drive} {load} {slot} {show} {date})`); continue; }
+    if (!tplTokens(t).includes('drive')) { bad(P, `${label}: needs {drive}, or every deck's drive gets the same name`); continue; }
+    if (!VOL_RE.test(fillDrive(t, { drive: '0', load: 1, slot: 1, show: 'X', date: '000000' }))) { bad(P, `${label}: letters, numbers, _ and - only, plus the tokens`); continue; }
+    let worst = null;
+    for (const d of hds) {
+      const n = fillDrive(t, { drive: d.driveId, load: 9, slot: 'USB', show: safeName(c.showName) || 'SHOW', date: ymd() });
+      if (!worst || n.length > worst.n.length) worst = { n, d };
+    }
+    if (worst && worst.n.length > FS_LIMIT[fsType])
+      bad(P, `${label}: ${worst.d.name}'s drive would be ${worst.n} at Load 9, ${worst.n.length} characters; ${fsType} allows ${FS_LIMIT[fsType]}`);
+  }
   return errs;
 }
 
@@ -181,7 +258,7 @@ let cfg = normalize(cfgRaw);
 let cfgDisk = { v3: cfgRaw.configVersion === 3, hash: SETUP ? null : sha(cfgText) }; // what config.json on disk holds
 let diskNames = Object.fromEntries((Array.isArray(cfgRaw.devices) ? cfgRaw.devices : []).filter(isObj).map(d => [d.id, d.name]));
 
-let runtime = { armed: cfg.startArmed !== false, bypass: {}, prefix: {}, edlRef: '', edlOffset: 0 };
+let runtime = { armed: cfg.startArmed !== false, bypass: {}, prefix: {}, edlRef: '', edlOffset: 0, lastLoad: null, lastLoadAt: null, lastFs: '' };
 let savedRt = {};
 try { savedRt = JSON.parse(fs.readFileSync(RUNTIME, 'utf8')); } catch {}
 if (!isObj(savedRt)) savedRt = {};
@@ -203,6 +280,7 @@ let rtError = '';
 function saveRuntime() {
   if (DEMO) return; // demo mode writes nothing to disk
   const out = { armed: runtime.armed, bypass: runtime.bypass, prefix: runtime.prefix, edlRef: runtime.edlRef, edlOffset: runtime.edlOffset,
+    lastLoad: runtime.lastLoad, lastLoadAt: runtime.lastLoadAt, lastFs: runtime.lastFs,
     labels: Object.fromEntries(cfg.devices.filter(d => d.label).map(d => [d.id, d.label])) };
   if (!cfgDisk.v3 || pendingFold) Object.assign(out, { // config.json doesn't hold these yet
     showName: cfg.showName,
@@ -305,6 +383,7 @@ class Device {
     s.vmixInput = this.c.vmixInput || null;
     s.prefix = runtime.prefix[s.id] || '';
     s.label = this.c.label || '';
+    if (this.c.type === 'hyperdeck') s.driveId = this.c.driveId;
     s.tcStale = s.recording && s.online && (Date.now() - this._tcAt) / 1000 > W.staleTimecodeSeconds;
     const issues = [];
     let level = 'ok';
@@ -513,24 +592,35 @@ class HyperDeck extends TcpDevice {
       });
       if (live === 'record' || this.s.recording) throw new Error('refused: deck is recording');
       const fsType = b.filesystem === 'HFS+' ? 'HFS+' : 'exFAT';
-      const jobs = (b.slots || []).filter(j => j && (j.slot || j.device));
+      const jobs = (b.slots || []).filter(j => j && (j.slot || j.device)).map(j => ({ slot: j.slot, device: j.device, vol: String(j.name ?? '') }));
       if (!jobs.length) throw new Error('no drives chosen');
-      const done = [];
+      for (const j of jobs) { const p = nameProblem(j.vol, fsType); if (p) throw new Error(`refused: ${p}`); } // never cut a name short
+      const done = [], whatOf = j => j.device ? 'USB' : `slot ${j.slot}`;
       this.watchdogMs = 330000; this.formatting = true;
       try {
-      for (const j of jobs) {
-        const vol = safeName(j.name, fsType === 'exFAT' ? 11 : 27) || 'Untitled';
-        const target = j.device ? `device: ${j.device}` : `slot id: ${+j.slot}`;
-        const what = j.device ? `USB ${j.device}` : `slot ${j.slot}`;
-        const prep = await this.cmd(`format: ${target} prepare: ${fsType} name: ${vol}`, 8000).catch(e => { throw new Error(`${what}: ${e.message}`); });
-        if (!prep.token) throw new Error(`${what}: no format token returned`);
-        await this.cmd(`format: confirm: ${prep.token}`, 300000).catch(e => { throw new Error(`${what}: ${e.message}`); });
-        log(`${this.c.name}: ${what} formatted ${fsType} "${vol}"`);
-        done.push(`${what} → ${vol}`);
-      }
+        for (const j of jobs) {
+          const target = j.device ? `device: ${j.device}` : `slot id: ${+j.slot}`, what = whatOf(j);
+          const fail = e => { const x = new Error(`${done.length ? `formatted ${done.join(', ')}, then ` : ''}${what}: ${e.message}`); x.formatted = done.length > 0; throw x; };
+          const prep = await this.cmd(`format: ${target} prepare: ${fsType} name: ${j.vol}`, 8000).catch(fail);
+          if (!prep.token) fail(new Error('no format token returned'));
+          await this.cmd(`format: confirm: ${prep.token}`, 300000).catch(fail);
+          log(`${this.c.name}: ${what} formatted ${fsType} "${j.vol}"`);
+          done.push(`${what} → ${j.vol}`);
+        }
       } finally { this.watchdogMs = 0; this.formatting = false; this.lastRx = Date.now(); }
-      setTimeout(() => this.pollMedia(), 1500);
-      return `formatted ${done.join(', ')}`;
+      // read each name back from the deck: a name the deck shortened or changed is reported, in red
+      this.pollMedia();
+      const find = j => Object.values(this.media).find(m => j.device ? m.device === j.device : !m.device && +m.slot === +j.slot);
+      for (let i = 0; i < 16 && jobs.some(j => { const m = find(j); return !m || m.name !== j.vol; }); i++) await sleep(250);
+      const odd = [], lines = jobs.map(j => {
+        const m = find(j), what = whatOf(j);
+        if (!m || !m.mounted) return `${what} → ${j.vol} (not mounted again yet, so its name wasn't read back)`;
+        if (m.name === j.vol) return `${what} → ${j.vol}`;
+        odd.push(j); log(`${this.c.name}: ${what} was formatted as "${j.vol}" but the deck reports "${m.name}"`);
+        return `${what} → the deck reports "${m.name}", not "${j.vol}"`;
+      });
+      if (odd.length) { const x = new Error(`formatted, but check the name: ${lines.join(', ')}`); x.formatted = true; throw x; }
+      return `formatted ${lines.join(', ')}`;
     }
     return super.do(b);
   }
@@ -1058,12 +1148,13 @@ class Sim extends Device {
     const isHd = this.c.type === 'hyperdeck';
     this.t = 3600 * 13 + Math.random() * 600;
     this.rem = isHd ? 3600 * (1 + Math.random() * 4) : 3600 * 9;
+    const vol = fillDrive(cfg.drives.exfat, { drive: this.c.driveId || '', load: 1, slot: 'USB', show: safeName(cfg.showName), date: ymd() }); // demo drives are Load 1
     this.set({ online: true, error: '', model: isHd ? 'HyperDeck Studio HD Plus' : this.c.type === 'tascam' ? 'DA-6400 v1.30' : 'REAPER',
-      recording: true, state: 'record', stateLabel: 'REC', detail: isHd ? 'USB · WPT_D2' : '64 ch armed · 48k/24',
+      recording: true, state: 'record', stateLabel: 'REC', detail: isHd ? `USB · ${vol}` : '64 ch armed · 48k/24',
       slots: isHd ? [
         { key: 'slot:1', slot: 1, mounted: false, name: '', label: 'Slot 1 (SD1)' },
         { key: 'slot:2', slot: 2, mounted: false, name: '', label: 'Slot 2 (SD2)' },
-        { key: 'dev:usb-T7', slot: null, device: 'usb-T7_' + this.c.id, ext: true, mounted: true, name: 'WPT_D2', active: true, label: 'USB usb-T7_' + this.c.id },
+        { key: 'dev:usb-T7', slot: null, device: 'usb-T7_' + this.c.id, ext: true, mounted: true, name: vol, active: true, label: 'USB usb-T7_' + this.c.id },
       ] : [] });
     if (this.c.id === 'hd07') this.rem = 60 * 22;
     if (this.c.id === 'hd12') this.rem = 60 * 7;
@@ -1086,9 +1177,17 @@ class Sim extends Device {
     if (b.action === 'prefix') { if (this.c.type === 'reaper') throw new Error('not supported'); runtime.prefix[this.c.id] = safeName(b.name); saveRuntime(); return `next clips named ${safeName(b.name)}…`; }
     if (b.action === 'format') {
       if (this.s.recording) throw new Error('refused: deck is recording');
+      const fsType = b.filesystem === 'HFS+' ? 'HFS+' : 'exFAT', jobs = (b.slots || []).filter(j => j && (j.slot || j.device));
+      if (this.c.type === 'hyperdeck') {
+        if (!jobs.length) throw new Error('no drives chosen');
+        for (const j of jobs) { const p = nameProblem(String(j.name ?? ''), fsType); if (p) throw new Error(`refused: ${p}`); }
+      }
       await sleep(1500); this.rem = 3600 * 5;
-      if (b.slots) this.set({ slots: this.s.slots.map(s => { const j = b.slots.find(x => (x.device && x.device === s.device) || (x.slot && +x.slot === s.slot)); return j ? Object.assign({}, s, { name: safeName(j.name, 11) }) : s; }) });
-      return 'formatted (demo)';
+      if (this.c.type !== 'hyperdeck') return 'SSD formatted (demo)';
+      this.set({ slots: this.s.slots.map(s => { const j = jobs.find(x => (x.device && x.device === s.device) || (x.slot && +x.slot === s.slot)); return j ? Object.assign({}, s, { name: String(j.name) }) : s; }) });
+      const act = this.s.slots.find(s => s.active);
+      if (act) this.set({ detail: `USB · ${act.name}` });
+      return `formatted (demo) ${jobs.map(j => `${j.device ? 'USB' : 'slot ' + j.slot} → ${j.name}`).join(', ')}`;
     }
     throw new Error('not supported');
   }
@@ -1164,13 +1263,13 @@ setInterval(flushConfig, 5000);
 function saveShowData() { if (cfgDisk.v3) writeConfig(false); saveRuntime(); }
 
 // ---------- settings: what a save will do, and doing it live ----------
-const FIELD = { name: 'name', type: 'type', host: 'IP address', port: 'port', group: 'group', label: 'source label', vmixInput: 'vMix input',
+const FIELD = { name: 'name', type: 'type', host: 'IP address', port: 'port', group: 'group', driveId: 'drive ID', label: 'source label', vmixInput: 'vMix input',
   password: 'password', username: 'username', recordPath: 'record path', channels: 'channels', sampleRate: 'sample rate', bitDepth: 'bit depth', fps: 'timecode fps' };
 const TOP = { title: 'Title', showName: 'Show name', httpPort: 'HTTP port', pollMs: 'Poll interval', slowPollMs: 'Slow poll', timeoutMs: 'Timeout',
   startArmed: 'Start armed', allowFormat: 'Allow format', 'warnings.lowRemainingMinutes': 'Low media (minutes)',
   'warnings.criticalRemainingMinutes': 'Critical media (minutes)', 'warnings.staleTimecodeSeconds': 'Timecode stalled (seconds)',
   'vmix.host': 'vMix IP address', 'vmix.port': 'vMix port', 'edl.fps': 'Frame rate', 'edl.dropFrame': 'Drop frame', 'edl.folder': 'EDL folder',
-  'edl.splitAt999': 'EDL in 999-cut parts', 'edl.recordStart': 'EDL timeline start' };
+  'edl.splitAt999': 'EDL in 999-cut parts', 'edl.recordStart': 'EDL timeline start', 'drives.exfat': 'exFAT drive names', 'drives.hfs': 'HFS+ drive names' };
 const getPath = (o, k) => k.split('.').reduce((x, s) => x == null ? x : x[s], o);
 const showVal = (v, k = '') => k === 'edl.dropFrame' ? (v == null ? 'auto' : v ? 'on' : 'off')
   : v === true ? 'on' : v === false ? 'off' : v === null || v === undefined || v === '' ? '(none)' : String(v);
@@ -1599,6 +1698,8 @@ const snapshot = () => {
     setup: SETUP, pinRequired: !!cfg.pin, settingsError: cfgSave.error, restartPort: cfg.httpPort !== LISTEN_PORT ? cfg.httpPort : null,
     vmix: vmix ? vmix.info() : { configured: false },
     edl: edl.info(),
+    format: { templates: cfg.drives, limits: FS_LIMIT, lastLoad: runtime.lastLoad, lastLoadAt: runtime.lastLoadAt, lastWhen: whenText(runtime.lastLoadAt), lastFs: runtime.lastFs, allowed: cfg.allowFormat !== false },
+    drives: loadSummary(),
     summary: {
       total: list.length, recording: active.filter(d => d.recording && d.online).length, active: active.length,
       alarms: list.filter(d => d.level === 'alarm').map(d => `${d.name} ${d.issues[0] || ''}`.trim()),
@@ -1631,9 +1732,94 @@ async function runCommand(b) {
   log(`COMMAND ${b.action.toUpperCase()} → ${targets.map(x => x.d.c.name).join(', ')}`);
   return Promise.all(targets.map(({ t, d }) => {
     d.busy = (d.busy || 0) + 1; // a Settings save won't reconnect or remove a device mid-command
-    return d.do(Object.assign({}, b, t)).then(msg => ({ id: d.c.id, name: d.c.name, ok: true, msg }), e => ({ id: d.c.id, name: d.c.name, ok: false, msg: e.message }))
+    return d.do(Object.assign({}, b, t)).then(msg => ({ id: d.c.id, name: d.c.name, ok: true, msg }), e => ({ id: d.c.id, name: d.c.name, ok: false, msg: e.message, formatted: !!e.formatted }))
       .then(r => { d.busy--; log(`  ${r.name}: ${r.ok ? 'OK' : 'FAILED'} — ${r.msg}`); return r; });
   }));
+}
+
+// ---------- Format: drive names and the load check ----------
+// A load is a whole set of drives, one per deck, all with the same load number. Before formatting, the load
+// each chosen drive shows now is read from its volume name, and three things are flagged: drives that
+// aren't all from one load, drives already showing the load about to be written, and drives showing the
+// load formatted last (they may be the set that was just recorded on). The Control page shows the same
+// check, and Format is refused unless the warnings were acknowledged (a drive swapped meanwhile changes
+// the warning, so it has to be acknowledged again).
+function whenText(ts) {
+  if (!ts) return 'earlier';
+  const t = new Date(ts), now = new Date(), hm = `${pad(t.getHours())}:${pad(t.getMinutes())}`;
+  const day = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(), diff = Math.round((day(now) - day(t)) / 86400000);
+  return diff === 0 ? `today ${hm}` : diff === 1 ? `yesterday ${hm}` : `${t.getDate()} ${t.toLocaleString('en', { month: 'short' })} ${hm}`;
+}
+function formatPlan(b) {
+  const fsType = b.filesystem === 'HFS+' ? 'HFS+' : 'exFAT', load = Number(b.load);
+  const drives = [], problems = [];
+  for (const t of Array.isArray(b.targets) ? b.targets : []) {
+    const d = devices.find(x => x.c.id === t.id);
+    if (!d || d.c.type !== 'hyperdeck') continue;
+    for (const j of Array.isArray(t.slots) ? t.slots : []) {
+      if (!j || !(j.slot || j.device)) continue;
+      const cur = (d.s.slots || []).find(m => j.device ? m.device === j.device : !m.device && +m.slot === +j.slot);
+      const what = `${d.c.name} ${j.device ? 'USB' : 'slot ' + j.slot}`, name = String(j.name ?? '');
+      const p = nameProblem(name, fsType); if (p) problems.push(`${what}: ${p}`);
+      drives.push({ id: d.c.id, what, name, cur: cur ? cur.name || '' : '', curLoad: cur ? loadOf(cur.name) : null });
+    }
+  }
+  const seen = new Map();
+  for (const x of drives) {
+    const k = x.name.toLowerCase();
+    if (k && seen.has(k)) problems.push(`${x.what}: same name as ${seen.get(k)} (${x.name})`); else seen.set(k, x.what);
+  }
+  if (drives.length && !(Number.isInteger(load) && load >= 1 && load <= 9)) problems.push('Load must be 1 to 9');
+  const known = drives.filter(x => x.curLoad), warnings = [];
+  const list = xs => xs.length <= 4 ? xs.map(x => `${x.what} (${x.cur})`).join(', ') : `${xs.slice(0, 3).map(x => x.what).join(', ')} and ${xs.length - 3} more`;
+  const sig = xs => xs.map(x => `${x.what}=${x.cur}`).join('|');
+  const byLoad = new Map();
+  for (const x of known) { if (!byLoad.has(x.curLoad)) byLoad.set(x.curLoad, []); byLoad.get(x.curLoad).push(x); }
+  if (byLoad.size > 1) {
+    const groups = [...byLoad.entries()].sort((a, c) => c[1].length - a[1].length);
+    warnings.push({ key: 'mixed:' + sig(known), msg: `These drives aren't all from one load: ${groups.map(([l, xs]) => `Load ${l} on ${xs.length === 1 ? `${xs[0].what} (${xs[0].cur})` : `${xs.length} drives`}`).join(', ')}. A drive from another set may be in.` });
+  }
+  const same = known.filter(x => x.curLoad === load);
+  if (same.length) warnings.push({ key: `same:${load}:` + sig(same), msg: `${same.length === 1 ? '1 drive already shows' : `${same.length} drives already show`} Load ${load}, the load about to be written: ${list(same)}. Formatting the same load again usually means the wrong set is in.` });
+  const last = runtime.lastLoad;
+  if (last && last !== load) {
+    const prev = known.filter(x => x.curLoad === last);
+    if (prev.length) warnings.push({ key: `last:${last}:` + sig(prev), msg: `${prev.length === 1 ? '1 drive shows' : `${prev.length} drives show`} Load ${last}, the load formatted last (${whenText(runtime.lastLoadAt)}): ${list(prev)}. They may be the set that was just recorded on.` });
+  }
+  return { filesystem: fsType, load, drives, problems, warnings, unknown: drives.filter(x => x.cur && !x.curLoad).map(x => ({ what: x.what, cur: x.cur })) };
+}
+async function formatRoute(req, res, b) {
+  if (!unlocked(req)) return json(res, 401, { error: 'Format needs the PIN', pin: true });
+  if (b.confirm !== 'FORMAT') return json(res, 400, { error: 'format needs confirmation' });
+  if (cfg.allowFormat === false) return json(res, 400, { error: 'formatting is turned off in Settings (Allow format)' });
+  const plan = formatPlan(b);
+  if (plan.problems.length) return json(res, 400, { error: `Not formatted: ${plan.problems.join('; ')}` });
+  const ack = new Set(Array.isArray(b.ack) ? b.ack : []);
+  if (plan.warnings.some(w => !ack.has(w.key))) {
+    log(`COMMAND FORMAT refused: the load check changed or wasn't acknowledged (${plan.warnings.map(w => w.key.split(':')[0]).join(', ')})`);
+    return json(res, 409, { error: 'Not formatted: the load check found something to look at first', check: plan });
+  }
+  const results = await runCommand(b);
+  if (plan.drives.length && results.some(r => (r.ok || r.formatted) && plan.drives.some(x => x.id === r.id))) {
+    runtime.lastLoad = plan.load; runtime.lastLoadAt = Date.now(); runtime.lastFs = plan.filesystem; saveRuntime();
+    log(`Format: Load ${plan.load} (${plan.filesystem}) is now the load formatted last`);
+  }
+  return json(res, 200, { results });
+}
+// which load the drives in the decks show, for the Control page ("LOAD 2 in 16 decks")
+function loadSummary() {
+  const loads = {}, unknown = [];
+  let any = false;
+  for (const d of devices) {
+    if (d.c.type !== 'hyperdeck' || !d.s.online) continue;
+    for (const m of (d.s.slots || []).filter(x => x.mounted)) {
+      any = true;
+      const l = loadOf(m.name), who = `${d.c.name}${(d.s.slots || []).filter(x => x.mounted).length > 1 ? (m.ext ? ' USB' : ' slot ' + m.slot) : ''}`;
+      if (l) (loads[l] ||= []).push(who); else unknown.push({ who, name: m.name || '' });
+    }
+  }
+  const usable = Object.values(FS_KEY).some(k => tplPattern(cfg.drives[k]));
+  return any && usable ? { loads, unknown } : null;
 }
 
 function settingsInfo() {
@@ -1762,9 +1948,10 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, edl.info());
       }
       if (url === '/api/cmd') {
-        if (b.action === 'format' && !unlocked(req)) return json(res, 401, { error: 'Format needs the PIN', pin: true });
+        if (b.action === 'format') return await formatRoute(req, res, b); // await: an error is answered, not a crash
         return json(res, 200, { results: await runCommand(b) });
       }
+      if (url === '/api/format/check') return json(res, 200, formatPlan(b));
     }
     if (url === '/api/edl/files') {
       const shows = edlShows();

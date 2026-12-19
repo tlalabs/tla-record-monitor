@@ -116,9 +116,25 @@
   .skip { font: 12px var(--mono); color: var(--warn); }
   .rows .r b { font-size: 13px; }
   .slotline { display: grid; gap: 6px; }
-  .slot { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .slot { display: grid; grid-template-columns: minmax(0, 1fr) 200px 44px 96px; gap: 4px 8px; align-items: center; }
+  #dFormat { width: min(860px, calc(100vw - 32px)); }
   .slotline label { display: flex; gap: 6px; align-items: center; font: 12px var(--mono); color: var(--muted); }
-  .slotline input[type=text] { width: 130px; }
+  .slotline input[type=text] { width: 100%; font-family: var(--mono); }
+  .fmttop { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; }
+  .loadbox { gap: 4px; }
+  #fmtLoad.bad { border-color: var(--danger); }
+  #fmtLoad { width: 46px; text-align: center; font: 800 18px var(--mono); padding: 4px; }
+  .slot .cnt { font: 11px var(--mono); color: var(--dim); min-width: 40px; }
+  .slot .cnt.over { color: var(--danger); font-weight: 800; }
+  .slot input.vn.over { border-color: var(--danger); color: #ffb3b3; }
+  .slot .ed { font: 11px var(--mono); color: var(--warn); white-space: nowrap; }
+  .slot .why { grid-column: 1 / -1; font: 12px var(--mono); color: var(--danger); padding-left: 22px; }
+  .slot .now { color: var(--dim); }
+  .slot .now b { color: var(--muted); font-weight: 600; }
+  #fmtCheck ul { margin: 6px 0 8px; padding-left: 18px; }
+  #fmtCheck label { display: flex; gap: 8px; align-items: center; color: var(--text); font-weight: 700; }
+  .drv { font: 600 11px var(--mono); letter-spacing: .04em; color: var(--dim); margin-left: 12px; text-transform: none; }
+  .drv.mixed { color: var(--warn); }
   .warnbox { background: #2a1a08; border: 1px solid #5a3a0a; color: var(--warn); padding: 10px 12px; border-radius: 6px; font-size: 13px; line-height: 1.45; }
   .dangerbox { background: #1f1012; border: 1px solid #5a2020; color: #ffb3b3; padding: 10px 12px; border-radius: 6px; font-size: 13px; line-height: 1.45; }
   #fmtConfirm { width: 160px; font-size: 15px; letter-spacing: .1em; }
@@ -144,7 +160,7 @@
 
 <main>
   <section>
-    <h2>Devices</h2>
+    <h2>Devices <span class="drv" id="drvSum" hidden></span></h2>
     <div class="bar">
       <button class="small" data-sel="all">All</button>
       <span id="grpBtns"></span>
@@ -203,12 +219,15 @@
   <div class="dbody">
     <div class="dangerbox"><b>This erases everything on the selected media.</b> Make sure the footage on these drives has been offloaded and verified.</div>
     <div class="warnbox" id="fmtBlock" hidden></div>
-    <div style="display:flex;gap:14px;flex-wrap:wrap">
+    <div class="fmttop">
       <label class="inline">Filesystem <select id="fmtFs"><option>exFAT</option><option>HFS+</option></select></label>
-      <label class="inline">Name template <input id="fmtTpl" value="{deck}_{slot}" style="width:150px"></label>
+      <span class="inline loadbox">Load <button class="small" id="loadDn" aria-label="Load down" title="Load down">−</button><input id="fmtLoad" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="Load number"><button class="small" id="loadUp" aria-label="Load up" title="Load up">+</button></span>
+      <span class="hint" id="fmtLast"></span>
     </div>
-    <div class="hint" id="fmtHint">Volume names: letters, numbers, _ and - only. exFAT allows 11 characters.</div>
+    <div class="hint" id="fmtHint"></div>
     <div class="rows" id="fmtRows"></div>
+    <div class="warnbox" id="fmtCheck" hidden></div>
+    <div class="hint" id="fmtUnknown" hidden></div>
   </div>
   <div class="dfoot">
     <span class="left hint">Type <b style="color:var(--text)">FORMAT</b> to confirm</span>
@@ -364,6 +383,11 @@ async function run(action, targets, extra = {}) {
   try {
     let r = await post('/api/cmd', Object.assign({ action, targets }, extra));
     if (r.pin && await askPin('The PIN is needed to format (the unlock may have run out).')) r = await post('/api/cmd', Object.assign({ action, targets }, extra));
+    if (r.check) { // the drives changed since the dialog's load check: show it again
+      logLine(`${esc(r.error)}: ${r.check.warnings.map(w => esc(w.msg)).join(' ')}`, 'bad');
+      fmtCheckRes = r.check; fmtAckFor = ''; $('fmtConfirm').value = ''; $('dFormat').showModal(); fmtShowCheck();
+      return;
+    }
     if (r.error) return logLine(esc(r.error), 'bad');
     for (const x of r.results) logLine(`${esc(x.name)}: ${esc(x.msg)}`, x.ok ? 'ok' : 'bad');
   } catch (e) { logLine('request failed: ' + esc(e.message), 'bad'); }
@@ -424,30 +448,115 @@ $('nameGo').onclick = () => {
 };
 
 // format
+// ---------- format: drive names from the Settings templates, one Load for the whole set ----------
+// Names you edit by hand are kept when the Load or filesystem changes (↺ puts the template name back).
+// The load check runs on the server, so the dialog and the Format command see the same result.
+let fmtEdits = {}, fmtChecked = {}, fmtCheckRes = null, fmtCheckSeq = 0, fmtPending = false, fmtTimer = null, fmtAckFor = '';
+const yymmdd = (t = new Date()) => `${String(t.getFullYear()).slice(2)}${String(t.getMonth() + 1).padStart(2, '0')}${String(t.getDate()).padStart(2, '0')}`;
+const fmtFsType = () => $('fmtFs').value === 'HFS+' ? 'HFS+' : 'exFAT';
+const fmtLimit = () => (S.format && S.format.limits[fmtFsType()]) || (fmtFsType() === 'HFS+' ? 27 : 11);
+const fmtTemplate = () => ((S.format && S.format.templates) || {})[fmtFsType() === 'HFS+' ? 'hfs' : 'exfat'] || 'DCK{drive}_LOAD{load}';
+const fmtLoadVal = () => /^[1-9]$/.test($('fmtLoad').value) ? +$('fmtLoad').value : null;
+const driveFill = (d, s) => fmtTemplate().replace(/\{(\w+)\}/g, (m, k) => {
+  const v = { drive: d.driveId || '', load: fmtLoadVal() ?? '', slot: s.ext ? 'USB' : s.slot, show: safe(S.showName), date: yymmdd() };
+  return k in v ? String(v[k]) : m;
+});
+const fmtKey = (d, s) => `${d.id}|${s.key}`;
 function fmtRows() {
-  const fs = $('fmtFs').value, max = fs === 'exFAT' ? 11 : 27, tpl = $('fmtTpl').value;
-  $('fmtHint').textContent = `Volume names: letters, numbers, _ and - only. ${fs} allows ${max} characters — longer names are cut off.`;
+  const fsType = fmtFsType(), max = fmtLimit();
+  $('fmtHint').innerHTML = `Names from <b>${esc(fmtTemplate())}</b> (change it in Settings → Drive names). Letters, numbers, _ and - only; ${fsType} allows ${max} characters.`;
+  const last = S.format && S.format.lastLoad;
+  $('fmtLast').textContent = last ? `Last formatted: Load ${last}, ${S.format.lastWhen}${S.format.lastFs ? ' (' + S.format.lastFs + ')' : ''}` : 'No load formatted yet';
   const t = selected().filter(d => d.caps.includes('format'));
   $('fmtRows').innerHTML = t.map(d => {
     if (d.recording || d.state === '82') return `<div class="r"><b>${esc(d.name)}</b><span class="skip">recording — skipped</span></div>`;
     if (!d.online) return `<div class="r"><b>${esc(d.name)}</b><span class="hint">offline — skipped</span></div>`;
-    if (d.type === 'tascam') return `<div class="r"><b>${esc(d.name)}</b><div class="slotline"><label class="slot"><input type="checkbox" class="fs" data-id="${esc(d.id)}" data-slot="ssd" checked> SSD — quick format (the TASCAM has no volume name)</label></div></div>`;
+    if (d.type === 'tascam') return `<div class="r"><b>${esc(d.name)}</b><div class="slotline"><label class="slot"><input type="checkbox" class="fs" data-k="${esc(d.id)}|ssd" data-id="${esc(d.id)}" data-slot="ssd"${fmtChecked[d.id + '|ssd'] === false ? '' : ' checked'}> SSD — quick format (the TASCAM has no volume name)</label></div></div>`;
     const slots = (d.slots || []).filter(s => s.mounted);
     if (!slots.length) return `<div class="r"><b>${esc(d.name)}</b><span class="hint">no media mounted</span></div>`;
     const anyActive = slots.some(s => s.active);
     return `<div class="r"><b>${esc(d.name)}</b><div class="slotline">${slots.map(s => {
-      const k = esc(s.key), on = s.active || !anyActive;
-      return `<div class="slot"><label><input type="checkbox" class="fs" data-id="${esc(d.id)}" data-key="${k}" data-slot="${s.slot ?? ''}" data-device="${esc(s.device || '')}" data-ext="${s.ext ? 1 : 0}"${on ? ' checked' : ''}> ${esc(s.ext ? 'USB' : 'Slot ' + s.slot)} <span style="color:var(--dim)">(${esc(s.name || 'unnamed')}${s.active ? ', recording target' : ''})</span> →</label><input type="text" class="vn" data-id="${esc(d.id)}" data-key="${k}" value="${esc(safe(tplFill(tpl, d, s.ext ? 'USB' : s.slot), max))}" maxlength="${max}"></div>`;
+      const k = fmtKey(d, s), on = k in fmtChecked ? fmtChecked[k] : s.active || !anyActive, edited = k in fmtEdits;
+      return `<div class="slot" data-k="${esc(k)}"><label><input type="checkbox" class="fs" data-k="${esc(k)}" data-id="${esc(d.id)}" data-slot="${s.slot ?? ''}" data-device="${esc(s.device || '')}" data-ext="${s.ext ? 1 : 0}"${on ? ' checked' : ''}> ${esc(s.ext ? 'USB' : 'Slot ' + s.slot)} <span class="now">(now <b>${esc(s.name || 'unnamed')}</b>${s.active && slots.length > 1 ? ', recording target' : ''})</span> →</label><input type="text" class="vn" data-k="${esc(k)}" maxlength="40" autocomplete="off" spellcheck="false" value="${esc(edited ? fmtEdits[k] : driveFill(d, s))}" aria-label="New name for ${esc(d.name)} ${esc(s.ext ? 'USB' : 'slot ' + s.slot)}"><span class="cnt"></span><span class="ed"${edited ? '' : ' hidden'}>edited <button class="small rs" data-k="${esc(k)}" title="Back to the template name">↺</button></span><span class="why" hidden></span></div>`;
     }).join('')}</div></div>`;
   }).join('') || '<div class="hint">None of the selected devices can be formatted from here.</div>';
   const rolling = t.filter(d => d.recording || d.state === '82');
   $('fmtBlock').hidden = !rolling.length;
   $('fmtBlock').innerHTML = rolling.length ? `<b>${rolling.length} recording device${rolling.length > 1 ? 's are' : ' is'} skipped:</b> ${rolling.map(d => esc(d.name)).join(', ')}. Recording media can't be formatted.` : '';
+  fmtValidate(); fmtScheduleCheck();
+}
+// template names follow the Load box and filesystem; edited names stay as typed
+function fmtRefill() {
+  for (const inp of $('fmtRows').querySelectorAll('.vn')) {
+    if (inp.dataset.k in fmtEdits) continue;
+    const [id, key] = inp.dataset.k.split('|'), d = S.devices.find(x => x.id === id), s = d && (d.slots || []).find(x => x.key === key);
+    if (d && s) inp.value = driveFill(d, s);
+  }
+  fmtValidate(); fmtScheduleCheck();
+}
+const fmtSlot = k => $('fmtRows').querySelector(`.slot[data-k="${CSS.escape(k)}"]`);
+function fmtTargets() {
+  const by = {};
+  $('fmtRows').querySelectorAll('.fs:checked').forEach(c => {
+    const id = c.dataset.id; by[id] ||= { id, slots: [] };
+    if (c.dataset.slot === 'ssd') return;
+    const inp = $('fmtRows').querySelector(`.vn[data-k="${CSS.escape(c.dataset.k)}"]`), name = inp ? inp.value : '';
+    by[id].slots.push(c.dataset.ext === '1' ? { device: c.dataset.device, name } : { slot: +c.dataset.slot, name });
+  });
+  return Object.values(by);
+}
+let fmtBad = [];
+function fmtValidate() {
+  const max = fmtLimit(), seen = new Map();
+  fmtBad = [];
+  for (const el of $('fmtRows').querySelectorAll('.slot[data-k]')) {
+    const inp = el.querySelector('.vn'), cb = el.querySelector('.fs'); if (!inp) continue;
+    const n = inp.value, on = cb && cb.checked, who = `${el.closest('.r').querySelector('b').textContent} ${el.querySelector('label').textContent.trim().split(' ')[0] === 'USB' ? 'USB' : 'slot ' + cb.dataset.slot}`;
+    let why = '';
+    if (on && !n) why = 'a name is needed';
+    else if (on && n.length > max) why = `${n.length} characters: too long for ${fmtFsType()} (${max}). Shorten it, or the drive ID or template in Settings.`;
+    else if (on && seen.has(n.toLowerCase())) why = `same name as ${seen.get(n.toLowerCase())}`;
+    if (on && n) seen.set(n.toLowerCase(), who);
+    const cnt = el.querySelector('.cnt'); cnt.textContent = `${n.length}/${max}`; cnt.classList.toggle('over', n.length > max);
+    inp.classList.toggle('over', !!why);
+    const w = el.querySelector('.why'); w.hidden = !why; w.textContent = why ? '⚠ ' + why : '';
+    if (why) fmtBad.push(`${who}: ${why}`);
+  }
+  const hasHd = fmtTargets().some(t => t.slots.length);
+  if (hasHd && !fmtLoadVal()) fmtBad.push('Load: 1 to 9');
+  $('fmtLoad').classList.toggle('bad', hasHd && !fmtLoadVal());
+  checkFmt();
+}
+function fmtScheduleCheck() {
+  fmtPending = true; checkFmt();
+  clearTimeout(fmtTimer);
+  fmtTimer = setTimeout(async () => {
+    const seq = ++fmtCheckSeq;
+    const r = await post('/api/format/check', { filesystem: fmtFsType(), load: fmtLoadVal(), targets: fmtTargets() }).catch(() => null);
+    if (seq !== fmtCheckSeq) return;
+    fmtPending = false; fmtCheckRes = r && Array.isArray(r.warnings) ? r : null;
+    fmtShowCheck();
+  }, 250);
+}
+function fmtShowCheck() {
+  const r = fmtCheckRes, box = $('fmtCheck'), keys = r ? r.warnings.map(w => w.key).join('\n') : '';
+  if (!r) { box.hidden = false; box.innerHTML = '<b>The load check didn\'t answer.</b> Close and open Format again.'; checkFmt(); return; }
+  box.hidden = !r.warnings.length && !(r.problems || []).length;
+  if ((r.problems || []).length && !fmtBad.length) box.innerHTML = `<b>Can't format yet:</b><ul>${r.problems.map(p => `<li>${esc(p)}</li>`).join('')}</ul>`;
+  else if (r.warnings.length) {
+    const was = fmtAckFor === keys && $('fmtAck') && $('fmtAck').checked;
+    box.innerHTML = `<b>Load check: look at these drives before formatting</b><ul>${r.warnings.map(w => `<li>${esc(w.msg)}</li>`).join('')}</ul><label><input type="checkbox" id="fmtAck"${was ? ' checked' : ''}> I've checked these drives: format anyway</label>`;
+    $('fmtAck').onchange = () => { fmtAckFor = $('fmtAck').checked ? keys : ''; checkFmt(); };
+  } else box.innerHTML = '';
+  $('fmtUnknown').hidden = !r.unknown.length;
+  $('fmtUnknown').textContent = r.unknown.length ? `No load shown (name not from a template): ${r.unknown.map(u => `${u.what} (${u.cur})`).join(', ')}` : '';
   checkFmt();
 }
 function checkFmt() {
   const any = $('fmtRows').querySelectorAll('.fs:checked').length > 0;
-  $('fmtGo').disabled = !(any && $('fmtConfirm').value.trim() === 'FORMAT');
+  const warned = fmtCheckRes && fmtCheckRes.warnings.length;
+  const acked = !warned || ($('fmtAck') && $('fmtAck').checked);
+  $('fmtGo').disabled = !(any && !fmtBad.length && !fmtPending && fmtCheckRes && !(fmtCheckRes.problems || []).length && acked && $('fmtConfirm').value.trim() === 'FORMAT');
 }
 function askPin(why) {
   return new Promise(resolve => {
@@ -467,26 +576,43 @@ function askPin(why) {
 $('bFormat').onclick = async () => {
   const u = await fetch('/api/unlock').then(r => r.json()).catch(() => ({}));
   if (u.required && !u.unlocked && !(await askPin('Format is behind the settings PIN.'))) return;
-  $('fmtConfirm').value = ''; fmtRows(); $('dFormat').showModal();
+  const f = S.format || {};
+  fmtEdits = {}; fmtChecked = {}; fmtCheckRes = null; fmtAckFor = '';
+  $('fmtFs').value = f.lastFs === 'HFS+' ? 'HFS+' : 'exFAT';
+  $('fmtLoad').value = f.lastLoad ? f.lastLoad % 9 + 1 : 1; // the next load, 9 wraps to 1
+  $('fmtConfirm').value = ''; $('fmtCheck').hidden = true; $('fmtUnknown').hidden = true;
+  fmtRows(); $('dFormat').showModal();
 };
-$('fmtFs').onchange = fmtRows; $('fmtTpl').oninput = fmtRows;
-$('fmtRows').addEventListener('change', checkFmt);
+$('fmtFs').onchange = fmtRows;
+$('fmtLoad').oninput = () => { const v = $('fmtLoad').value.replace(/[^1-9]/g, '').slice(-1); if ($('fmtLoad').value !== v) $('fmtLoad').value = v; fmtRefill(); };
+$('fmtLoad').onfocus = () => $('fmtLoad').select();
+const bumpLoad = n => { const v = fmtLoadVal() || (n > 0 ? 0 : 1); $('fmtLoad').value = ((v - 1 + n + 9) % 9) + 1; fmtRefill(); };
+$('loadUp').onclick = () => bumpLoad(1); $('loadDn').onclick = () => bumpLoad(-1);
+$('fmtRows').addEventListener('change', e => { if (e.target.classList.contains('fs')) { fmtChecked[e.target.dataset.k] = e.target.checked; fmtValidate(); fmtScheduleCheck(); } });
+$('fmtRows').addEventListener('input', e => {
+  const inp = e.target; if (!inp.classList.contains('vn')) return;
+  const clean = inp.value.replace(/[^A-Za-z0-9_-]/g, '');
+  if (clean !== inp.value) { const at = Math.max(0, inp.selectionStart - (inp.value.length - clean.length)); inp.value = clean; inp.setSelectionRange(at, at); }
+  const k = inp.dataset.k, [id, key] = k.split('|'), d = S.devices.find(x => x.id === id), s = d && (d.slots || []).find(x => x.key === key);
+  if (d && s && inp.value === driveFill(d, s)) delete fmtEdits[k]; else fmtEdits[k] = inp.value;
+  fmtSlot(k).querySelector('.ed').hidden = !(k in fmtEdits);
+  fmtValidate(); fmtScheduleCheck();
+});
+$('fmtRows').addEventListener('click', e => {
+  const b = e.target.closest('.rs'); if (!b) return;
+  e.preventDefault(); delete fmtEdits[b.dataset.k];
+  fmtSlot(b.dataset.k).querySelector('.ed').hidden = true; fmtRefill();
+});
 $('fmtConfirm').oninput = checkFmt;
 $('fmtCancel').onclick = () => $('dFormat').close();
 $('fmtGo').onclick = () => {
-  const by = {};
-  $('fmtRows').querySelectorAll('.fs:checked').forEach(c => {
-    const id = c.dataset.id, slot = c.dataset.slot;
-    by[id] ||= { id, slots: [] };
-    if (slot === 'ssd') return;
-    const name = ($('fmtRows').querySelector(`.vn[data-id="${CSS.escape(id)}"][data-key="${CSS.escape(c.dataset.key)}"]`) || {}).value || '';
-    by[id].slots.push(c.dataset.ext === '1' ? { device: c.dataset.device, name } : { slot: +slot, name });
-  });
-  const targets = Object.values(by);
+  const targets = fmtTargets(), vols = targets.flatMap(t => t.slots.map(x => x.name));
   const names = targets.map(t => S.devices.find(d => d.id === t.id).name).join(', ');
-  if (!confirm(`Last check: erase media on ${names}?`)) return;
+  const list = vols.length ? `\n\n${vols.length} drive${vols.length > 1 ? 's' : ''} as ${vols.length > 3 ? `${vols[0]}, ${vols[1]} … ${vols[vols.length - 1]}` : vols.join(', ')} (${fmtFsType()}${vols.length ? ', Load ' + fmtLoadVal() : ''})` : '';
+  const warned = fmtCheckRes && fmtCheckRes.warnings.length ? `\n\nThe load check found ${fmtCheckRes.warnings.length} thing${fmtCheckRes.warnings.length > 1 ? 's' : ''} to look at, and you ticked that you've checked them.` : '';
+  if (!confirm(`Last check: erase media on ${names}?${list}${warned}`)) return;
   $('dFormat').close();
-  run('format', targets, { confirm: 'FORMAT', filesystem: $('fmtFs').value });
+  run('format', targets, { confirm: 'FORMAT', filesystem: fmtFsType(), load: fmtLoadVal(), ack: fmtCheckRes ? fmtCheckRes.warnings.map(w => w.key) : [] });
 };
 
 // ---------- show name + EDL ----------
@@ -556,10 +682,23 @@ function render(s) {
   if (!focused(sn) && sn.value !== (s.showName || '')) { sn.value = s.showName || ''; sn.scrollLeft = sn.scrollWidth; }
   showSafePreview();
   if (built !== s.devices.map(d => d.id).join(',')) buildRows();
-  groupButtons(); updateRows(); renderEdl();
+  groupButtons(); updateRows(); renderEdl(); driveSummary();
   const w = $('setErr');
   w.hidden = !s.settingsError;
   if (s.settingsError) { w.textContent = 'SETTINGS NOT SAVED'; w.title = `config.json: ${s.settingsError}. The changes are live, and are saved as soon as the file can be written.`; }
+}
+// which load the drives in the decks show, read from their names: amber when they're not all one load
+function driveSummary() {
+  const el = $('drvSum'), d = S.drives;
+  if (!d) { el.hidden = true; return; }
+  const groups = Object.entries(d.loads).sort((a, b) => b[1].length - a[1].length), total = groups.reduce((n, [, w]) => n + w.length, 0) + d.unknown.length;
+  const who = w => w.length <= 3 ? w.join(', ') : `${w.length} drives`;
+  let text;
+  if (groups.length === 1 && !d.unknown.length) text = `Drives: LOAD ${groups[0][0]} on all ${total}`;
+  else text = 'Drives: ' + [...groups.map(([l, w]) => `LOAD ${l} on ${who(w)}`), ...(d.unknown.length ? [`${d.unknown.length} not from a template (${d.unknown.slice(0, 2).map(u => `${u.who}: ${u.name || 'unnamed'}`).join(', ')}${d.unknown.length > 2 ? ' …' : ''})`] : [])].join(' · ');
+  el.hidden = false; el.textContent = text;
+  el.classList.toggle('mixed', groups.length > 1);
+  el.title = 'The load each drive in the decks shows, read from its volume name';
 }
 const es = new EventSource('/events');
 es.onmessage = e => render(JSON.parse(e.data));

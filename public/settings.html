@@ -66,6 +66,9 @@
   .dev td select[data-f=type] { min-width: 158px; }
   .dev td input[data-f=port] { min-width: 84px; }
   .dev td input[data-f=group] { min-width: 78px; }
+  .dev td input[data-f=driveId] { min-width: 52px; font-family: var(--mono); text-align: center; }
+  .hint.preview { font-family: var(--mono); font-size: 11.5px; }
+  .hint.preview.bad { color: var(--bad, #ff5d5d); }
   .dev td input.lbl { text-transform: uppercase; font-family: var(--sans); font-weight: 700; letter-spacing: .03em; }
   .dev td input.lbl::placeholder { text-transform: none; font-weight: 600; }
   .dev tr.drow:hover td { background: #161a21; }
@@ -143,7 +146,7 @@
     <h2>Devices <span class="hint" id="devCount"></span></h2>
     <div style="overflow-x:auto">
       <table class="dev">
-        <thead><tr><th style="width:36px"></th><th style="min-width:150px">Name</th><th style="width:150px">Type</th><th style="min-width:140px">IP address</th><th style="width:86px">Port</th><th style="width:110px">Group</th><th style="min-width:140px">Source label</th><th style="width:170px">vMix input</th><th>Status</th><th style="width:1%"></th></tr></thead>
+        <thead><tr><th style="width:36px"></th><th style="min-width:150px">Name</th><th style="width:150px">Type</th><th style="min-width:140px">IP address</th><th style="width:86px">Port</th><th style="width:110px">Group</th><th style="width:64px" title="Used in this deck's drive names, e.g. DCK01_LOAD2">Drive</th><th style="min-width:140px">Source label</th><th style="width:170px">vMix input</th><th>Status</th><th style="width:1%"></th></tr></thead>
         <tbody id="devs"></tbody>
       </table>
     </div>
@@ -152,6 +155,7 @@
   </section>
   <section><h2>Show</h2><div class="form" id="fShow"></div></section>
   <section><h2>Switcher</h2><div class="form" id="fSwitch"></div></section>
+  <section><h2>Drive names</h2><div class="form" id="fDrives"></div></section>
   <section><h2>Alarms</h2><div class="form" id="fAlarms"></div></section>
   <section><h2>Advanced</h2><div class="form" id="fAdv"></div></section>
   <section><h2>PIN</h2><div class="pad" id="fPin"></div></section>
@@ -257,6 +261,11 @@ const F = {
     { k: 'warnings.staleTimecodeSeconds', label: 'Timecode stalled', type: 'num', unit: 'seconds', hint: 'A recording deck whose timecode stops for this long shows TC NOT ADVANCING.' },
     { k: 'startArmed', label: 'Start armed', type: 'bool', text: 'Armed when the server starts' },
   ],
+  drives: [
+    { k: 'drives.exfat', label: 'exFAT', type: 'text', max: 60, preview: 'exFAT' },
+    { k: 'drives.hfs', label: 'HFS+', type: 'text', max: 60, preview: 'HFS+',
+      hint: 'The Format dialog names each drive from these, and switches template with the filesystem. Tokens: <b>{drive}</b> the deck\'s drive ID (Drive column above) · <b>{load}</b> the load, 1 to 9, set in the Format dialog · <b>{slot}</b> the card slot number, or USB · <b>{show}</b> the show name · <b>{date}</b> YYMMDD. Letters, numbers, _ and - only. exFAT allows 11 characters, HFS+ 27.' },
+  ],
   adv: [
     { k: 'pollMs', label: 'Poll interval', type: 'num', unit: 'ms', hint: 'How often transport and timecode are read. Default 250.' },
     { k: 'slowPollMs', label: 'Slow poll', type: 'num', unit: 'ms', hint: 'TASCAM media and REAPER disk space. Default 5000.' },
@@ -275,8 +284,8 @@ function fieldHtml(f) {
   else if (f.type === 'bool') input = `<label class="chk"><input type="checkbox" ${attrs} data-t="bool"${v ? ' checked' : ''}> ${esc(f.text)}</label>`;
   else if (f.type === 'fps') input = `<select ${attrs} data-t="fps" style="max-width:140px">${info.fpsList.map(x => `<option value="${x}"${x === v ? ' selected' : ''}>${x}</option>`).join('')}${info.fpsList.includes(v) ? '' : `<option selected>${esc(v)}</option>`}</select>`;
   else if (f.type === 'df') input = `<select ${attrs} data-t="df" style="max-width:140px">${[['auto', null], ['on', true], ['off', false]].map(([t, x]) => `<option value="${t}"${x === v ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
-  const hint = typeof f.hint === 'function' ? f.hint() : f.hint ? esc(f.hint) : '';
-  return `<span class="lab">${esc(f.label)}</span><div class="ctl">${input}${f.unit ? `<span class="hint">${esc(f.unit)}</span>` : ''}</div>${hint ? `<div class="hint">${hint}</div>` : ''}`;
+  const hint = typeof f.hint === 'function' ? f.hint() : f.hint ? (f.k.startsWith('drives.') ? f.hint : esc(f.hint)) : '';
+  return `<span class="lab">${esc(f.label)}</span><div class="ctl">${input}${f.unit ? `<span class="hint">${esc(f.unit)}</span>` : ''}</div>${f.preview ? `<div class="hint preview" data-preview="${f.preview}"></div>` : ''}${hint ? `<div class="hint">${hint}</div>` : ''}`;
 }
 function readVal(el) {
   const t = el.dataset.t, v = el.value;
@@ -327,13 +336,14 @@ function devRows() {
       <td><input ${at('host')} data-t="str" maxlength="253" value="${esc(d.host)}" placeholder="192.168.10.101" aria-label="IP address"></td>
       <td><input type="number" ${at('port')} data-t="num" value="${esc(d.port ?? '')}" aria-label="Port"></td>
       <td><input ${at('group')} data-t="str" maxlength="24" list="groupList" value="${esc(d.group)}" aria-label="Group"></td>
+      <td>${d.type === 'hyperdeck' ? `<input ${at('driveId')} data-t="str" maxlength="4" value="${esc(d.driveId ?? '')}" aria-label="Drive ID" title="Drive ID: used in this deck's drive names, e.g. DCK${esc(d.driveId || '01')}_LOAD2">` : '<span class="hint" style="padding-left:10px">—</span>'}</td>
       <td><input class="lbl" ${at('label')} data-t="label" maxlength="32" value="${esc(d.label)}" placeholder="from vMix" aria-label="Source label"></td>
       <td><select class="vsel" ${at('vmixInput')} data-t="vmix" aria-label="vMix input"></select></td>
       <td class="st" data-st></td>
       <td><div class="acts">${more ? `<button class="small" data-act="more">${open.has(d.id) ? 'Less' : 'More'}</button>` : ''}<button class="small" data-act="test" title="Read-only check: never records, stops or formats">Test</button><button class="small danger" data-act="rm" title="Remove ${esc(d.name)}" aria-label="Remove ${esc(d.name)}">✕</button></div></td>
     </tr>
-    <tr class="sub" data-sub="${esc(d.id)}"${showSub ? '' : ' hidden'}><td colspan="10">${open.has(d.id) ? typeFields(d) : ''}<div class="result ${tests[d.id] ? tests[d.id].cls : ''}" data-res>${tests[d.id] ? esc(tests[d.id].text) : ''}</div></td></tr>`;
-  }).join('') || `<tr><td colspan="10" class="hint" style="padding:16px">No devices yet. Add them with the buttons below, then press Save.</td></tr>`;
+    <tr class="sub" data-sub="${esc(d.id)}"${showSub ? '' : ' hidden'}><td colspan="11">${open.has(d.id) ? typeFields(d) : ''}<div class="result ${tests[d.id] ? tests[d.id].cls : ''}" data-res>${tests[d.id] ? esc(tests[d.id].text) : ''}</div></td></tr>`;
+  }).join('') || `<tr><td colspan="11" class="hint" style="padding:16px">No devices yet. Add them with the buttons below, then press Save.</td></tr>`;
 }
 let vmixKey = '';
 function renderDevices() {
@@ -381,9 +391,17 @@ function nextId(type) {
   let n = 1; while (used.has(type + (n > 1 ? n : ''))) n++;
   return [type + (n > 1 ? n : ''), word + (n > 1 ? ' ' + n : '')];
 }
+// a new HyperDeck's drive ID: the number in its ID (hd17 → 17) if no other deck has it, else the next free number
+function nextDriveId(id) {
+  const used = new Set(form.devices.filter(d => d.type === 'hyperdeck' && d.driveId).map(d => String(d.driveId).toLowerCase()));
+  const m = String(id).match(/(\d+)(?!.*\d)/), own = m ? m[1].padStart(2, '0') : '';
+  if (own && !used.has(own)) return own;
+  let n = 1; while (used.has(String(n).padStart(2, '0'))) n++;
+  return String(n).padStart(2, '0');
+}
 function addDevice(type) {
   const T = typeOf(type), [id, name] = nextId(type);
-  form.devices.push(Object.assign({ id, name, type, host: '', port: T.port, group: T.group, label: '', vmixInput: null }, clone(T.fields)));
+  form.devices.push(Object.assign({ id, name, type, host: '', port: T.port, group: T.group }, type === 'hyperdeck' ? { driveId: nextDriveId(id) } : {}, { label: '', vmixInput: null }, clone(T.fields)));
   if (Object.keys(T.fields).length) open.add(id);
   renderDevices(); dirtyUpdate();
   const el = document.querySelector(`[data-id="${CSS.escape(id)}"][data-f="host"]`); if (el) el.focus();
@@ -394,6 +412,7 @@ function changeType(d, type) {
   Object.assign(d, clone(T.fields));
   if (d.port === was.port || d.port == null) d.port = T.port;
   if (d.group === was.group || !d.group) d.group = T.group;
+  if (type === 'hyperdeck') d.driveId = d.driveId || nextDriveId(d.id); else delete d.driveId;
   d.type = type;
   if (Object.keys(T.fields).length) open.add(d.id); else open.delete(d.id);
   renderDevices();
@@ -575,6 +594,7 @@ function renderAll() {
   renderDevices();
   $('fShow').innerHTML = F.show.map(fieldHtml).join('');
   renderSwitch();
+  $('fDrives').innerHTML = F.drives.map(fieldHtml).join(''); drivePreview();
   $('fAlarms').innerHTML = F.alarms.map(fieldHtml).join('');
   $('fAdv').innerHTML = F.adv.map(fieldHtml).join('');
   renderPin(); renderProfiles();
@@ -624,7 +644,36 @@ function liveCheck(el) {
   if ((f === 'port' || f === 'vmix.port' || f === 'httpPort') && v && !(Number.isInteger(+v) && +v >= 1 && +v <= 65535)) bad = 'port must be 1 to 65535';
   if (f === 'name' && !v) bad = 'a name is needed';
   if (f === 'edl.recordStart' && v && !/^([01]\d|2[0-3])[:;][0-5]\d[:;][0-5]\d[:;]\d\d$/.test(v)) bad = 'a timecode like 01:00:00:00';
+  if (f === 'driveId' && !/^[A-Za-z0-9]{1,4}$/.test(v)) bad = 'drive ID: 1 to 4 letters or numbers';
+  if (f && f.startsWith('drives.')) bad = tplProblem(v);
   el.classList.toggle('bad', !!bad); el.title = bad;
+}
+// ---------- drive names: the live example under each template ----------
+const FS_LIMIT = { exFAT: 11, 'HFS+': 27 }, DRIVE_TOKENS = ['drive', 'load', 'slot', 'show', 'date'];
+const yymmdd = (t = new Date()) => `${String(t.getFullYear()).slice(2)}${String(t.getMonth() + 1).padStart(2, '0')}${String(t.getDate()).padStart(2, '0')}`;
+const fillDrive = (tpl, v) => String(tpl).replace(/\{(\w+)\}/g, (m, k) => k in v ? String(v[k]) : m);
+function tplProblem(t) {
+  if (!String(t).trim()) return 'a template is needed';
+  const toks = [...String(t).matchAll(/\{([^{}]*)\}/g)].map(m => m[1]), unknown = toks.find(k => !DRIVE_TOKENS.includes(k));
+  if (unknown !== undefined) return `{${unknown}} isn't a token`;
+  if (!toks.includes('drive')) return "needs {drive}, or every deck's drive gets the same name";
+  if (!/^[A-Za-z0-9_-]+$/.test(fillDrive(t, { drive: '0', load: 1, slot: 1, show: 'X', date: '000000' }))) return 'letters, numbers, _ and - only, plus the tokens';
+  return '';
+}
+function drivePreview() {
+  const hds = form.devices.filter(d => d.type === 'hyperdeck' && /^[A-Za-z0-9]{1,4}$/.test(d.driveId || ''));
+  for (const el of document.querySelectorAll('[data-preview]')) {
+    const fsType = el.dataset.preview, t = getK(form, fsType === 'HFS+' ? 'drives.hfs' : 'drives.exfat'), max = FS_LIMIT[fsType];
+    const why = tplProblem(t);
+    if (why) { el.textContent = why; el.classList.add('bad'); continue; }
+    const v = (d, load) => fillDrive(t, { drive: d.driveId, load, slot: 'USB', show: safe(form.showName) || 'SHOW', date: yymmdd() });
+    if (!hds.length) { const n = v({ driveId: '01' }, 1); el.textContent = `e.g. ${n} (${n.length} of ${max})`; el.classList.toggle('bad', n.length > max); continue; }
+    let worst = hds[0];
+    for (const d of hds) if (v(d, 9).length > v(worst, 9).length) worst = d;
+    const first = v(hds[0], 1), long = v(worst, 9);
+    el.textContent = `${hds[0].name} → ${first} · longest: ${worst.name} at Load 9 → ${long}, ${long.length} of ${max}${long.length > max ? ': TOO LONG' : ''}`;
+    el.classList.toggle('bad', long.length > max);
+  }
 }
 function onEdit(el) {
   if (el.id === 'swType' || el.id === 'pFile' || el.closest('dialog')) return;
@@ -637,6 +686,7 @@ function onEdit(el) {
   } else return;
   el.classList.remove('bad'); el.title = '';
   liveCheck(el);
+  drivePreview();
   dirtyUpdate();
 }
 $('main').addEventListener('input', e => onEdit(e.target));

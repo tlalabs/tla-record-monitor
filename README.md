@@ -44,7 +44,11 @@ Copy the new `server.js`, `public` and `tools` over the old ones. Keep your `con
   `config.backup.json`. Every later Save makes a fresh `config.backup.json` first.
 - Deck names, source labels, vMix input mapping and the show name move from
   `runtime-state.json` into `config.json`, so they're in the show profile with everything else.
-  `runtime-state.json` keeps armed, bypass, clip names, line TC deck and offset, plus a copy of the labels.
+  `runtime-state.json` keeps armed, bypass, clip names, line TC deck and offset, the load formatted
+  last, plus a copy of the labels.
+- Each HyperDeck gets a drive ID from its device ID (`hd01` → `01`) and the drive name templates
+  start as `DCK{drive}_LOAD{load}` (exFAT) and `Deck{drive}_Load{load}` (HFS+). Check them on the
+  Settings page before the first format.
 - If you need to go back to v2.4, it runs on the new files with names, labels and mapping intact.
 
 **Don't edit `config.json` by hand while the server is running.** Use the Settings page, or stop
@@ -58,12 +62,14 @@ the bottom says **Unsaved changes** until then, **Discard changes** puts the pag
 browser warns before you leave with unsaved changes. The live updates never overwrite what you're typing.
 
 - **Devices:** one row per device: order (▲ ▼, which is the order on every page), name, type, IP
-  address, port, group, source label, vMix input, and live status with model and firmware.
+  address, port, group, drive ID (HyperDecks: the `01` in `DCK01_LOAD2`, see Drive names below),
+  source label, vMix input, and live status with model and firmware.
   **More** opens the TASCAM password, or REAPER's login, record path, channels, sample rate and bit depth.
   **+ HyperDeck / + TASCAM / + REAPER** add a row; ✕ removes one.
 - **Show:** title, show name, frame rate, drop frame (auto / on / off), EDL folder, 999-cut parts,
   timeline start.
 - **Switcher:** vMix or none, IP address, port.
+- **Drive names:** how Format names the drives, one template for exFAT and one for HFS+ (below).
 - **Alarms:** low and critical media minutes, timecode-stalled seconds, start armed.
 - **Advanced:** poll interval, slow poll, timeout, HTTP port (used from the next start; the page
   says so), allow format.
@@ -73,6 +79,26 @@ or formats. It reports OK with the model and firmware, or the exact problem (wro
 that port, wrong password, the deck refusing a second connection). If the monitor is already
 connected to that address, Test answers from that connection rather than opening a second one,
 so the TASCAM's single control session is never disturbed.
+
+**Drive names.** Each HyperDeck has a **drive ID** of its own (1 to 4 letters or numbers), separate
+from its name, so renaming or reordering a deck never changes its drive names. New decks get the
+number from their ID (`hd07` → `07`). Two decks can't share one. The templates build the volume
+name from these tokens:
+
+| Token | Becomes |
+|---|---|
+| `{drive}` | the deck's drive ID, `01` (required, or every deck's drive would get the same name) |
+| `{load}` | the load number, 1 to 9, chosen in the Format dialog |
+| `{slot}` | the card slot number, or `USB` |
+| `{show}` | the show name (file-safe) |
+| `{date}` | today as YYMMDD |
+
+The defaults are `DCK{drive}_LOAD{load}` for exFAT (`DCK01_LOAD2`) and `Deck{drive}_Load{load}` for
+HFS+ (`Deck01_Load2`). Under each template the page shows the first deck's name and the longest name
+any deck gets at Load 9. Save refuses a template whose longest name is over the limit (exFAT 11
+characters, HFS+ 27), an unknown token, or one without `{drive}`. A template change takes effect at
+the next format; it reconnects nothing and is allowed while logging. A template that puts `{load}`
+somewhere is also how the monitor reads a drive's load back from its current name.
 
 **What Save does.** Every field is checked first (valid IP addresses and ports, no two devices on
 the same address, critical below low, and so on); mistakes are listed and marked in red, and
@@ -138,15 +164,14 @@ Select devices with the checkboxes, or with All, None and one button for each gr
 | ■ Stop + EDL | after one confirmation, stops the selected devices and closes the EDL log together | | |
 | ● Record / ■ Stop | yes | yes (goes through record-ready) | yes |
 | Name clips | sets the record prefix; deck adds clip numbers | sets the file-name user word | no, uses REAPER's own naming |
-| Format | each mounted drive (USB and card slots), exFAT or HFS+, with a volume name | quick format of the SSD | no |
+| Format | each mounted drive (USB and card slots), exFAT or HFS+, named from the drive name template | quick format of the SSD (no name) | no |
 
 - **Stop** always asks for confirmation.
 - Clip names apply to the **next** clip recorded, not one already rolling.
 - **Format** erases the media. It needs you to type FORMAT and confirm again, skips any
   device that's recording or offline, and is refused by the server if either check is missing.
   With a settings PIN set, it asks for the PIN first. **Allow format** (Settings → Advanced)
-  turns it off entirely.
-  Drives are named as part of formatting (exFAT volume names max 11 characters).
+  turns it off entirely. More on naming and the load check below.
 - Every command and its result are printed in the server window and on the page.
 
 ## Edit decision list
@@ -222,6 +247,43 @@ marks it "(NOT RECORDING)". If the line TC deck isn't rolling, the log flags tha
 | Grey, faded | Bypassed |
 
 **Armed / Disarmed**: disarm during setup and breaks. **Bypass**: hover a tile.
+**Drives summary.** Next to the Devices heading, the Control page shows which load the drives in the
+decks are from, read from their names: `Drives: LOAD 2 on all 16` when they match, amber when they
+don't (`Drives: LOAD 2 on 15 drives · LOAD 1 on HD 07`). A drive whose name doesn't fit a template
+is listed as "not from a template".
+
+### Formatting a load
+
+A **load** is one set of drives, one per deck, with the same load number. To format the next set:
+select the decks (All), press **Format…**.
+
+- **Filesystem** starts on the one used last; **Load** starts on the next load (last formatted
+  Load 1 → Load 2; after 9 it goes back to 1). Change it with − / + or type 1 to 9. The dialog shows
+  when the last load was formatted ("Last formatted: Load 1, today 18:42").
+- Every drive gets its name from the template with no typing: `DCK01_LOAD2` … `DCK16_LOAD2`.
+  Switching to HFS+ changes them to `Deck01_Load2` … The template itself is changed in Settings.
+- A name can still be changed by hand for one drive (only letters, numbers, `_` and `-` can be
+  typed). It's marked **edited** and stays as typed when you change Load or filesystem; **↺** puts the
+  template name back. Each name has a character counter; one that's too long, empty, or the same as
+  another drive's is marked in red and Format stays greyed out. Names are never shortened
+  automatically: the server refuses a name that doesn't fit, so you always get the name you saw.
+- **Load check.** Before Format is allowed, the drives chosen are checked against what they're
+  named now, and the dialog warns about:
+  - drives that aren't all from one load (a drive from another set is in);
+  - drives that already show the load about to be written (formatting the same load twice usually
+    means the wrong set is in);
+  - drives that show the load formatted last (they may be the set that was just recorded on and
+    not yet offloaded).
+
+  With a warning, Format stays greyed out until you tick **I've checked these drives: format
+  anyway**. The server makes the same check, and if a drive is swapped after you ticked, it refuses
+  the format and shows the new warning. The check assumes loads are numbered in order, so a set
+  that comes back for reuse gets the next load number.
+- After formatting, each name is **read back from the deck**. If the deck reports a different name
+  (for example it kept fewer characters), the result says so in red. The load formatted and the
+  time are kept in `runtime-state.json`, so the next format starts on the next load, even after a restart.
+- The TASCAM SSD has no volume name; it's a quick format, as before.
+
 **Sound**: click in each browser that should beep.
 
 ## Device setup notes

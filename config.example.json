@@ -24,6 +24,10 @@
     "splitAt999": false,
     "recordStart": null
   },
+  "drives": {
+    "exfat": "DCK{drive}_LOAD{load}",
+    "hfs": "Deck{drive}_Load{load}"
+  },
   "devices": [
     {
       "id": "hd01",
@@ -32,6 +36,7 @@
       "host": "192.168.10.101",
       "port": 9993,
       "group": "Video",
+      "driveId": "01",
       "vmixInput": 1
     },
     {
@@ -41,6 +46,7 @@
       "host": "192.168.10.102",
       "port": 9993,
       "group": "Video",
+      "driveId": "02",
       "vmixInput": 2
     },
     {
@@ -50,6 +56,7 @@
       "host": "192.168.10.103",
       "port": 9993,
       "group": "Video",
+      "driveId": "03",
       "vmixInput": 3
     },
     {
@@ -59,6 +66,7 @@
       "host": "192.168.10.104",
       "port": 9993,
       "group": "Video",
+      "driveId": "04",
       "vmixInput": 4
     },
     {
@@ -68,6 +76,7 @@
       "host": "192.168.10.105",
       "port": 9993,
       "group": "Video",
+      "driveId": "05",
       "vmixInput": 5
     },
     {
@@ -77,6 +86,7 @@
       "host": "192.168.10.106",
       "port": 9993,
       "group": "Video",
+      "driveId": "06",
       "vmixInput": 6
     },
     {
@@ -86,6 +96,7 @@
       "host": "192.168.10.107",
       "port": 9993,
       "group": "Video",
+      "driveId": "07",
       "vmixInput": 7
     },
     {
@@ -95,6 +106,7 @@
       "host": "192.168.10.108",
       "port": 9993,
       "group": "Video",
+      "driveId": "08",
       "vmixInput": 8
     },
     {
@@ -103,7 +115,8 @@
       "type": "hyperdeck",
       "host": "192.168.10.109",
       "port": 9993,
-      "group": "Video"
+      "group": "Video",
+      "driveId": "09"
     },
     {
       "id": "hd10",
@@ -111,7 +124,8 @@
       "type": "hyperdeck",
       "host": "192.168.10.110",
       "port": 9993,
-      "group": "Video"
+      "group": "Video",
+      "driveId": "10"
     },
     {
       "id": "hd11",
@@ -119,7 +133,8 @@
       "type": "hyperdeck",
       "host": "192.168.10.111",
       "port": 9993,
-      "group": "Video"
+      "group": "Video",
+      "driveId": "11"
     },
     {
       "id": "hd12",
@@ -127,7 +142,8 @@
       "type": "hyperdeck",
       "host": "192.168.10.112",
       "port": 9993,
-      "group": "Video"
+      "group": "Video",
+      "driveId": "12"
     },
     {
       "id": "hd13",
@@ -135,7 +151,8 @@
       "type": "hyperdeck",
       "host": "192.168.10.113",
       "port": 9993,
-      "group": "Video"
+      "group": "Video",
+      "driveId": "13"
     },
     {
       "id": "hd14",
@@ -143,7 +160,8 @@
       "type": "hyperdeck",
       "host": "192.168.10.114",
       "port": 9993,
-      "group": "Video"
+      "group": "Video",
+      "driveId": "14"
     },
     {
       "id": "hd15",
@@ -151,7 +169,8 @@
       "type": "hyperdeck",
       "host": "192.168.10.115",
       "port": 9993,
-      "group": "Video"
+      "group": "Video",
+      "driveId": "15"
     },
     {
       "id": "hd16",
@@ -159,7 +178,8 @@
       "type": "hyperdeck",
       "host": "192.168.10.116",
       "port": 9993,
-      "group": "Video"
+      "group": "Video",
+      "driveId": "16"
     },
     {
       "id": "tascam",

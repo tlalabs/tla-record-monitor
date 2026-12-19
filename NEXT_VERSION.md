@@ -83,7 +83,7 @@ Behaviour:
 **Done when:** a fresh install starts with no `config.json`, opens straight to Settings, and every
 setting can be entered there with no file editing.
 
-> **Done in code** (drive-name settings wait for item 3). Tested on the mocks: a fresh install set up
+> **Done in code** (drive-name settings added with item 3). Tested on the mocks: a fresh install set up
 > entirely from the page; live apply with only the changed device reconnecting; questions and
 > refusals while logging, with the EDL logging through saves during 1,200 fast cuts; two screens
 > editing at once; Test on every device type; PIN; profiles; a v2.4 `config.json` and
@@ -142,6 +142,28 @@ in a reload gets the same load number.
 **Done when:** with Load 1 last formatted, selecting all 16 decks and pressing Format with exFAT
 pre-fills `DCK01_LOAD2` … `DCK16_LOAD2` with no typing; switching to HFS+ changes them to
 `Deck01_Load2` … `Deck16_Load2`; and one drive left from a different load triggers the warning.
+
+> **Done in code.** Drive IDs (a Drive column on the Settings page, `hd07` → `07` by default, unique)
+> and one template per filesystem in a new **Drive names** section, with a live example and the
+> longest name at Load 9; Save refuses a template that can't fit. The format dialog has one Load box
+> (1–9, − / +, starts one past the last load), the filesystem used last, names filled from the
+> template with a counter, hand edits kept and marked (↺ resets), and Format greyed out for a name
+> that's too long, empty or duplicated. Names are refused, never cut. The load check runs on the
+> server and warns about mixed loads, drives already showing the Load box's load, and drives showing
+> the load formatted last; Format needs "I've checked these drives" ticked, and the server refuses
+> a format whose warnings weren't acknowledged (or changed since). Each name is read back after
+> formatting, and a different name is shown in red. The last load, its time and filesystem are kept
+> in `runtime-state.json`. The Control page shows "Drives: LOAD 2 on all 16", amber when mixed.
+>
+> Tested on 16 mock decks (`node tools/mock-devices.js --decks 16` with `tools/mock-config-16.json`):
+> the "done when" above in a browser; a drive swapped after the check; a deck that shortens names
+> (read-back in red); card slot and USB in one deck; HFS+ at 27 characters; the older-firmware
+> deck's error; demo mode; Node 18.15; a v2.4 config upgraded and run again by v2.4.
+>
+> Still to check on the real kit, with blank drives: an 11-character exFAT name is kept in full and
+> read back the same; HFS+ on a USB drive and on a card slot; the device names the decks report for
+> USB drives; how soon after a format the deck reports the new volume name (the monitor waits up to
+> 4 seconds before saying a name wasn't read back).
 
 ---
 

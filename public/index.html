@@ -19,6 +19,7 @@
   header { display: flex; align-items: center; gap: 14px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: #0e1115; }
   .title { font-weight: 800; letter-spacing: .14em; font-size: 15px; white-space: nowrap; }
   .demo { font: 700 11px var(--mono); color: var(--alarm-ink); background: var(--warn); padding: 3px 7px; border-radius: 3px; letter-spacing: .08em; }
+  .ver { font: 600 11px var(--mono); color: var(--muted); margin-left: -8px; white-space: nowrap; }
   .tabs { display: inline-flex; border: 1px solid var(--line-2, #333a45); border-radius: 8px; overflow: hidden; }
   .tabs a { font: 800 13px var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); text-decoration: none; padding: 10px 18px; background: var(--panel-2); }
   .tabs a + a { border-left: 1px solid var(--line-2, #333a45); }
@@ -113,7 +114,7 @@
 </head>
 <body>
 <header>
-  <div class="title" id="title">RECORD MONITOR</div>
+  <div class="title" id="title">RECORD MONITOR</div><span class="ver" id="ver"></span>
   <nav class="tabs"><a class="on" href="/">Monitor</a><a href="/control">Control</a><a href="/settings">Settings</a></nav>
   <div class="demo" id="demo" hidden>DEMO</div>
   <div class="pill" id="pgm" hidden></div>
@@ -165,6 +166,7 @@ function render(s) {
   state = s;
   document.title = (s.summary.alarms.length ? `⚠ ${s.summary.alarms.length} — ` : '') + s.title;
   $('title').textContent = s.title;
+  if (s.version) $('ver').textContent = 'v' + s.version;
   $('demo').hidden = !s.demo;
   const arm = $('arm'); arm.textContent = s.armed ? 'Armed' : 'Disarmed'; arm.classList.toggle('on', s.armed);
 

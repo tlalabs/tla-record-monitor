@@ -18,6 +18,7 @@
   .title { font-weight: 800; letter-spacing: .14em; font-size: 15px; }
   .title small { color: var(--rec); margin-left: 8px; }
   .demo { font: 700 11px var(--mono); color: #140c00; background: var(--warn); padding: 3px 7px; border-radius: 3px; }
+  .ver { font: 600 11px var(--mono); color: var(--muted); margin-left: -8px; }
   .spacer { flex: 1; }
   .tabs { display: inline-flex; border: 1px solid var(--line-2, #333a45); border-radius: 8px; overflow: hidden; }
   .tabs a { font: 800 13px var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); text-decoration: none; padding: 10px 18px; background: var(--panel-2); }
@@ -149,7 +150,7 @@
 </head>
 <body>
 <header>
-  <div class="title">RECORD <small>CONTROL</small></div>
+  <div class="title">RECORD <small>CONTROL</small></div><span class="ver" id="ver"></span>
   <nav class="tabs"><a href="/">Monitor</a><a class="on" href="/control">Control</a><a href="/settings">Settings</a></nav>
   <div class="demo" id="demo" hidden>DEMO</div>
   <label class="inline">Show <input id="showName" maxlength="40" placeholder="Show name"></label>
@@ -685,6 +686,7 @@ async function loadFiles() {
 function render(s) {
   S = s;
   $('demo').hidden = !s.demo;
+  if (s.version) $('ver').textContent = 'v' + s.version;
   const sn = $('showName');
   if (!focused(sn) && sn.value !== (s.showName || '')) { sn.value = s.showName || ''; sn.scrollLeft = sn.scrollWidth; }
   showSafePreview();

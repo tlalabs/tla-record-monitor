@@ -21,12 +21,20 @@ const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
 
+// the version: shown on every page, in the server window and in each EDL log (package.json says the same)
+const VERSION = '3.0.0';
+const V_SHORT = VERSION.replace(/\.0$/, ''); // 3.0
 const args = process.argv.slice(2);
 const DEMO = args.includes('--demo');
 const DEBUG = args.includes('--debug');
 const cfgArg = args.find(a => !a.startsWith('--'));
 let cfgPath = path.resolve(cfgArg || path.join(__dirname, 'config.json'));
 if (DEMO && !fs.existsSync(cfgPath)) cfgPath = path.join(__dirname, 'config.example.json');
+// the server window's title (Windows), so it's easy to find on the taskbar, and to tell a second copy from the show's
+if (process.platform === 'win32') try {
+  const away = path.dirname(cfgPath) !== __dirname ? ` — ${path.dirname(cfgPath)}` : '';
+  process.title = `WPT Record Monitor ${V_SHORT}${DEMO ? ' (demo)' : ''}${away}`;
+} catch {}
 if (cfgArg && !fs.existsSync(cfgPath)) {
   console.error(`\nNo config file at ${cfgPath}\nCheck the file name, or start with just "node server.js" and set the devices up on the Settings page.\n`);
   process.exit(1);
@@ -1502,6 +1510,7 @@ const edl = {
     this.txt.add([
       `EDIT LOG — ${cfg.showName}`,
       `Started ${t.toLocaleString()}`,
+      `Logged by WPT Record Monitor ${V_SHORT}`,
       `Line TC source: ${ref ? ref.c.name + ' timecode' : 'computer time of day'}${runtime.edlOffset ? `  (offset ${runtime.edlOffset} frames)` : ''}`,
       `ISO TC = timecode on the deck recording that camera at the moment of the cut`,
       '',
@@ -2429,7 +2438,7 @@ const snapshot = () => {
   const list = devices.map(d => d.snapshot());
   const active = list.filter(d => d.level !== 'bypass');
   return {
-    title: cfg.title || 'RECORD MONITOR', demo: DEMO, armed: runtime.armed, now: Date.now(), warnings: W,
+    title: cfg.title || 'RECORD MONITOR', version: V_SHORT, demo: DEMO, armed: runtime.armed, now: Date.now(), warnings: W,
     showName: cfg.showName, edlRef: runtime.edlRef, edlOffset: runtime.edlOffset,
     setup: SETUP, pinRequired: !!cfg.pin, settingsError: cfgSave.error, restartPort: cfg.httpPort !== LISTEN_PORT ? cfg.httpPort : null,
     sw: sw ? sw.info() : { configured: false, type: cfg.switcher.type, label: SW_TYPES[cfg.switcher.type] || '', field: srcField(), word: SRC_WORD[cfg.switcher.type] || '', range: SRC_RANGE[srcField()] || null, program: [], sources: [], changes: [] },
@@ -2564,7 +2573,15 @@ function settingsInfo() {
     edlLogging: edl.active, cfgFile: cfgPath, edlDir: EDL_DIR, listenPort: LISTEN_PORT, saveError: cfgSave.error,
     profiles: listProfiles(), profilesDir: PROFILES, types: DEVICE_TYPES, fpsList: FPS_LIST, sampleRates: SAMPLE_RATES,
     switchers: { types: SW_TYPES, field: SRC_FIELD, word: SRC_WORD, range: SRC_RANGE },
+    versions: versions(),
   };
+}
+// what's running, for Settings → Advanced: this monitor, Node.js, and the ATEM library (read from its
+// package.json, so the library itself isn't loaded just to show this)
+function versions() {
+  let atem = '';
+  try { atem = JSON.parse(fs.readFileSync(path.join(__dirname, 'node_modules', 'atem-connection', 'package.json'), 'utf8')).version || ''; } catch {}
+  return { app: V_SHORT, node: process.version.replace(/^v/, ''), atem };
 }
 // the Settings page, profiles, Test and the PIN itself; [status, body] or null if it isn't one of these
 async function settingsRoute(req, res, url, q, b) {
@@ -2720,7 +2737,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(404); res.end();
   } catch (e) { if (!res.headersSent) json(res, 400, { error: e.message }); else res.end(); }
 }).listen(LISTEN_PORT, () => {
-  log(`${cfg.title || 'Record monitor'} ${DEMO ? '(DEMO MODE: settings are not saved; EDL logs go to edl-demo) ' : ''}${DEBUG ? '(DEBUG) ' : ''}— monitor http://localhost:${LISTEN_PORT}   control http://localhost:${LISTEN_PORT}/control   settings http://localhost:${LISTEN_PORT}/settings  (${devices.length} devices${sw ? ', ' + SW_TYPES[sw.kind] : ''})`);
+  log(`WPT Record Monitor ${V_SHORT} · ${cfg.title || 'Record monitor'} ${DEMO ? '(DEMO MODE: settings are not saved; EDL logs go to edl-demo) ' : ''}${DEBUG ? '(DEBUG) ' : ''}— monitor http://localhost:${LISTEN_PORT}   control http://localhost:${LISTEN_PORT}/control   settings http://localhost:${LISTEN_PORT}/settings  (${devices.length} devices${sw ? ', ' + SW_TYPES[sw.kind] : ''})`);
   if (SETUP) log(`No config file yet (${cfgPath}). Open http://localhost:${LISTEN_PORT}/settings to add the devices; Save creates it.`);
   else if (!DEMO && pendingFold) log('Settings: deck names, labels and vMix mapping are read from runtime-state.json, as in v2.4. The next settings save moves them into config.json (the current one is kept as config.backup.json).');
   else if (!DEMO && !cfgDisk.v3) log('Settings: config.json is in the v2.4 layout. The next settings save rewrites it in the new layout (the current one is kept as config.backup.json).');

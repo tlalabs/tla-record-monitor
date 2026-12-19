@@ -1,0 +1,708 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Record Control</title>
+<style>
+  :root {
+    --bg: #0b0d10; --panel: #14171c; --panel-2: #1b1f26; --line: #262b33; --line-2: #333a45;
+    --text: #e8ebef; --muted: #8a93a0; --dim: #59616c;
+    --rec: #e5242f; --ok: #1fbf6a; --warn: #f5a300; --danger: #ff4d4d;
+    --mono: "JetBrains Mono", "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+    --sans: "Inter", "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 14px var(--sans); }
+  header { display: flex; align-items: center; gap: 14px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: #0e1115; position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
+  .title { font-weight: 800; letter-spacing: .14em; font-size: 15px; }
+  .title small { color: var(--rec); margin-left: 8px; }
+  .demo { font: 700 11px var(--mono); color: #140c00; background: var(--warn); padding: 3px 7px; border-radius: 3px; }
+  .spacer { flex: 1; }
+  .tabs { display: inline-flex; border: 1px solid var(--line-2, #333a45); border-radius: 8px; overflow: hidden; }
+  .tabs a { font: 800 13px var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); text-decoration: none; padding: 10px 18px; background: var(--panel-2); }
+  .tabs a + a { border-left: 1px solid var(--line-2, #333a45); }
+  .tabs a:hover { color: var(--text); }
+  .tabs a.on { background: var(--text); color: var(--bg); }
+  .nav { font: 700 12px var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); text-decoration: none; padding: 9px 12px; border-radius: 6px; border: 1px solid var(--line); }
+  .nav:hover { color: var(--text); }
+  #showName { width: 380px; max-width: 46vw; }
+  .showsafe { font: 600 12px var(--mono); color: var(--dim); white-space: nowrap; }
+  label.inline { display: flex; align-items: center; gap: 8px; font: 700 11px var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
+  input, select { font: 600 13px var(--mono); background: var(--panel-2); color: var(--text); border: 1px solid var(--line-2); border-radius: 5px; padding: 7px 9px; min-width: 0; }
+  input:focus, select:focus { outline: 2px solid #4a6fa5; outline-offset: -1px; }
+  main { padding: 16px 20px 40px; display: grid; gap: 18px; grid-template-columns: minmax(0, 1fr) 460px; align-items: start; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  section h2 { margin: 0; padding: 12px 14px; font: 800 12px var(--sans); letter-spacing: .16em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); background: #11141a; }
+  .bar .sep { width: 1px; height: 24px; background: var(--line-2); margin: 0 4px; }
+  button { font: 700 12px var(--sans); letter-spacing: .08em; text-transform: uppercase; border: 1px solid var(--line-2); background: var(--panel-2); color: var(--text); padding: 9px 13px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+  button:hover:not(:disabled) { border-color: #4a5466; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  button.small { padding: 6px 9px; font-size: 11px; color: var(--muted); }
+  button.rec { background: var(--rec); border-color: var(--rec); color: #fff; }
+  button.stop { background: #e8ebef; border-color: #e8ebef; color: #0b0d10; }
+  button.danger { border-color: #6b2424; color: var(--danger); background: #1f1012; }
+  button.danger.solid { background: var(--danger); color: #fff; border-color: var(--danger); }
+  .count { font: 600 12px var(--mono); color: var(--muted); margin-left: auto; }
+
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font: 700 10px var(--sans); letter-spacing: .14em; text-transform: uppercase; color: var(--dim); padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 6px 10px; border-bottom: 1px solid #1c2027; vertical-align: middle; }
+  tr.sel td { background: #161c26; }
+  tr:hover td { background: #171b22; }
+  td.nm { font-weight: 800; white-space: nowrap; }
+  .ren { background: none; border: 0; padding: 2px 6px; color: var(--dim); font-size: 13px; cursor: pointer; opacity: .55; letter-spacing: 0; }
+  tr:hover .ren { opacity: 1; } .ren:hover { color: var(--text); }
+  .nm input { width: 130px; padding: 4px 6px; font: 700 13px var(--sans); }
+  .rolled { font: 600 10px var(--mono); color: var(--dim); margin-left: 4px; }
+  td.tc { font: 700 14px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.mono { font: 600 12px var(--mono); color: var(--muted); white-space: nowrap; }
+  td.media { font-size: 12px; color: var(--muted); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { display: inline-block; font: 800 11px var(--mono); letter-spacing: .06em; padding: 3px 7px; border-radius: 4px; background: var(--panel-2); color: var(--muted); white-space: nowrap; }
+  .badge.rec { background: var(--rec); color: #fff; }
+  .badge.off { color: var(--warn); }
+  .pgmdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--rec); margin-left: 6px; box-shadow: 0 0 8px var(--rec); }
+  input[type=checkbox] { width: 17px; height: 17px; accent-color: #4a7fd4; }
+  td select { width: 100%; max-width: 210px; padding: 5px 6px; font-size: 12px; }
+  td input.lbl { width: 150px; padding: 5px 7px; font: 700 12px var(--sans); letter-spacing: .04em; text-transform: uppercase; background: transparent; border-color: transparent; }
+  td input.lbl:hover { border-color: var(--line-2); } td input.lbl:focus { background: var(--panel-2); border-color: var(--line-2); }
+  td input.lbl::placeholder { color: var(--dim); text-transform: none; font-weight: 600; }
+
+  .log { max-height: 160px; overflow: auto; padding: 8px 14px; font: 12px var(--mono); color: var(--muted); border-top: 1px solid var(--line); }
+  .log div { padding: 2px 0; }
+  .log .ok { color: #6fe0a2; } .log .bad { color: var(--danger); }
+  .log:empty { display: none; }
+
+  .edl-body { padding: 12px 14px; display: grid; gap: 12px; }
+  .kv { display: grid; grid-template-columns: 130px 1fr; gap: 8px 10px; align-items: center; font-size: 13px; }
+  .kv > span:nth-child(odd) { font: 700 10px var(--sans); letter-spacing: .14em; text-transform: uppercase; color: var(--dim); }
+  .vmix-pgm { font: 700 15px var(--mono); }
+  .vmix-pgm.on { color: #ff8a8f; }
+  .bigbtn { width: 100%; padding: 14px; font-size: 14px; }
+  .edl-file { font: 12px var(--mono); color: var(--muted); word-break: break-all; }
+  .cuts { max-height: 340px; overflow: auto; border-top: 1px solid var(--line); }
+  .cuts table { table-layout: fixed; }
+  .cuts td { font: 11.5px var(--mono); padding: 5px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cuts td:nth-child(1) { width: 52px; } .cuts td:nth-child(2) { width: 76px; } .cuts td:nth-child(3) { width: 92px; }
+  .cuts td:nth-child(5) { width: 150px; }
+  .cuts td.t { color: var(--muted); }
+  .cuts td.noiso { color: var(--dim); }
+  .cuts tr:first-child td { color: var(--text); background: #1d1416; }
+  .files { padding: 10px 14px; border-top: 1px solid var(--line); font: 12px var(--mono); display: grid; gap: 8px; max-height: 260px; overflow: auto; }
+  .files a { color: #8fb4ff; text-decoration: none; } .files a:hover { text-decoration: underline; }
+  .files .show { display: grid; gap: 3px; padding-bottom: 7px; border-bottom: 1px solid #1c2027; }
+  .files .show:last-child { border-bottom: 0; }
+  .files .sh { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .files .sh b { color: var(--text); font-weight: 600; word-break: break-all; }
+  .files .sh .zip { margin-left: auto; white-space: nowrap; }
+  .files .fl { display: flex; gap: 14px; flex-wrap: wrap; padding-left: 2px; }
+  .files .live { color: var(--rec); }
+  .savebad { background: #2a1a08; border: 1px solid #f5a300; color: var(--warn); padding: 10px 12px; border-radius: 6px; font-size: 13px; line-height: 1.45; }
+  .hint { font-size: 12px; color: var(--dim); line-height: 1.45; }
+  .hwarn { font: 800 12px var(--mono); letter-spacing: .06em; color: #140c00; background: var(--warn); padding: 6px 10px; border-radius: 5px; text-decoration: none; }
+  #grpBtns { display: contents; }
+  #pinIn { width: 160px; font-size: 18px; letter-spacing: .3em; text-align: center; }
+
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line-2); border-radius: 12px; padding: 0; width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 40px); }
+  dialog::backdrop { background: rgba(0,0,0,.7); }
+  dialog h3 { margin: 0; padding: 16px 18px; font: 800 14px var(--sans); letter-spacing: .1em; text-transform: uppercase; border-bottom: 1px solid var(--line); }
+  dialog h3.danger { color: var(--danger); background: #1f1012; }
+  .dbody { padding: 14px 18px; display: grid; gap: 12px; overflow: auto; max-height: calc(100vh - 200px); }
+  .dfoot { display: flex; gap: 10px; justify-content: flex-end; padding: 12px 18px; border-top: 1px solid var(--line); align-items: center; }
+  .dfoot .left { margin-right: auto; }
+  .rows { display: grid; gap: 6px; }
+  .rows .r { display: grid; grid-template-columns: 90px 1fr; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid #1c2027; }
+  .skip { font: 12px var(--mono); color: var(--warn); }
+  .rows .r b { font-size: 13px; }
+  .slotline { display: grid; gap: 6px; }
+  .slot { display: grid; grid-template-columns: minmax(0, 1fr) 200px 44px 96px; gap: 4px 8px; align-items: center; }
+  #dFormat { width: min(860px, calc(100vw - 32px)); }
+  .slotline label { display: flex; gap: 6px; align-items: center; font: 12px var(--mono); color: var(--muted); }
+  .slotline input[type=text] { width: 100%; font-family: var(--mono); }
+  .fmttop { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; }
+  .loadbox { gap: 4px; }
+  #fmtLoad.bad { border-color: var(--danger); }
+  #fmtLoad { width: 46px; text-align: center; font: 800 18px var(--mono); padding: 4px; }
+  .slot .cnt { font: 11px var(--mono); color: var(--dim); min-width: 40px; }
+  .slot .cnt.over { color: var(--danger); font-weight: 800; }
+  .slot input.vn.over { border-color: var(--danger); color: #ffb3b3; }
+  .slot .ed { font: 11px var(--mono); color: var(--warn); white-space: nowrap; }
+  .slot .why { grid-column: 1 / -1; font: 12px var(--mono); color: var(--danger); padding-left: 22px; }
+  .slot .now { color: var(--dim); }
+  .slot .now b { color: var(--muted); font-weight: 600; }
+  #fmtCheck ul { margin: 6px 0 8px; padding-left: 18px; }
+  #fmtCheck label { display: flex; gap: 8px; align-items: center; color: var(--text); font-weight: 700; }
+  .drv { font: 600 11px var(--mono); letter-spacing: .04em; color: var(--dim); margin-left: 12px; text-transform: none; }
+  .drv.mixed { color: var(--warn); }
+  .warnbox { background: #2a1a08; border: 1px solid #5a3a0a; color: var(--warn); padding: 10px 12px; border-radius: 6px; font-size: 13px; line-height: 1.45; }
+  .dangerbox { background: #1f1012; border: 1px solid #5a2020; color: #ffb3b3; padding: 10px 12px; border-radius: 6px; font-size: 13px; line-height: 1.45; }
+  #fmtConfirm { width: 160px; font-size: 15px; letter-spacing: .1em; }
+
+  @media (max-width: 1250px) { main { grid-template-columns: 1fr; } }
+  @media (max-width: 700px) {
+    header, main { padding-left: 16px; padding-right: 16px; } #showName { width: 100%; max-width: none; } .showsafe { display: none; } .tabs a { padding: 8px 12px; font-size: 12px; }
+    .hide-sm { display: none; }
+    td, th { padding: 6px 6px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="title">RECORD <small>CONTROL</small></div>
+  <nav class="tabs"><a href="/">Monitor</a><a class="on" href="/control">Control</a><a href="/settings">Settings</a></nav>
+  <div class="demo" id="demo" hidden>DEMO</div>
+  <label class="inline">Show <input id="showName" maxlength="40" placeholder="Show name"></label>
+  <span id="showSafe" class="showsafe" title="How the show name appears in clip and file names"></span>
+  <div class="spacer"></div>
+  <a class="hwarn" id="setErr" href="/settings" hidden></a>
+</header>
+
+<main>
+  <section>
+    <h2>Devices <span class="drv" id="drvSum" hidden></span></h2>
+    <div class="bar">
+      <button class="small" data-sel="all">All</button>
+      <span id="grpBtns"></span>
+      <button class="small" data-sel="none">None</button>
+      <span class="sep"></span>
+      <button class="rec" id="bRoll" title="Start recording on the selected devices and start the EDL log together" style="background:#a3121b;border-color:#ff4d55;box-shadow:inset 0 0 0 1px #ff4d55">● Rec + EDL</button>
+      <button class="stop" id="bEnd" title="Stop recording on the selected devices and close the EDL log together" style="box-shadow:inset 0 0 0 2px #ff4d55">■ Stop + EDL</button>
+      <span class="sep"></span>
+      <button class="rec" id="bRec">● Record</button>
+      <button class="stop" id="bStop">■ Stop</button>
+      <span class="sep"></span>
+      <button id="bName">Name clips…</button>
+      <button class="danger" id="bFormat">Format…</button>
+      <span class="count" id="selCount">0 selected</span>
+    </div>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr><th style="width:30px"><input type="checkbox" id="selAll" aria-label="Select all"></th><th>Device</th><th>State</th><th>Timecode</th><th class="hide-sm">Remain</th><th class="hide-sm">Media</th><th class="hide-sm">Clip name</th><th>Source</th><th>vMix input</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div class="log" id="log"></div>
+  </section>
+
+  <section>
+    <h2>Edit decision list</h2>
+    <div class="edl-body">
+      <div class="kv">
+        <span>vMix</span><span id="vmixState">—</span>
+        <span>Program</span><span class="vmix-pgm" id="vmixPgm">—</span>
+        <span>Line TC from</span><select id="edlRef"></select>
+        <span>Offset (frames)</span><input id="edlOffset" type="number" min="-300" max="300" step="1" style="width:90px">
+      </div>
+      <button class="bigbtn" id="edlBtn">Start logging</button>
+      <div class="edl-file" id="edlFile"></div>
+      <div class="savebad" id="edlSave" hidden></div>
+      <div class="hint">Map each ISO deck to its vMix input in the Devices table. Decks with no input (line cut, graphics, delays, duplicates) are simply left out. Every cut is written to a .txt log and a CMX 3600 .edl as it happens.</div>
+    </div>
+    <div class="cuts"><table><tbody id="cuts"></tbody></table></div>
+    <div class="files" id="files"></div>
+  </section>
+</main>
+
+<dialog id="dName">
+  <h3>Name clips</h3>
+  <div class="dbody">
+    <label class="inline">Template <input id="nameTpl" style="flex:1" value="{show}_{deck}"></label>
+    <div class="hint">Tokens: {show} {deck} {date}. Spaces become underscores (CAM 1 WIDE → CAM_1_WIDE). HyperDecks use this as the record prefix and add their own clip numbers. The TASCAM uses it as the file-name user word. Applies to the next clip recorded, not the current one.</div>
+    <div class="rows" id="nameRows"></div>
+  </div>
+  <div class="dfoot"><button id="nameCancel">Cancel</button><button class="rec" id="nameGo" style="background:#2c5aa0;border-color:#2c5aa0">Apply</button></div>
+</dialog>
+
+<dialog id="dFormat">
+  <h3 class="danger">Format media</h3>
+  <div class="dbody">
+    <div class="dangerbox"><b>This erases everything on the selected media.</b> Make sure the footage on these drives has been offloaded and verified.</div>
+    <div class="warnbox" id="fmtBlock" hidden></div>
+    <div class="fmttop">
+      <label class="inline">Filesystem <select id="fmtFs"><option>exFAT</option><option>HFS+</option></select></label>
+      <span class="inline loadbox">Load <button class="small" id="loadDn" aria-label="Load down" title="Load down">−</button><input id="fmtLoad" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="Load number"><button class="small" id="loadUp" aria-label="Load up" title="Load up">+</button></span>
+      <span class="hint" id="fmtLast"></span>
+    </div>
+    <div class="hint" id="fmtHint"></div>
+    <div class="rows" id="fmtRows"></div>
+    <div class="warnbox" id="fmtCheck" hidden></div>
+    <div class="hint" id="fmtUnknown" hidden></div>
+  </div>
+  <div class="dfoot">
+    <span class="left hint">Type <b style="color:var(--text)">FORMAT</b> to confirm</span>
+    <input id="fmtConfirm" autocomplete="off">
+    <button id="fmtCancel">Cancel</button>
+    <button class="danger solid" id="fmtGo" disabled>Format</button>
+  </div>
+</dialog>
+
+<dialog id="dPin">
+  <h3>PIN needed</h3>
+  <div class="dbody">
+    <div class="hint" id="pinWhy">Format is behind the settings PIN.</div>
+    <input id="pinIn" type="password" inputmode="numeric" autocomplete="off" maxlength="8" aria-label="PIN">
+    <div class="skip" id="pinErr"></div>
+  </div>
+  <div class="dfoot"><button id="pinCancel">Cancel</button><button class="rec" id="pinGo" style="background:#2c5aa0;border-color:#2c5aa0">Unlock</button></div>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const safe = (s, max = 64) => String(s || '').replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, max);
+const fmtRem = s => { if (s == null) return '—'; s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return h ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m ${String(s % 60).padStart(2, '0')}s`; };
+const post = (url, body) => fetch(url, { method: 'POST', body: JSON.stringify(body) }).then(r => r.json());
+const focused = el => document.activeElement === el;
+
+let S = null, sel = new Set(), built = '', inputsKey = '';
+try { sel = new Set(JSON.parse(localStorage.getItem('rc-sel') || '[]')); } catch {}
+const saveSel = () => { try { localStorage.setItem('rc-sel', JSON.stringify([...sel])); } catch {} };
+
+// ---------- devices table: built once, then updated in place ----------
+function buildRows() {
+  $('rows').innerHTML = S.devices.map(d => `
+    <tr data-id="${esc(d.id)}">
+      <td><input type="checkbox" class="pick"></td>
+      <td class="nm"><span class="n">${esc(d.name)}</span><button class="ren" title="Rename" aria-label="Rename ${esc(d.name)}">✎</button><span class="pd"></span></td>
+      <td><span class="badge st"></span></td>
+      <td class="tc"></td>
+      <td class="mono rm hide-sm"></td>
+      <td class="media hide-sm"></td>
+      <td class="mono px hide-sm"></td>
+      <td><input class="lbl" maxlength="32" aria-label="Source label for ${esc(d.name)}"></td>
+      <td>${d.caps ? '<select class="map"></select>' : ''}</td>
+    </tr>`).join('');
+  built = S.devices.map(d => d.id).join(',');
+  inputsKey = '';
+}
+function vmixOptions() {
+  const ins = S.vmix.inputs || [];
+  const max = Math.max(20, ...ins.map(i => i.n));
+  const titles = Object.fromEntries(ins.map(i => [i.n, i.title]));
+  let h = '<option value="0">— none —</option>';
+  for (let n = 1; n <= max; n++) h += `<option value="${n}">${n}${titles[n] ? ' · ' + esc(titles[n]) : ''}</option>`;
+  return h;
+}
+function updateRows() {
+  const key = JSON.stringify(S.vmix.inputs || []);
+  const opts = key !== inputsKey ? vmixOptions() : null;
+  const pgm = S.vmix.online ? S.vmix.program : null;
+  for (const d of S.devices) {
+    const tr = $('rows').querySelector(`tr[data-id="${CSS.escape(d.id)}"]`); if (!tr) continue;
+    tr.classList.toggle('sel', sel.has(d.id));
+    tr.querySelector('.pick').checked = sel.has(d.id);
+    const st = tr.querySelector('.st');
+    st.textContent = d.online ? d.stateLabel : 'OFFLINE';
+    st.className = 'badge st' + (d.online && d.recording ? ' rec' : '') + (!d.online ? ' off' : '');
+    const nEl = tr.querySelector('.n');
+    if (nEl && nEl.textContent !== d.name) nEl.textContent = d.name;
+    tr.querySelector('.pd').innerHTML = pgm && d.vmixInput === pgm ? '<span class="pgmdot" title="On vMix program"></span>' : '';
+    tr.querySelector('.tc').textContent = d.timecode || '--:--:--:--';
+    tr.querySelector('.rm').textContent = fmtRem(d.remainingSec);
+    tr.querySelector('.media').textContent = d.slots && d.slots.length ? d.slots.filter(s => s.mounted).map(s => `${s.ext ? 'USB' : s.slot}:${s.name || '—'}`).join('  ') || 'no media' : (d.remainingNote || '');
+    tr.querySelector('.px').textContent = d.prefix || '—';
+    const lb = tr.querySelector('.lbl');
+    if (lb && !focused(lb)) {
+      if (lb.value !== d.label) lb.value = d.label;
+      const vt = d.vmixInput ? ((S.vmix.inputs || []).find(i => i.n === d.vmixInput) || {}).title : '';
+      lb.placeholder = vt || 'e.g. PGM DIRTY';
+    }
+    const m = tr.querySelector('.map');
+    if (m && !focused(m)) { if (opts) m.innerHTML = opts; m.value = String(d.vmixInput || 0); }
+  }
+  if (opts) inputsKey = key;
+  $('selCount').textContent = `${sel.size} selected`;
+  $('selAll').checked = sel.size && sel.size === S.devices.length;
+  const any = sel.size > 0;
+  ['bRec', 'bStop', 'bName', 'bFormat', 'bRoll'].forEach(id => $(id).disabled = !any);
+  $('bEnd').disabled = !any && !S.edl.active;
+  $('bRoll').title = S.edl.active ? 'EDL is already logging: this starts recording on the selected devices' : 'Start recording on the selected devices and start the EDL log together';
+}
+
+const saveLabel = el => { const id = el.closest('tr').dataset.id, d = S.devices.find(x => x.id === id); const v = el.value.trim(); if (d && v !== d.label) post('/api/label', { id, label: v }); };
+$('rows').addEventListener('keydown', e => {
+  if (!e.target.classList.contains('lbl')) return;
+  if (e.key === 'Enter') e.target.blur();
+  if (e.key === 'Escape') { const d = S.devices.find(x => x.id === e.target.closest('tr').dataset.id); e.target.value = d ? d.label : ''; e.target.blur(); }
+});
+$('rows').addEventListener('focusout', e => { if (e.target.classList && e.target.classList.contains('lbl')) saveLabel(e.target); });
+$('rows').addEventListener('dblclick', e => { if (e.target.closest('.n')) startRename(e.target.closest('tr')); });
+$('rows').addEventListener('change', e => {
+  const tr = e.target.closest('tr'); if (!tr || e.target.closest('.nm') || e.target.classList.contains('lbl')) return;
+  const id = tr.dataset.id;
+  if (e.target.classList.contains('pick')) { e.target.checked ? sel.add(id) : sel.delete(id); saveSel(); updateRows(); }
+  if (e.target.classList.contains('map')) post('/api/map', { id, input: +e.target.value });
+});
+function startRename(tr) {
+  const id = tr.dataset.id, d = S.devices.find(x => x.id === id), td = tr.querySelector('.nm');
+  if (!d || td.querySelector('input')) return;
+  const n = td.querySelector('.n'), btn = td.querySelector('.ren');
+  const inp = document.createElement('input'); inp.value = d.name; inp.maxLength = 24;
+  inp.title = 'Enter to save, Esc to cancel.';
+  n.hidden = true; btn.hidden = true; td.prepend(inp); inp.focus(); inp.select();
+  let done = false;
+  const finish = async save => {
+    if (done) return; done = true;
+    const v = inp.value.trim();
+    const reel = x => safe(x).replace(/_/g, '').slice(0, 8) || 'AX';
+    if (save && v && v !== d.name && S.edl.active && d.vmixInput && reel(v) !== reel(d.name)
+      && !confirm(`The EDL is logging: ${d.name}'s reel name changes from ${reel(d.name)} to ${reel(v)} from the next cut, so the NLE sees two reels for that deck.\n\nRename anyway?`)) save = false;
+    if (save && v && v !== d.name) { n.textContent = v; await post('/api/rename', { id, name: v }); }
+    inp.remove(); n.hidden = false; btn.hidden = false;
+  };
+  inp.onkeydown = e => { if (e.key === 'Enter') finish(true); if (e.key === 'Escape') finish(false); };
+  inp.onblur = () => finish(true);
+}
+$('rows').addEventListener('click', e => {
+  if (e.target.closest('.ren')) return startRename(e.target.closest('tr'));
+  if (e.target.closest('input,select,button')) return;
+  const tr = e.target.closest('tr'); if (!tr) return;
+  const id = tr.dataset.id; sel.has(id) ? sel.delete(id) : sel.add(id); saveSel(); updateRows();
+});
+$('selAll').onchange = e => { sel = new Set(e.target.checked ? S.devices.map(d => d.id) : []); saveSel(); updateRows(); };
+let groupsKey = null;
+function groupButtons() {
+  const groups = [...new Set(S.devices.map(d => d.group).filter(Boolean))], key = groups.join('\u0000');
+  if (key === groupsKey) return;
+  groupsKey = key;
+  $('grpBtns').innerHTML = groups.map(g => `<button class="small" data-sel="${esc(g)}" data-group="1">${esc(g)}</button>`).join('');
+}
+document.querySelector('.bar').addEventListener('click', e => {
+  const b = e.target.closest('[data-sel]'); if (!b) return;
+  const g = b.dataset.sel, all = !b.dataset.group && g === 'all', none = !b.dataset.group && g === 'none';
+  sel = new Set(none ? [] : S.devices.filter(d => all || d.group === g).map(d => d.id));
+  saveSel(); updateRows();
+});
+
+// ---------- commands ----------
+const selected = () => S.devices.filter(d => sel.has(d.id));
+function logLine(html, cls = '') { const l = $('log'); const div = document.createElement('div'); div.className = cls; div.innerHTML = `${new Date().toLocaleTimeString([], { hour12: false })}  ${html}`; l.prepend(div); }
+async function run(action, targets, extra = {}) {
+  logLine(`${action.toUpperCase()} → ${targets.length} device${targets.length > 1 ? 's' : ''}…`);
+  try {
+    let r = await post('/api/cmd', Object.assign({ action, targets }, extra));
+    if (r.pin && await askPin('The PIN is needed to format (the unlock may have run out).')) r = await post('/api/cmd', Object.assign({ action, targets }, extra));
+    if (r.check) { // the drives changed since the dialog's load check: show it again
+      logLine(`${esc(r.error)}: ${r.check.warnings.map(w => esc(w.msg)).join(' ')}`, 'bad');
+      fmtCheckRes = r.check; fmtAckFor = ''; $('fmtConfirm').value = ''; $('dFormat').showModal(); fmtShowCheck();
+      return;
+    }
+    if (r.error) return logLine(esc(r.error), 'bad');
+    for (const x of r.results) logLine(`${esc(x.name)}: ${esc(x.msg)}`, x.ok ? 'ok' : 'bad');
+  } catch (e) { logLine('request failed: ' + esc(e.message), 'bad'); }
+}
+$('bRec').onclick = () => {
+  const t = selected().filter(d => d.caps.includes('record'));
+  if (t.length) run('record', t.map(d => ({ id: d.id })));
+};
+$('bRoll').onclick = async () => {
+  const t = selected().filter(d => d.caps.includes('record'));
+  if (!t.length) return;
+  const jobs = [run('record', t.map(d => ({ id: d.id })))];
+  if (S.edl.active) logLine('EDL already logging — kept the current file');
+  else if (!S.vmix.configured) logLine('EDL not started: vMix is not set up (Settings → Switcher)', 'bad');
+  else jobs.push(post('/api/edl', { action: 'start' }).then(r => { logLine(`EDL started: ${esc(r.name)}`, 'ok'); setTimeout(loadFiles, 500); }, () => logLine('EDL failed to start', 'bad')));
+  await Promise.all(jobs);
+};
+$('bEnd').onclick = async () => {
+  const t = selected().filter(d => d.caps.includes('stop'));
+  const rolling = t.filter(d => d.recording);
+  const what = [];
+  if (t.length) what.push(`stop recording on ${rolling.length ? rolling.map(d => d.name).join(', ') : t.length + ' devices'}`);
+  if (S.edl.active) what.push(`close the EDL log (${S.edl.count} cut${S.edl.count === 1 ? '' : 's'})`);
+  if (!what.length) return;
+  if (!confirm(what.join('\nand ') .replace(/^./, x => x.toUpperCase()) + '?')) return;
+  const jobs = [];
+  if (S.edl.active) jobs.push(post('/api/edl', { action: 'stop' }).then(r => { logLine(`EDL closed: ${esc(r.name)} (${r.count} cut${r.count === 1 ? '' : 's'})`, 'ok'); loadFiles(); }, () => logLine('EDL failed to stop', 'bad')));
+  else logLine('EDL was not logging');
+  if (t.length) jobs.push(run('stop', t.map(d => ({ id: d.id }))));
+  await Promise.all(jobs);
+};
+$('bStop').onclick = () => {
+  const t = selected().filter(d => d.caps.includes('stop'));
+  const rolling = t.filter(d => d.recording);
+  if (!t.length) return;
+  if (!confirm(`Stop recording on ${rolling.length ? rolling.map(d => d.name).join(', ') : t.length + ' devices'}?`)) return;
+  run('stop', t.map(d => ({ id: d.id })));
+};
+
+// name clips
+const tplFill = (tpl, d, slot) => {
+  const t = new Date(), date = `${String(t.getFullYear()).slice(2)}${String(t.getMonth() + 1).padStart(2, '0')}${String(t.getDate()).padStart(2, '0')}`;
+  return tpl.replace(/\{show\}/g, safe(S.showName)).replace(/\{deck\}/g, safe(d.name)).replace(/\{date\}/g, date).replace(/\{slot\}/g, slot ?? '');
+};
+function nameRows() {
+  const tpl = $('nameTpl').value;
+  $('nameRows').innerHTML = selected().filter(d => d.caps.includes('prefix')).map(d =>
+    `<div class="r"><b>${esc(d.name)}</b><input data-id="${esc(d.id)}" value="${esc(safe(tplFill(tpl, d), d.type === 'tascam' ? 31 : 64))}"></div>`).join('')
+    || '<div class="hint">None of the selected devices support clip naming (REAPER names files from its project settings).</div>';
+}
+$('bName').onclick = () => { nameRows(); $('dName').showModal(); };
+$('nameTpl').oninput = nameRows;
+$('nameCancel').onclick = () => $('dName').close();
+$('nameGo').onclick = () => {
+  const t = [...$('nameRows').querySelectorAll('input')].map(i => ({ id: i.dataset.id, name: safe(i.value) })).filter(x => x.name);
+  $('dName').close();
+  if (t.length) run('prefix', t);
+};
+
+// format
+// ---------- format: drive names from the Settings templates, one Load for the whole set ----------
+// Names you edit by hand are kept when the Load or filesystem changes (↺ puts the template name back).
+// The load check runs on the server, so the dialog and the Format command see the same result.
+let fmtEdits = {}, fmtChecked = {}, fmtCheckRes = null, fmtCheckSeq = 0, fmtPending = false, fmtTimer = null, fmtAckFor = '';
+const yymmdd = (t = new Date()) => `${String(t.getFullYear()).slice(2)}${String(t.getMonth() + 1).padStart(2, '0')}${String(t.getDate()).padStart(2, '0')}`;
+const fmtFsType = () => $('fmtFs').value === 'HFS+' ? 'HFS+' : 'exFAT';
+const fmtLimit = () => (S.format && S.format.limits[fmtFsType()]) || (fmtFsType() === 'HFS+' ? 27 : 11);
+const fmtTemplate = () => ((S.format && S.format.templates) || {})[fmtFsType() === 'HFS+' ? 'hfs' : 'exfat'] || 'DCK{drive}_LOAD{load}';
+const fmtLoadVal = () => /^[1-9]$/.test($('fmtLoad').value) ? +$('fmtLoad').value : null;
+const driveFill = (d, s) => fmtTemplate().replace(/\{(\w+)\}/g, (m, k) => {
+  const v = { drive: d.driveId || '', load: fmtLoadVal() ?? '', slot: s.ext ? 'USB' : s.slot, show: safe(S.showName), date: yymmdd() };
+  return k in v ? String(v[k]) : m;
+});
+const fmtKey = (d, s) => `${d.id}|${s.key}`;
+function fmtRows() {
+  const fsType = fmtFsType(), max = fmtLimit();
+  $('fmtHint').innerHTML = `Names from <b>${esc(fmtTemplate())}</b> (change it in Settings → Drive names). Letters, numbers, _ and - only; ${fsType} allows ${max} characters.`;
+  const last = S.format && S.format.lastLoad;
+  $('fmtLast').textContent = last ? `Last formatted: Load ${last}, ${S.format.lastWhen}${S.format.lastFs ? ' (' + S.format.lastFs + ')' : ''}` : 'No load formatted yet';
+  const t = selected().filter(d => d.caps.includes('format'));
+  $('fmtRows').innerHTML = t.map(d => {
+    if (d.recording || d.state === '82') return `<div class="r"><b>${esc(d.name)}</b><span class="skip">recording — skipped</span></div>`;
+    if (!d.online) return `<div class="r"><b>${esc(d.name)}</b><span class="hint">offline — skipped</span></div>`;
+    if (d.type === 'tascam') return `<div class="r"><b>${esc(d.name)}</b><div class="slotline"><label class="slot"><input type="checkbox" class="fs" data-k="${esc(d.id)}|ssd" data-id="${esc(d.id)}" data-slot="ssd"${fmtChecked[d.id + '|ssd'] === false ? '' : ' checked'}> SSD — quick format (the TASCAM has no volume name)</label></div></div>`;
+    const slots = (d.slots || []).filter(s => s.mounted);
+    if (!slots.length) return `<div class="r"><b>${esc(d.name)}</b><span class="hint">no media mounted</span></div>`;
+    const anyActive = slots.some(s => s.active);
+    return `<div class="r"><b>${esc(d.name)}</b><div class="slotline">${slots.map(s => {
+      const k = fmtKey(d, s), on = k in fmtChecked ? fmtChecked[k] : s.active || !anyActive, edited = k in fmtEdits;
+      return `<div class="slot" data-k="${esc(k)}"><label><input type="checkbox" class="fs" data-k="${esc(k)}" data-id="${esc(d.id)}" data-slot="${s.slot ?? ''}" data-device="${esc(s.device || '')}" data-ext="${s.ext ? 1 : 0}"${on ? ' checked' : ''}> ${esc(s.ext ? 'USB' : 'Slot ' + s.slot)} <span class="now">(now <b>${esc(s.name || 'unnamed')}</b>${s.active && slots.length > 1 ? ', recording target' : ''})</span> →</label><input type="text" class="vn" data-k="${esc(k)}" maxlength="40" autocomplete="off" spellcheck="false" value="${esc(edited ? fmtEdits[k] : driveFill(d, s))}" aria-label="New name for ${esc(d.name)} ${esc(s.ext ? 'USB' : 'slot ' + s.slot)}"><span class="cnt"></span><span class="ed"${edited ? '' : ' hidden'}>edited <button class="small rs" data-k="${esc(k)}" title="Back to the template name">↺</button></span><span class="why" hidden></span></div>`;
+    }).join('')}</div></div>`;
+  }).join('') || '<div class="hint">None of the selected devices can be formatted from here.</div>';
+  const rolling = t.filter(d => d.recording || d.state === '82');
+  $('fmtBlock').hidden = !rolling.length;
+  $('fmtBlock').innerHTML = rolling.length ? `<b>${rolling.length} recording device${rolling.length > 1 ? 's are' : ' is'} skipped:</b> ${rolling.map(d => esc(d.name)).join(', ')}. Recording media can't be formatted.` : '';
+  fmtValidate(); fmtScheduleCheck();
+}
+// template names follow the Load box and filesystem; edited names stay as typed
+function fmtRefill() {
+  for (const inp of $('fmtRows').querySelectorAll('.vn')) {
+    if (inp.dataset.k in fmtEdits) continue;
+    const [id, key] = inp.dataset.k.split('|'), d = S.devices.find(x => x.id === id), s = d && (d.slots || []).find(x => x.key === key);
+    if (d && s) inp.value = driveFill(d, s);
+  }
+  fmtValidate(); fmtScheduleCheck();
+}
+const fmtSlot = k => $('fmtRows').querySelector(`.slot[data-k="${CSS.escape(k)}"]`);
+function fmtTargets() {
+  const by = {};
+  $('fmtRows').querySelectorAll('.fs:checked').forEach(c => {
+    const id = c.dataset.id; by[id] ||= { id, slots: [] };
+    if (c.dataset.slot === 'ssd') return;
+    const inp = $('fmtRows').querySelector(`.vn[data-k="${CSS.escape(c.dataset.k)}"]`), name = inp ? inp.value : '';
+    by[id].slots.push(c.dataset.ext === '1' ? { device: c.dataset.device, name } : { slot: +c.dataset.slot, name });
+  });
+  return Object.values(by);
+}
+let fmtBad = [];
+function fmtValidate() {
+  const max = fmtLimit(), seen = new Map();
+  fmtBad = [];
+  for (const el of $('fmtRows').querySelectorAll('.slot[data-k]')) {
+    const inp = el.querySelector('.vn'), cb = el.querySelector('.fs'); if (!inp) continue;
+    const n = inp.value, on = cb && cb.checked, who = `${el.closest('.r').querySelector('b').textContent} ${el.querySelector('label').textContent.trim().split(' ')[0] === 'USB' ? 'USB' : 'slot ' + cb.dataset.slot}`;
+    let why = '';
+    if (on && !n) why = 'a name is needed';
+    else if (on && n.length > max) why = `${n.length} characters: too long for ${fmtFsType()} (${max}). Shorten it, or the drive ID or template in Settings.`;
+    else if (on && seen.has(n.toLowerCase())) why = `same name as ${seen.get(n.toLowerCase())}`;
+    if (on && n) seen.set(n.toLowerCase(), who);
+    const cnt = el.querySelector('.cnt'); cnt.textContent = `${n.length}/${max}`; cnt.classList.toggle('over', n.length > max);
+    inp.classList.toggle('over', !!why);
+    const w = el.querySelector('.why'); w.hidden = !why; w.textContent = why ? '⚠ ' + why : '';
+    if (why) fmtBad.push(`${who}: ${why}`);
+  }
+  const hasHd = fmtTargets().some(t => t.slots.length);
+  if (hasHd && !fmtLoadVal()) fmtBad.push('Load: 1 to 9');
+  $('fmtLoad').classList.toggle('bad', hasHd && !fmtLoadVal());
+  checkFmt();
+}
+function fmtScheduleCheck() {
+  fmtPending = true; checkFmt();
+  clearTimeout(fmtTimer);
+  fmtTimer = setTimeout(async () => {
+    const seq = ++fmtCheckSeq;
+    const r = await post('/api/format/check', { filesystem: fmtFsType(), load: fmtLoadVal(), targets: fmtTargets() }).catch(() => null);
+    if (seq !== fmtCheckSeq) return;
+    fmtPending = false; fmtCheckRes = r && Array.isArray(r.warnings) ? r : null;
+    fmtShowCheck();
+  }, 250);
+}
+function fmtShowCheck() {
+  const r = fmtCheckRes, box = $('fmtCheck'), keys = r ? r.warnings.map(w => w.key).join('\n') : '';
+  if (!r) { box.hidden = false; box.innerHTML = '<b>The load check didn\'t answer.</b> Close and open Format again.'; checkFmt(); return; }
+  box.hidden = !r.warnings.length && !(r.problems || []).length;
+  if ((r.problems || []).length && !fmtBad.length) box.innerHTML = `<b>Can't format yet:</b><ul>${r.problems.map(p => `<li>${esc(p)}</li>`).join('')}</ul>`;
+  else if (r.warnings.length) {
+    const was = fmtAckFor === keys && $('fmtAck') && $('fmtAck').checked;
+    box.innerHTML = `<b>Load check: look at these drives before formatting</b><ul>${r.warnings.map(w => `<li>${esc(w.msg)}</li>`).join('')}</ul><label><input type="checkbox" id="fmtAck"${was ? ' checked' : ''}> I've checked these drives: format anyway</label>`;
+    $('fmtAck').onchange = () => { fmtAckFor = $('fmtAck').checked ? keys : ''; checkFmt(); };
+  } else box.innerHTML = '';
+  $('fmtUnknown').hidden = !r.unknown.length;
+  $('fmtUnknown').textContent = r.unknown.length ? `No load shown (name not from a template): ${r.unknown.map(u => `${u.what} (${u.cur})`).join(', ')}` : '';
+  checkFmt();
+}
+function checkFmt() {
+  const any = $('fmtRows').querySelectorAll('.fs:checked').length > 0;
+  const warned = fmtCheckRes && fmtCheckRes.warnings.length;
+  const acked = !warned || ($('fmtAck') && $('fmtAck').checked);
+  $('fmtGo').disabled = !(any && !fmtBad.length && !fmtPending && fmtCheckRes && !(fmtCheckRes.problems || []).length && acked && $('fmtConfirm').value.trim() === 'FORMAT');
+}
+function askPin(why) {
+  return new Promise(resolve => {
+    $('pinWhy').textContent = why; $('pinErr').textContent = ''; $('pinIn').value = '';
+    $('dPin').showModal(); $('pinIn').focus();
+    let over = false;
+    const done = ok => { if (over) return; over = true; $('pinGo').onclick = $('pinCancel').onclick = $('pinIn').onkeydown = $('dPin').onclose = null; $('dPin').close(); resolve(ok); };
+    $('pinCancel').onclick = () => done(false);
+    $('dPin').onclose = () => done(false); // Esc
+    $('pinGo').onclick = async () => {
+      const r = await fetch('/api/unlock', { method: 'POST', body: JSON.stringify({ pin: $('pinIn').value }) }).then(r => r.json()).catch(() => ({ error: 'no answer from the monitor' }));
+      if (r.ok) done(true); else { $('pinErr').textContent = r.error || 'Wrong PIN'; $('pinIn').select(); }
+    };
+    $('pinIn').onkeydown = e => { if (e.key === 'Enter') $('pinGo').onclick(); };
+  });
+}
+$('bFormat').onclick = async () => {
+  const u = await fetch('/api/unlock').then(r => r.json()).catch(() => ({}));
+  if (u.required && !u.unlocked && !(await askPin('Format is behind the settings PIN.'))) return;
+  const f = S.format || {};
+  fmtEdits = {}; fmtChecked = {}; fmtCheckRes = null; fmtAckFor = '';
+  $('fmtFs').value = f.lastFs === 'HFS+' ? 'HFS+' : 'exFAT';
+  $('fmtLoad').value = f.lastLoad ? f.lastLoad % 9 + 1 : 1; // the next load, 9 wraps to 1
+  $('fmtConfirm').value = ''; $('fmtCheck').hidden = true; $('fmtUnknown').hidden = true;
+  fmtRows(); $('dFormat').showModal();
+};
+$('fmtFs').onchange = fmtRows;
+$('fmtLoad').oninput = () => { const v = $('fmtLoad').value.replace(/[^1-9]/g, '').slice(-1); if ($('fmtLoad').value !== v) $('fmtLoad').value = v; fmtRefill(); };
+$('fmtLoad').onfocus = () => $('fmtLoad').select();
+const bumpLoad = n => { const v = fmtLoadVal() || (n > 0 ? 0 : 1); $('fmtLoad').value = ((v - 1 + n + 9) % 9) + 1; fmtRefill(); };
+$('loadUp').onclick = () => bumpLoad(1); $('loadDn').onclick = () => bumpLoad(-1);
+$('fmtRows').addEventListener('change', e => { if (e.target.classList.contains('fs')) { fmtChecked[e.target.dataset.k] = e.target.checked; fmtValidate(); fmtScheduleCheck(); } });
+$('fmtRows').addEventListener('input', e => {
+  const inp = e.target; if (!inp.classList.contains('vn')) return;
+  const clean = inp.value.replace(/[^A-Za-z0-9_-]/g, '');
+  if (clean !== inp.value) { const at = Math.max(0, inp.selectionStart - (inp.value.length - clean.length)); inp.value = clean; inp.setSelectionRange(at, at); }
+  const k = inp.dataset.k, [id, key] = k.split('|'), d = S.devices.find(x => x.id === id), s = d && (d.slots || []).find(x => x.key === key);
+  if (d && s && inp.value === driveFill(d, s)) delete fmtEdits[k]; else fmtEdits[k] = inp.value;
+  fmtSlot(k).querySelector('.ed').hidden = !(k in fmtEdits);
+  fmtValidate(); fmtScheduleCheck();
+});
+$('fmtRows').addEventListener('click', e => {
+  const b = e.target.closest('.rs'); if (!b) return;
+  e.preventDefault(); delete fmtEdits[b.dataset.k];
+  fmtSlot(b.dataset.k).querySelector('.ed').hidden = true; fmtRefill();
+});
+$('fmtConfirm').oninput = checkFmt;
+$('fmtCancel').onclick = () => $('dFormat').close();
+$('fmtGo').onclick = () => {
+  const targets = fmtTargets(), vols = targets.flatMap(t => t.slots.map(x => x.name));
+  const names = targets.map(t => S.devices.find(d => d.id === t.id).name).join(', ');
+  const list = vols.length ? `\n\n${vols.length} drive${vols.length > 1 ? 's' : ''} as ${vols.length > 3 ? `${vols[0]}, ${vols[1]} … ${vols[vols.length - 1]}` : vols.join(', ')} (${fmtFsType()}${vols.length ? ', Load ' + fmtLoadVal() : ''})` : '';
+  const warned = fmtCheckRes && fmtCheckRes.warnings.length ? `\n\nThe load check found ${fmtCheckRes.warnings.length} thing${fmtCheckRes.warnings.length > 1 ? 's' : ''} to look at, and you ticked that you've checked them.` : '';
+  if (!confirm(`Last check: erase media on ${names}?${list}${warned}`)) return;
+  $('dFormat').close();
+  run('format', targets, { confirm: 'FORMAT', filesystem: fmtFsType(), load: fmtLoadVal(), ack: fmtCheckRes ? fmtCheckRes.warnings.map(w => w.key) : [] });
+};
+
+// ---------- show name + EDL ----------
+function showSafePreview() {
+  const v = $('showName').value, f = safe(v);
+  $('showSafe').textContent = f && f !== v ? `→ ${f}` : '';
+}
+$('showName').oninput = showSafePreview;
+$('showName').onchange = e => post('/api/show', { showName: e.target.value });
+$('showName').onblur = e => { e.target.scrollLeft = e.target.scrollWidth; };
+$('edlRef').onchange = e => post('/api/edl', { ref: e.target.value });
+$('edlOffset').onchange = e => post('/api/edl', { offset: e.target.value });
+$('edlBtn').onclick = async () => {
+  if (S.edl.active) {
+    if (!confirm('Stop logging? The .txt and .edl files will be finalised.')) return;
+    await post('/api/edl', { action: 'stop' }); loadFiles();
+  } else {
+    if (!S.vmix.configured) return alert('vMix is not set up: add it on the Settings page (Switcher).');
+    await post('/api/edl', { action: 'start' }); setTimeout(loadFiles, 500);
+  }
+};
+let refKey = '';
+function renderEdl() {
+  const v = S.vmix, e = S.edl;
+  $('vmixState').innerHTML = !v.configured ? '<span style="color:var(--warn)">not configured</span>'
+    : v.online ? `<span style="color:var(--ok)">connected</span> <span class="hint">${esc(v.host)}</span>` : `<span style="color:var(--warn)">offline</span> <span class="hint">${esc(v.error || '')}</span>`;
+  const pg = $('vmixPgm');
+  pg.className = 'vmix-pgm' + (v.online && v.program ? ' on' : '');
+  if (v.online && v.program) {
+    const decks = S.devices.filter(d => d.vmixInput === v.program).map(d => d.name);
+    pg.innerHTML = `${esc(v.program)} · ${esc(v.programTitle)} <span class="hint">${decks.length ? '→ ' + esc(decks.join(', ')) : '(no ISO)'}</span>`;
+  } else pg.textContent = '—';
+  const rk = S.devices.map(d => d.id).join() + S.edlRef;
+  if (rk !== refKey && !focused($('edlRef'))) {
+    $('edlRef').innerHTML = `<option value="">Computer time of day</option>` + S.devices.map(d => `<option value="${esc(d.id)}">${esc(d.name)} timecode</option>`).join('');
+    $('edlRef').value = S.edlRef || ''; refKey = rk;
+  }
+  if (!focused($('edlOffset'))) $('edlOffset').value = S.edlOffset || 0;
+  const b = $('edlBtn');
+  b.textContent = e.active ? `■ Stop logging  (${e.count} cut${e.count === 1 ? '' : 's'})` : '● Start logging';
+  b.className = 'bigbtn ' + (e.active ? 'stop' : 'rec');
+  $('edlFile').textContent = e.name ? `${e.active ? 'Writing' : 'Last log'}: ${e.name}.txt / ${e.edlFile}` : '';
+  $('edlSave').hidden = !e.saveError;
+  if (e.saveError) $('edlSave').innerHTML = `<b>EDL NOT SAVING</b> — ${esc(e.saveError)}.<br>No cuts are lost: they're kept in memory and saved as soon as the file can be written.`;
+  $('cuts').innerHTML = e.recent.map(c => {
+    const p = c.decks[0];
+    return `<tr><td>${String(c.n).padStart(4, '0')}</td><td class="t">${new Date(c.at).toLocaleTimeString([], { hour12: false })}</td><td>${esc(c.lineTc)}</td><td>${esc(c.input)} ${esc(c.title)}</td><td class="${p ? '' : 'noiso'}">${p ? esc(c.decks.map(d => d.name).join(', ')) + ' ' + esc(p.tc || '') : 'no ISO'}</td></tr>`;
+  }).join('');
+}
+async function loadFiles() {
+  try {
+    const r = await fetch('/api/edl/files').then(r => r.json());
+    const label = f => (f.kind === 'txt' ? 'Log .txt' : f.part ? 'EDL part ' + String(f.part).padStart(2, '0') : 'EDL .edl') + (f.recovered ? ' (recovered copy)' : '');
+    $('files').innerHTML = r.shows.length ? r.shows.map(s => `<div class="show">
+      <div class="sh"><b>${esc(s.base)}</b><span class="hint">${s.cuts == null ? '' : s.cuts + (s.cuts === 1 ? ' cut' : ' cuts')}${s.active ? ' <span class="live">● logging</span>' : ''}</span><a class="zip" href="/edl-zip/${encodeURIComponent(s.base)}.zip">Download all (.zip)</a></div>
+      <div class="fl">${s.files.map(f => `<a href="/edl/${encodeURIComponent(f.name)}" title="${esc(f.name)}">${esc(label(f))}</a>`).join('')}</div>
+    </div>`).join('') + (r.more ? `<span class="hint">${r.more} older log${r.more === 1 ? '' : 's'} in ${esc(r.folder)}</span>` : '')
+      : '<span class="hint">No logs yet. Files are saved in the edl folder next to config.json.</span>';
+  } catch {}
+}
+
+// ---------- live data ----------
+function render(s) {
+  S = s;
+  $('demo').hidden = !s.demo;
+  const sn = $('showName');
+  if (!focused(sn) && sn.value !== (s.showName || '')) { sn.value = s.showName || ''; sn.scrollLeft = sn.scrollWidth; }
+  showSafePreview();
+  if (built !== s.devices.map(d => d.id).join(',')) buildRows();
+  groupButtons(); updateRows(); renderEdl(); driveSummary();
+  const w = $('setErr');
+  w.hidden = !s.settingsError;
+  if (s.settingsError) { w.textContent = 'SETTINGS NOT SAVED'; w.title = `config.json: ${s.settingsError}. The changes are live, and are saved as soon as the file can be written.`; }
+}
+// which load the drives in the decks show, read from their names: amber when they're not all one load
+function driveSummary() {
+  const el = $('drvSum'), d = S.drives;
+  if (!d) { el.hidden = true; return; }
+  const groups = Object.entries(d.loads).sort((a, b) => b[1].length - a[1].length), total = groups.reduce((n, [, w]) => n + w.length, 0) + d.unknown.length;
+  const who = w => w.length <= 3 ? w.join(', ') : `${w.length} drives`;
+  let text;
+  if (groups.length === 1 && !d.unknown.length) text = `Drives: LOAD ${groups[0][0]} on all ${total}`;
+  else text = 'Drives: ' + [...groups.map(([l, w]) => `LOAD ${l} on ${who(w)}`), ...(d.unknown.length ? [`${d.unknown.length} not from a template (${d.unknown.slice(0, 2).map(u => `${u.who}: ${u.name || 'unnamed'}`).join(', ')}${d.unknown.length > 2 ? ' …' : ''})`] : [])].join(' · ');
+  el.hidden = false; el.textContent = text;
+  el.classList.toggle('mixed', groups.length > 1);
+  el.title = 'The load each drive in the decks shows, read from its volume name';
+}
+const es = new EventSource('/events');
+es.onmessage = e => render(JSON.parse(e.data));
+loadFiles(); setInterval(loadFiles, 10000);
+</script>
+</body>
+</html>

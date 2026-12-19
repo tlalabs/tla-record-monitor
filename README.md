@@ -1,1 +1,305 @@
-# wpt-record-monitor-setup-and-testing
+# WPT Record Monitor
+
+Live record-status monitoring and control for 16 Blackmagic HyperDecks, a TASCAM DA-6400
+and REAPER, plus an edit decision list built from vMix program tally.
+
+- **Monitor** (`http://<server>:3000`): record state, timecode and media remaining for every
+  device, with alarms if anything armed isn't recording. The deck feeding vMix program gets
+  a red bar.
+- **Control** (`http://<server>:3000/control`): record, stop, name clips, format media,
+  map decks to vMix inputs, and run the EDL logger.
+- **Settings** (`http://<server>:3000/settings`): devices, switcher, frame rate, EDL options,
+  alarms, show profiles and an optional PIN. Changes apply live, with no restart and no file editing.
+
+No dependencies, just Node.js 18.15 or newer.
+
+## Running it (Windows)
+
+Open the folder in File Explorer, click the address bar, type `cmd`, press Enter, then:
+
+```
+node server.js            real devices
+node server.js --demo     simulated devices and vMix, to try everything safely
+node server.js --debug    real devices, printing raw TASCAM / vMix traffic
+```
+
+Keep that window open while you work. Ctrl+C stops it cleanly (it closes any open EDL and
+logs out of the TASCAM).
+
+**First time, on a new PC:** with no `config.json` in the folder the server still starts, and
+every page opens the Settings page. Add the decks, the TASCAM and vMix there, press **Save**, and
+`config.json` is created.
+
+**Demo mode** simulates every device and vMix. Settings changes work while it runs but are never
+saved: demo mode doesn't write `config.json`, `runtime-state.json` or profiles. Its EDL logs go to
+an `edl-demo` folder, so they never mix with real show logs.
+
+## Updating from v2.4
+
+Copy the new `server.js`, `public` and `tools` over the old ones. Keep your `config.json` and
+`runtime-state.json`: they work as they are.
+
+- Nothing in either file changes until you first press **Save** on the Settings page.
+- That first Save rewrites `config.json` in the new layout and keeps the original as
+  `config.backup.json`. Every later Save makes a fresh `config.backup.json` first.
+- Deck names, source labels, vMix input mapping and the show name move from
+  `runtime-state.json` into `config.json`, so they're in the show profile with everything else.
+  `runtime-state.json` keeps armed, bypass, clip names, line TC deck and offset, the load formatted
+  last, plus a copy of the labels.
+- Each HyperDeck gets a drive ID from its device ID (`hd01` → `01`) and the drive name templates
+  start as `DCK{drive}_LOAD{load}` (exFAT) and `Deck{drive}_Load{load}` (HFS+). Check them on the
+  Settings page before the first format.
+- If you need to go back to v2.4, it runs on the new files with names, labels and mapping intact.
+
+**Don't edit `config.json` by hand while the server is running.** Use the Settings page, or stop
+the server first. If the file was changed by hand while the server ran, the next Save keeps your
+edited version as `config.outside-edit.json` and writes the settings that are live.
+
+## Settings page
+
+Third tab: **Monitor | Control | Settings**. Nothing changes until you press **Save**; the bar at
+the bottom says **Unsaved changes** until then, **Discard changes** puts the page back, and the
+browser warns before you leave with unsaved changes. The live updates never overwrite what you're typing.
+
+- **Devices:** one row per device: order (▲ ▼, which is the order on every page), name, type, IP
+  address, port, group, drive ID (HyperDecks: the `01` in `DCK01_LOAD2`, see Drive names below),
+  source label, vMix input, and live status with model and firmware.
+  **More** opens the TASCAM password, or REAPER's login, record path, channels, sample rate and bit depth.
+  **+ HyperDeck / + TASCAM / + REAPER** add a row; ✕ removes one.
+- **Show:** title, show name, frame rate, drop frame (auto / on / off), EDL folder, 999-cut parts,
+  timeline start.
+- **Switcher:** vMix or none, IP address, port.
+- **Drive names:** how Format names the drives, one template for exFAT and one for HFS+ (below).
+- **Alarms:** low and critical media minutes, timecode-stalled seconds, start armed.
+- **Advanced:** poll interval, slow poll, timeout, HTTP port (used from the next start; the page
+  says so), allow format.
+
+**Test** next to a device or vMix checks it without changing anything: it never records, stops
+or formats. It reports OK with the model and firmware, or the exact problem (wrong IP, nothing on
+that port, wrong password, the deck refusing a second connection). If the monitor is already
+connected to that address, Test answers from that connection rather than opening a second one,
+so the TASCAM's single control session is never disturbed.
+
+**Drive names.** Each HyperDeck has a **drive ID** of its own (1 to 4 letters or numbers), separate
+from its name, so renaming or reordering a deck never changes its drive names. New decks get the
+number from their ID (`hd07` → `07`). Two decks can't share one. The templates build the volume
+name from these tokens:
+
+| Token | Becomes |
+|---|---|
+| `{drive}` | the deck's drive ID, `01` (required, or every deck's drive would get the same name) |
+| `{load}` | the load number, 1 to 9, chosen in the Format dialog |
+| `{slot}` | the card slot number, or `USB` |
+| `{show}` | the show name (file-safe) |
+| `{date}` | today as YYMMDD |
+
+The defaults are `DCK{drive}_LOAD{load}` for exFAT (`DCK01_LOAD2`) and `Deck{drive}_Load{load}` for
+HFS+ (`Deck01_Load2`). Under each template the page shows the first deck's name and the longest name
+any deck gets at Load 9. Save refuses a template whose longest name is over the limit (exFAT 11
+characters, HFS+ 27), an unknown token, or one without `{drive}`. A template change takes effect at
+the next format; it reconnects nothing and is allowed while logging. A template that puts `{load}`
+somewhere is also how the monitor reads a drive's load back from its current name.
+
+**What Save does.** Every field is checked first (valid IP addresses and ports, no two devices on
+the same address, critical below low, and so on); mistakes are listed and marked in red, and
+nothing is saved. Then the change is applied live:
+
+- names, labels, groups, alarms and the title change without any reconnect;
+- a device whose IP address, port or type changed reconnects on its own; nothing else does;
+- added devices connect and removed ones disconnect;
+- a new poll interval takes effect without dropping connections;
+- changing the TASCAM password doesn't drop a working login: the new one is used the next time it logs in;
+- moving vMix to a new address keeps the current program source, so no false cut is logged;
+- the EDL keeps logging through a save.
+
+**Save asks first** (a list of what will happen, and an OK) before it removes or reconnects a deck
+that's recording, or uses an EDL folder that can't be written. While the EDL is logging it also asks
+before removing a deck mapped to vMix, changing a deck's vMix input, renaming a mapped deck (its reel
+name changes from the next cut), removing or reconnecting the line TC deck, or moving vMix. Frame rate, EDL folder and
+the other EDL settings can't change while logging (they're greyed out), and a deck that's formatting
+can't be changed until it finishes.
+
+**Two screens at once.** If a name, label or setting you changed was also changed on another screen
+since you opened the page (the Control page, or Settings in another browser), Save shows both and
+asks which to keep. Changes to different settings are simply combined.
+
+**If config.json can't be saved** (read-only folder, disk full) the change is still live, every page
+shows **SETTINGS NOT SAVED**, and it keeps retrying. If it still can't be saved at Ctrl+C, the settings
+are written to `config_unsaved.json` instead.
+
+**Show profiles** keep a whole setup ("WPT kit", "Other show") as a file in the `profiles` folder next
+to `config.json`. **Save page as profile…** saves the page as it is; **Load** and **Import…** only fill
+the page, so you can look before pressing Save. **Export settings** downloads the current settings
+as a .json. Profiles and exports include device passwords (never the PIN), so look after them like
+`config.json`.
+
+**PIN** (off by default). With a PIN set, the Settings page and the Format button ask for it; Record,
+Stop, Name clips and the monitor never do. An unlock lasts 12 hours on that browser, **Lock** ends it
+early, and five wrong tries lock that screen out for a minute. The pages are plain HTTP, so the PIN keeps
+the crew out of Settings rather than stopping someone determined. **Forgotten PIN:** stop the server,
+delete the `"pin"` line from `config.json`, start it again.
+
+## Control page
+
+Switch between pages with the **Monitor / Control / Settings** tabs at the top left of any page.
+
+**Renaming a device:** click the ✎ next to its name (or double-click the name), type, press
+Enter. Esc, or an empty name, cancels. The new name is used everywhere: monitor tiles, logs, and
+EDL files (reel names use the first 8 letters and numbers), and it's saved with the settings, so
+the Settings page shows it too. While the EDL is logging, renaming a deck mapped to vMix asks first,
+because its reel name changes from the next cut. Keep names short (about 10 characters) so they
+fit on the monitor tiles.
+
+**Source labels:** type in the Source column to say what a deck is recording, such as
+PGM DIRTY, PGM CLEAN or GFX. Enter saves; clearing it removes it. The label shows under the
+deck name on the monitor, next to the deck in the EDL text log, and in a deck list at the top
+of every log. For a deck mapped to vMix with no label, the vMix input title is shown in grey.
+
+Select devices with the checkboxes, or with All, None and one button for each group in use
+(Video, Audio, or your own groups from the Settings page), then:
+
+| Action | HyperDeck | TASCAM DA-6400 | REAPER |
+|---|---|---|---|
+| ● Rec + EDL | starts recording on the selected devices and starts the EDL log in one press (if the EDL is already logging, it just records) | | |
+| ■ Stop + EDL | after one confirmation, stops the selected devices and closes the EDL log together | | |
+| ● Record / ■ Stop | yes | yes (goes through record-ready) | yes |
+| Name clips | sets the record prefix; deck adds clip numbers | sets the file-name user word | no, uses REAPER's own naming |
+| Format | each mounted drive (USB and card slots), exFAT or HFS+, named from the drive name template | quick format of the SSD (no name) | no |
+
+- **Stop** always asks for confirmation.
+- Clip names apply to the **next** clip recorded, not one already rolling.
+- **Format** erases the media. It needs you to type FORMAT and confirm again, skips any
+  device that's recording or offline, and is refused by the server if either check is missing.
+  With a settings PIN set, it asks for the PIN first. **Allow format** (Settings → Advanced)
+  turns it off entirely. More on naming and the load check below.
+- Every command and its result are printed in the server window and on the page.
+
+## Edit decision list
+
+1. On the Control page, set each **ISO deck's vMix input** in the Devices table. Leave line
+   cut, graphics, delay and duplicate decks as "none". If two decks record the same camera,
+   map both; the first is used as the source and the others are listed in the log.
+2. Pick **Line TC from**: the deck recording the line cut is ideal. If it's left on
+   *Computer time of day*, the PC's clock is used, which only matches if your decks are on
+   time-of-day timecode and the PC's clock is accurate.
+3. Press **Start logging** before the show; press **Stop logging** after. Every program change
+   in vMix goes into the .txt immediately, and into the .edl as soon as the next cut gives it an
+   out point. If the PC crashes, the .txt has every cut and the .edl has all but the shot on air.
+
+Two files are written to the EDL folder (`edl` next to `config.json` unless you set another on the Settings page). The Control page lists each
+show's files together, with its cut count and a **Download all (.zip)** link:
+
+- **`SHOW_date_time.txt`**: a readable cut list: time of day, line timecode, the ISO deck's
+  own timecode at the cut, vMix input number and title, and which deck(s) hold that camera.
+  Cuts to inputs with no ISO deck (graphics, replays) say "no ISO".
+- **`SHOW_date_time.edl`**: CMX 3600 for Resolve / Premiere / Avid. Record timecode = line
+  timecode, source timecode = ISO deck timecode, reel = deck name (`HD01`, `HD02`…), and
+  unmapped inputs come in as AX events with a comment.
+
+**Long shows.** The .edl stays one file all show. Events 001–999 are standard CMX 3600; from
+cut 1000 the event number has four digits (`1000 HD01 …`) and every other column stays in its
+usual place. Strict CMX 3600 stops at 999, so check your NLE takes a long file before show day.
+If it doesn't, tick **999-cut parts** on the Settings page: the .edl is then
+written as `SHOW_date_time_part01.edl`, `_part02.edl` …, 999 events each, numbered 001–999,
+lining up end to end on one timeline. Each event's comment gives its cut number in the .txt
+(`CUT 1000:`), and the .txt marks where each part starts.
+
+**Past midnight.** Record timecode follows line timecode, so when line timecode passes midnight
+the .edl carries on as 24:00:00:00, 24:00:01:00 … to keep the timeline in order. The .txt marks
+the spot with a MIDNIGHT line. If your NLE won't take timecode past 24 hours, set
+**Timeline start** on the Settings page to `01:00:00:00`: the timeline then starts at 01:00:00:00
+at the first cut and runs on from there, and line timecode stays in the .txt. ISO clips that
+were themselves recorded across midnight on time-of-day timecode may not relink in Resolve
+whatever the EDL says; test that on the kit.
+
+**If a log can't be saved** (open in Excel, network folder gone, disk full), logging carries on.
+Every cut is kept in memory and saved as soon as the file can be written; meanwhile the Control
+page shows **EDL NOT SAVING** with the reason, and the monitor's EDL pill turns amber. If it
+still can't be saved when the monitor is closed with Ctrl+C, a full copy is written next to it
+as `…_recovered.txt` / `…_recovered.edl`. Excel can lock a file it has open, so during the show
+open a downloaded copy, or use Notepad.
+
+**Checking a log.** `node tools/check-edl.js edl` checks the newest show in the `edl` folder:
+the .txt numbering, the .edl layout, that every event starts where the last one ends, and that
+the .edl's timecodes match the .txt. It only reads the files.
+
+**Accuracy.** Deck timecode is read four times a second and projected forward to the moment
+vMix reports the cut, so expect each event to be within a frame or two. vMix also takes a
+moment to report a cut; if you consistently see cuts landing late or early in the edit, set
+**Offset (frames)** (negative = earlier).
+
+**Relinking.** HyperDeck files usually don't carry a reel name, so in Resolve set each clip's
+reel name to match its deck (`HD01`…), or use the .txt log to find the shot by timecode.
+If ISO decks are not jam-synced to the same timecode as the line cut deck, use the ISO TC
+column, which is each deck's own timecode.
+
+If a deck mapped to the program camera isn't recording at the moment of a cut, the log
+marks it "(NOT RECORDING)". If the line TC deck isn't rolling, the log flags that too.
+
+## What the monitor shows
+
+| Tile | Meaning |
+|---|---|
+| Red **● REC** badge | Recording, all good |
+| Red bar across the top, red **V3** tag | That deck's vMix input is on program |
+| **Flashing amber** | Not recording, offline, or media critical (while armed) |
+| Amber outline | Media low, or timecode not advancing while in record |
+| Grey, faded | Bypassed |
+
+**Armed / Disarmed**: disarm during setup and breaks. **Bypass**: hover a tile.
+**Drives summary.** Next to the Devices heading, the Control page shows which load the drives in the
+decks are from, read from their names: `Drives: LOAD 2 on all 16` when they match, amber when they
+don't (`Drives: LOAD 2 on 15 drives · LOAD 1 on HD 07`). A drive whose name doesn't fit a template
+is listed as "not from a template".
+
+### Formatting a load
+
+A **load** is one set of drives, one per deck, with the same load number. To format the next set:
+select the decks (All), press **Format…**.
+
+- **Filesystem** starts on the one used last; **Load** starts on the next load (last formatted
+  Load 1 → Load 2; after 9 it goes back to 1). Change it with − / + or type 1 to 9. The dialog shows
+  when the last load was formatted ("Last formatted: Load 1, today 18:42").
+- Every drive gets its name from the template with no typing: `DCK01_LOAD2` … `DCK16_LOAD2`.
+  Switching to HFS+ changes them to `Deck01_Load2` … The template itself is changed in Settings.
+- A name can still be changed by hand for one drive (only letters, numbers, `_` and `-` can be
+  typed). It's marked **edited** and stays as typed when you change Load or filesystem; **↺** puts the
+  template name back. Each name has a character counter; one that's too long, empty, or the same as
+  another drive's is marked in red and Format stays greyed out. Names are never shortened
+  automatically: the server refuses a name that doesn't fit, so you always get the name you saw.
+- **Load check.** Before Format is allowed, the drives chosen are checked against what they're
+  named now, and the dialog warns about:
+  - drives that aren't all from one load (a drive from another set is in);
+  - drives that already show the load about to be written (formatting the same load twice usually
+    means the wrong set is in);
+  - drives that show the load formatted last (they may be the set that was just recorded on and
+    not yet offloaded).
+
+  With a warning, Format stays greyed out until you tick **I've checked these drives: format
+  anyway**. The server makes the same check, and if a drive is swapped after you ticked, it refuses
+  the format and shows the new warning. The check assumes loads are numbered in order, so a set
+  that comes back for reuse gets the next load number.
+- After formatting, each name is **read back from the deck**. If the deck reports a different name
+  (for example it kept fewer characters), the result says so in red. The load formatted and the
+  time are kept in `runtime-state.json`, so the next format starts on the next load, even after a restart.
+- The TASCAM SSD has no volume name; it's a quick format, as before.
+
+**Sound**: click in each browser that should beep.
+
+## Device setup notes
+
+- **HyperDecks**: port 9993, no setup. If a deck refuses the connection because another client
+  holds it, the monitor says so and keeps retrying. USB drives on the deck's USB port are found automatically
+  and shown as "USB"; the format dialog pre-ticks whichever drive the deck is recording to. Formatting by slot and record prefix need reasonably
+  current HyperDeck firmware; older decks will report an error on the Control page.
+- **TASCAM DA-6400**: port 23. The password (Settings, **More** on its row) is the unit's network password (default `DA-6400`).
+  Close the DA-6400 Control iPad app and any Companion connection to it; the unit may
+  allow only one network control session.
+- **REAPER**: Preferences → Control/OSC/web → Add → Web browser interface, port 8080.
+  The record path (Settings, **More**) lets the monitor calculate time remaining from free disk space.
+
+## Before show day
+
+All device control and the vMix/EDL path were tested against simulated devices, not real
+hardware. Bench-test each function on your actual decks, **especially Format**, using
+media with nothing on it you need.

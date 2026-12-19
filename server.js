@@ -1,0 +1,2008 @@
+#!/usr/bin/env node
+// WPT Record Monitor — monitors and controls HyperDecks, a TASCAM DA-6400 and
+// REAPER, follows vMix program tally, and writes an edit decision list.
+// No dependencies: Node 18.15+.
+//
+//   node server.js                 use ./config.json (if there isn't one yet, set up on the Settings page)
+//   node server.js my-show.json    use another config
+//   node server.js --demo          simulated devices + simulated vMix (writes nothing to disk)
+//   node server.js --debug         also print raw TASCAM / vMix traffic
+
+'use strict';
+const net = require('net');
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const zlib = require('zlib');
+const crypto = require('crypto');
+
+const args = process.argv.slice(2);
+const DEMO = args.includes('--demo');
+const DEBUG = args.includes('--debug');
+const cfgArg = args.find(a => !a.startsWith('--'));
+let cfgPath = path.resolve(cfgArg || path.join(__dirname, 'config.json'));
+if (DEMO && !fs.existsSync(cfgPath)) cfgPath = path.join(__dirname, 'config.example.json');
+if (cfgArg && !fs.existsSync(cfgPath)) {
+  console.error(`\nNo config file at ${cfgPath}\nCheck the file name, or start with just "node server.js" and set the devices up on the Settings page.\n`);
+  process.exit(1);
+}
+const CFG_DIR = path.dirname(cfgPath);
+const RUNTIME = path.join(CFG_DIR, 'runtime-state.json');
+const BACKUP = path.join(CFG_DIR, 'config.backup.json');
+const PROFILES = path.join(CFG_DIR, 'profiles');
+
+const log = (...a) => console.log(new Date().toTimeString().slice(0, 8), ...a);
+const pad = (n, w = 2) => String(n).padStart(w, '0');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const secToTc = (s, fps) => {
+  const f = Math.floor((s % 1) * fps); s = Math.floor(s);
+  return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}:${pad(f)}`;
+};
+const bytesPerSec = d => (d.channels || 2) * (d.sampleRate || 48000) * ((d.bitDepth || 24) / 8);
+const safeName = (s, max = 64) => String(s || '').replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, max);
+const clone = o => JSON.parse(JSON.stringify(o));
+const isObj = o => !!o && typeof o === 'object' && !Array.isArray(o);
+const sha = s => crypto.createHash('sha256').update(s).digest('hex');
+const writeAtomic = (file, text) => { const tmp = file + '.tmp'; fs.writeFileSync(tmp, text); fs.renameSync(tmp, file); };
+
+// ---------- settings: defaults, checks, and the config.json layout ----------
+// config.json holds the whole show setup, including each device's name, source label and vMix input.
+// runtime-state.json holds operating state: armed, bypass, clip names, line TC deck and offset.
+const DEFAULTS = {
+  title: 'RECORD MONITOR', showName: 'WPT', httpPort: 3000, pollMs: 250, slowPollMs: 5000, timeoutMs: 4000,
+  startArmed: true, allowFormat: true,
+  warnings: { lowRemainingMinutes: 30, criticalRemainingMinutes: 10, staleTimecodeSeconds: 3 },
+  vmix: { host: '', port: 8099 },
+  edl: { fps: 29.97, dropFrame: null, folder: 'edl', splitAt999: false, recordStart: null },
+  drives: { exfat: 'DCK{drive}_LOAD{load}', hfs: 'Deck{drive}_Load{load}' },
+};
+const DEVICE_TYPES = {
+  hyperdeck: { label: 'HyperDeck', port: 9993, group: 'Video', fields: {} },
+  tascam: { label: 'TASCAM DA-6400', port: 23, group: 'Audio', fields: { password: 'DA-6400' } },
+  reaper: { label: 'REAPER', port: 8080, group: 'Audio', fields: { username: '', password: '', recordPath: '', channels: 64, sampleRate: 48000, bitDepth: 24, fps: 30 } },
+};
+const FPS_LIST = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
+const SAMPLE_RATES = [44100, 48000, 88200, 96000, 176400, 192000];
+const TC_RE = /^\d\d[:;]\d\d[:;]\d\d[:;]\d\d$/;
+const NUMERIC = ['httpPort', 'pollMs', 'slowPollMs', 'timeoutMs'];
+const numify = v => typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v.trim()) ? Number(v) : v;
+
+// fills in anything missing; keeps keys it doesn't know, so nothing hand-added to config.json is lost
+function normalize(raw) {
+  const c = isObj(raw) ? clone(raw) : {};
+  delete c.configVersion;
+  for (const k of Object.keys(DEFAULTS)) if (!isObj(DEFAULTS[k]) && c[k] === undefined) c[k] = DEFAULTS[k];
+  for (const k of NUMERIC) c[k] = numify(c[k]);
+  for (const k of ['warnings', 'vmix', 'edl', 'drives']) c[k] = Object.assign({}, DEFAULTS[k], isObj(c[k]) ? c[k] : {});
+  for (const k of Object.keys(c.warnings)) c.warnings[k] = numify(c.warnings[k]);
+  c.vmix.port = numify(c.vmix.port); if (c.vmix.host == null) c.vmix.host = '';
+  c.edl.fps = numify(c.edl.fps);
+  if (c.edl.recordStart === '') c.edl.recordStart = null;
+  c.devices = (Array.isArray(c.devices) ? c.devices : []).filter(isObj).map(d => {
+    const t = DEVICE_TYPES[d.type] || { port: '', group: '', fields: {} };
+    const o = Object.assign({ id: '', name: '', type: d.type, host: '', port: t.port, group: t.group }, clone(t.fields), d);
+    for (const k of ['port', 'vmixInput', 'channels', 'sampleRate', 'bitDepth', 'fps']) if (k in o) o[k] = numify(o[k]);
+    if (o.label == null) o.label = '';
+    if (!o.vmixInput) o.vmixInput = null;
+    return o;
+  });
+  fillDriveIds(c.devices);
+  return c;
+}
+// Each HyperDeck has a drive ID for its drive names (DCK01_LOAD2), separate from its display name, so a
+// renamed or reordered deck keeps its drive names. A missing one comes from the number in the device ID
+// (hd01 → 01), or else the next free number.
+function fillDriveIds(devs) {
+  const hds = devs.filter(d => d.type === 'hyperdeck');
+  for (const d of hds) if (typeof d.driveId === 'number' && Number.isInteger(d.driveId) && d.driveId >= 0) d.driveId = pad(d.driveId);
+  const used = new Set(hds.map(d => typeof d.driveId === 'string' ? d.driveId.trim().toLowerCase() : '').filter(Boolean));
+  for (const d of hds) {
+    if (typeof d.driveId === 'string' && d.driveId.trim()) { d.driveId = d.driveId.trim(); continue; }
+    const m = String(d.id).match(/(\d+)(?!.*\d)/);
+    let id = m ? pad(m[1]) : '';
+    if (!id || used.has(id.toLowerCase())) { let n = 1; while (used.has(pad(n))) n++; id = pad(n); }
+    d.driveId = id; used.add(id.toLowerCase());
+  }
+  for (const d of devs) if (d.type !== 'hyperdeck') delete d.driveId;
+}
+// the config.json layout: known settings first, in a fixed order, then anything else that was in the file
+function serialize(c) {
+  const out = { configVersion: 3 };
+  for (const k of ['title', 'showName', 'httpPort', 'pollMs', 'slowPollMs', 'timeoutMs', 'startArmed', 'allowFormat', 'pin', 'warnings', 'vmix', 'edl', 'drives'])
+    if (c[k] !== undefined) out[k] = c[k];
+  for (const k of Object.keys(c)) if (!(k in out) && k !== 'devices') out[k] = c[k];
+  out.devices = (c.devices || []).map(d => {
+    const o = {};
+    for (const k of ['id', 'name', 'type', 'host', 'port', 'group', 'driveId', 'label', 'vmixInput']) if (d[k] !== undefined && d[k] !== null && !(k === 'label' && d[k] === '')) o[k] = d[k];
+    for (const k of Object.keys(d)) if (!(k in o) && !['label', 'vmixInput'].includes(k)) o[k] = d[k];
+    return o;
+  });
+  return out;
+}
+const clientView = c => { const v = clone(c); delete v.pin; return v; };
+
+// ---------- drive (volume) names ----------
+// One template per filesystem, e.g. DCK{drive}_LOAD{load} for exFAT. HyperDecks take letters, numbers,
+// _ and - in a volume name; a name that doesn't fit is refused, never cut short.
+const FS_LIMIT = { exFAT: 11, 'HFS+': 27 };
+const FS_KEY = { exFAT: 'exfat', 'HFS+': 'hfs' };
+const DRIVE_TOKENS = ['drive', 'load', 'slot', 'show', 'date'];
+const VOL_RE = /^[A-Za-z0-9_-]+$/;
+const ymd = (t = new Date()) => `${String(t.getFullYear()).slice(2)}${pad(t.getMonth() + 1)}${pad(t.getDate())}`;
+const tplTokens = tpl => [...String(tpl).matchAll(/\{([^{}]*)\}/g)].map(m => m[1]);
+const fillDrive = (tpl, v) => String(tpl).replace(/\{(\w+)\}/g, (m, k) => k in v ? String(v[k]) : m);
+// a template as a pattern, to read the load number back out of a drive's current volume name
+const tplCache = new Map();
+function tplPattern(tpl) {
+  if (!tplCache.has(tpl)) {
+    let re = '';
+    for (const part of String(tpl).split(/(\{\w+\})/)) {
+      const k = (part.match(/^\{(\w+)\}$/) || [])[1];
+      if (k === 'load') re += '([1-9])';
+      else if (k === 'date') re += '\\d{6}';
+      else if (k) re += '[A-Za-z0-9_-]+?';
+      else re += part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+    tplCache.set(tpl, tplTokens(tpl).includes('load') ? new RegExp(`^${re}$`, 'i') : null);
+  }
+  return tplCache.get(tpl);
+}
+// the load a volume name shows (from either filesystem's template), or null
+function loadOf(name) {
+  for (const key of Object.values(FS_KEY)) {
+    const re = tplPattern(cfg.drives[key]), m = re && String(name || '').match(re);
+    if (m) return +m[1];
+  }
+  return null;
+}
+const nameProblem = (name, fsType) => !name ? 'no name'
+  : !VOL_RE.test(name) ? `"${name}" has characters a volume name can't use (letters, numbers, _ and - only)`
+  : name.length > FS_LIMIT[fsType] ? `"${name}" is ${name.length} characters; ${fsType} allows ${FS_LIMIT[fsType]}` : '';
+// an IPv4 address (a typo like 192.168.10.1011 is caught) or a plain host name
+const validHost = h => typeof h === 'string' && (/^[\d.]+$/.test(h)
+  ? /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h) && h.split('.').every(n => +n <= 255)
+  : h.length <= 253 && /^[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*$/.test(h));
+function validate(c) {
+  const errs = [], bad = (p, msg) => errs.push({ path: p, msg });
+  const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
+  const num = (v, lo, hi) => typeof v === 'number' && isFinite(v) && v >= lo && v <= hi;
+  const str = (v, max) => typeof v === 'string' && v.length <= max && !/[\u0000-\u001f]/.test(v);
+  if (!str(c.title, 60)) bad(['title'], 'Title: up to 60 characters');
+  if (!str(c.showName, 40)) bad(['showName'], 'Show name: up to 40 characters');
+  if (!int(c.httpPort, 1, 65535)) bad(['httpPort'], 'HTTP port: a number from 1 to 65535');
+  if (!int(c.pollMs, 100, 5000)) bad(['pollMs'], 'Poll interval: 100 to 5000 ms');
+  if (!int(c.slowPollMs, 1000, 60000)) bad(['slowPollMs'], 'Slow poll: 1000 to 60000 ms');
+  if (!int(c.timeoutMs, 1000, 60000)) bad(['timeoutMs'], 'Timeout: 1000 to 60000 ms');
+  if (typeof c.startArmed !== 'boolean') bad(['startArmed'], 'Start armed: on or off');
+  if (typeof c.allowFormat !== 'boolean') bad(['allowFormat'], 'Allow format: on or off');
+  const w = c.warnings;
+  const lowOk = num(w.lowRemainingMinutes, 0, 1440);
+  if (!lowOk) bad(['warnings', 'lowRemainingMinutes'], 'Low media: 0 to 1440 minutes');
+  if (!num(w.criticalRemainingMinutes, 0, 1440)) bad(['warnings', 'criticalRemainingMinutes'], 'Critical media: 0 to 1440 minutes');
+  else if (lowOk && w.criticalRemainingMinutes > w.lowRemainingMinutes) bad(['warnings', 'criticalRemainingMinutes'], 'Critical media must be no more than low media');
+  if (!num(w.staleTimecodeSeconds, 1, 60)) bad(['warnings', 'staleTimecodeSeconds'], 'Timecode stalled: 1 to 60 seconds');
+  const v = c.vmix;
+  if (typeof v.host !== 'string' || (v.host !== '' && !validHost(v.host))) bad(['vmix', 'host'], `vMix IP address "${v.host}" isn't valid`);
+  if (v.host && !int(v.port, 1, 65535)) bad(['vmix', 'port'], 'vMix port: 1 to 65535');
+  const e = c.edl;
+  if (!FPS_LIST.includes(e.fps)) bad(['edl', 'fps'], `Frame rate: one of ${FPS_LIST.join(', ')}`);
+  if (![null, true, false].includes(e.dropFrame)) bad(['edl', 'dropFrame'], 'Drop frame: auto, on or off');
+  else if (e.dropFrame === true && ![29.97, 59.94].includes(e.fps)) bad(['edl', 'dropFrame'], 'Drop frame is only used at 29.97 and 59.94');
+  if (!str(e.folder, 260) || !e.folder.trim()) bad(['edl', 'folder'], 'EDL folder: a folder name or path');
+  if (typeof e.splitAt999 !== 'boolean') bad(['edl', 'splitAt999'], '999-cut parts: on or off');
+  if (e.recordStart !== null && !(typeof e.recordStart === 'string' && /^([01]\d|2[0-3])[:;][0-5]\d[:;][0-5]\d[:;]\d\d$/.test(e.recordStart)))
+    bad(['edl', 'recordStart'], 'Timeline start: a timecode like 01:00:00:00, or empty to follow line timecode');
+  const ids = new Set(), addrs = new Map(), driveIds = new Map();
+  c.devices.forEach((d, i) => {
+    const P = k => ['devices', d.id, k], who = (typeof d.name === 'string' && d.name.trim()) || d.id || `Device ${i + 1}`;
+    if (typeof d.id !== 'string' || !/^[A-Za-z0-9_-]{1,24}$/.test(d.id)) bad(P('id'), `${who}: the ID must be 1 to 24 letters, numbers, _ or -`);
+    else if (ids.has(d.id)) bad(P('id'), `${who}: the ID "${d.id}" is used twice`);
+    ids.add(d.id);
+    if (!str(d.name, 24) || !d.name.trim()) bad(P('name'), `${who}: a name is needed (up to 24 characters)`);
+    if (!DEVICE_TYPES[d.type]) bad(P('type'), `${who}: unknown type "${d.type}"`);
+    if (!validHost(d.host)) bad(P('host'), d.host ? `${who}: IP address "${d.host}" isn't valid` : `${who}: IP address needed`);
+    if (!int(d.port, 1, 65535)) bad(P('port'), `${who}: port must be 1 to 65535`);
+    else if (validHost(d.host)) {
+      const a = `${d.host.toLowerCase()}:${d.port}`;
+      if (addrs.has(a)) bad(P('host'), `${who}: same address as ${addrs.get(a)} (${a})`); else addrs.set(a, who);
+    }
+    if (!str(d.group, 24)) bad(P('group'), `${who}: group up to 24 characters`);
+    if (!str(d.label, 32)) bad(P('label'), `${who}: source label up to 32 characters`);
+    if (d.vmixInput !== null && !int(d.vmixInput, 1, 1000)) bad(P('vmixInput'), `${who}: vMix input 1 to 1000, or none`);
+    if (d.type === 'hyperdeck') {
+      if (typeof d.driveId !== 'string' || !/^[A-Za-z0-9]{1,4}$/.test(d.driveId)) bad(P('driveId'), `${who}: drive ID must be 1 to 4 letters or numbers`);
+      else if (driveIds.has(d.driveId.toLowerCase())) bad(P('driveId'), `${who}: drive ID "${d.driveId}" is also ${driveIds.get(d.driveId.toLowerCase())}'s`);
+      else driveIds.set(d.driveId.toLowerCase(), who);
+    }
+    if (d.type === 'tascam' && !str(d.password, 64)) bad(P('password'), `${who}: password up to 64 characters`);
+    if (d.type === 'reaper') {
+      if (!str(d.username, 64)) bad(P('username'), `${who}: username up to 64 characters`);
+      if (!str(d.password, 64)) bad(P('password'), `${who}: password up to 64 characters`);
+      if (!str(d.recordPath, 260)) bad(P('recordPath'), `${who}: record path up to 260 characters`);
+      if (!int(d.channels, 1, 1024)) bad(P('channels'), `${who}: channels 1 to 1024`);
+      if (!SAMPLE_RATES.includes(d.sampleRate)) bad(P('sampleRate'), `${who}: sample rate one of ${SAMPLE_RATES.join(', ')}`);
+      if (![16, 24, 32].includes(d.bitDepth)) bad(P('bitDepth'), `${who}: bit depth 16, 24 or 32`);
+      if (!num(d.fps, 1, 120)) bad(P('fps'), `${who}: timecode fps 1 to 120`);
+    }
+  });
+  const hds = c.devices.filter(d => d.type === 'hyperdeck' && typeof d.driveId === 'string' && /^[A-Za-z0-9]{1,4}$/.test(d.driveId));
+  for (const [fsType, key] of Object.entries(FS_KEY)) {
+    const t = c.drives[key], P = ['drives', key], label = `${fsType} drive names`;
+    if (!str(t, 60) || !t.trim()) { bad(P, `${label}: a template such as ${DEFAULTS.drives[key]}`); continue; }
+    const unknown = tplTokens(t).find(k => !DRIVE_TOKENS.includes(k));
+    if (unknown !== undefined) { bad(P, `${label}: {${unknown}} isn't a token (use {drive} {load} {slot} {show} {date})`); continue; }
+    if (!tplTokens(t).includes('drive')) { bad(P, `${label}: needs {drive}, or every deck's drive gets the same name`); continue; }
+    if (!VOL_RE.test(fillDrive(t, { drive: '0', load: 1, slot: 1, show: 'X', date: '000000' }))) { bad(P, `${label}: letters, numbers, _ and - only, plus the tokens`); continue; }
+    let worst = null;
+    for (const d of hds) {
+      const n = fillDrive(t, { drive: d.driveId, load: 9, slot: 'USB', show: safeName(c.showName) || 'SHOW', date: ymd() });
+      if (!worst || n.length > worst.n.length) worst = { n, d };
+    }
+    if (worst && worst.n.length > FS_LIMIT[fsType])
+      bad(P, `${label}: ${worst.d.name}'s drive would be ${worst.n} at Load 9, ${worst.n.length} characters; ${fsType} allows ${FS_LIMIT[fsType]}`);
+  }
+  return errs;
+}
+
+// ---------- load config.json (none yet on a fresh install) and runtime-state.json ----------
+let SETUP = !fs.existsSync(cfgPath); // fresh install: no config.json yet, the Settings page creates it
+let cfgText = '', cfgRaw = {};
+if (!SETUP) {
+  cfgText = fs.readFileSync(cfgPath, 'utf8');
+  try { cfgRaw = JSON.parse(cfgText); } catch (e) {
+    console.error(`\n${cfgPath} can't be read: ${e.message}\n${fs.existsSync(BACKUP) ? 'The settings from before the last save are in config.backup.json: copy it over config.json to go back to them.\n' : ''}`);
+    process.exit(1);
+  }
+}
+let cfg = normalize(cfgRaw);
+let cfgDisk = { v3: cfgRaw.configVersion === 3, hash: SETUP ? null : sha(cfgText) }; // what config.json on disk holds
+let diskNames = Object.fromEntries((Array.isArray(cfgRaw.devices) ? cfgRaw.devices : []).filter(isObj).map(d => [d.id, d.name]));
+
+let runtime = { armed: cfg.startArmed !== false, bypass: {}, prefix: {}, edlRef: '', edlOffset: 0, lastLoad: null, lastLoadAt: null, lastFs: '' };
+let savedRt = {};
+try { savedRt = JSON.parse(fs.readFileSync(RUNTIME, 'utf8')); } catch {}
+if (!isObj(savedRt)) savedRt = {};
+for (const k of Object.keys(runtime)) if (savedRt[k] !== undefined) runtime[k] = savedRt[k];
+// A runtime-state.json written by v2.4 (or by this version before config.json was first saved) holds the
+// names, labels, vMix mapping and show name, and they win over config.json, as they did in v2.4. They move
+// into config.json at the next save, and runtime-state.json then keeps only a copy of the labels for v2.4.
+let pendingFold = ['names', 'vmixMap', 'showName'].some(k => k in savedRt);
+if (pendingFold) {
+  const names = isObj(savedRt.names) ? savedRt.names : {}, labels = isObj(savedRt.labels) ? savedRt.labels : {};
+  for (const d of cfg.devices) {
+    if (names[d.id]) d.name = String(names[d.id]);
+    d.label = labels[d.id] ? String(labels[d.id]) : '';
+    if (isObj(savedRt.vmixMap)) d.vmixInput = +savedRt.vmixMap[d.id] || null;
+  }
+  if (typeof savedRt.showName === 'string') cfg.showName = savedRt.showName;
+}
+let rtError = '';
+function saveRuntime() {
+  if (DEMO) return; // demo mode writes nothing to disk
+  const out = { armed: runtime.armed, bypass: runtime.bypass, prefix: runtime.prefix, edlRef: runtime.edlRef, edlOffset: runtime.edlOffset,
+    lastLoad: runtime.lastLoad, lastLoadAt: runtime.lastLoadAt, lastFs: runtime.lastFs,
+    labels: Object.fromEntries(cfg.devices.filter(d => d.label).map(d => [d.id, d.label])) };
+  if (!cfgDisk.v3 || pendingFold) Object.assign(out, { // config.json doesn't hold these yet
+    showName: cfg.showName,
+    names: Object.fromEntries(cfg.devices.filter(d => d.name !== diskNames[d.id]).map(d => [d.id, d.name])),
+    vmixMap: Object.fromEntries(cfg.devices.filter(d => d.vmixInput).map(d => [d.id, d.vmixInput])),
+  });
+  try { writeAtomic(RUNTIME, JSON.stringify(out, null, 2)); rtError = ''; }
+  catch (e) { const why = e.code || e.message; if (why !== rtError) log(`can't save runtime-state.json: ${why}`); rtError = why; }
+}
+
+// live copies of the settings the drivers read (updated by a Settings save)
+const W = {}, T = {};
+let EDL_CFG, EDL_DIR, SPLIT, REC_START, NOM;
+const okNum = (v, lo, hi, def) => typeof v === 'number' && isFinite(v) && v >= lo && v <= hi ? v : def;
+function applyGlobals() {
+  Object.assign(W, DEFAULTS.warnings, cfg.warnings);
+  T.poll = okNum(cfg.pollMs, 100, 5000, DEFAULTS.pollMs);
+  T.slow = okNum(cfg.slowPollMs, 1000, 60000, DEFAULTS.slowPollMs);
+  T.timeout = okNum(cfg.timeoutMs, 1000, 60000, DEFAULTS.timeoutMs);
+}
+// edl.splitAt999: true writes the .edl in 999-event parts instead of one file.
+// edl.recordStart: "01:00:00:00" starts the EDL timeline there instead of following line timecode.
+// Only changed while the EDL isn't logging.
+function applyEdlSettings() {
+  EDL_CFG = Object.assign({}, DEFAULTS.edl, cfg.edl);
+  if (!FPS_LIST.includes(EDL_CFG.fps)) { log(`config: frame rate "${EDL_CFG.fps}" isn't one of ${FPS_LIST.join(', ')}, so 29.97 is used`); EDL_CFG.fps = 29.97; }
+  EDL_DIR = path.resolve(CFG_DIR, DEMO ? 'edl-demo' : String(EDL_CFG.folder || 'edl'));
+  SPLIT = !!EDL_CFG.splitAt999;
+  REC_START = EDL_CFG.recordStart || null;
+  if (REC_START && !TC_RE.test(REC_START)) {
+    log(`config: edl.recordStart "${REC_START}" isn't a timecode like 01:00:00:00, so the EDL follows line timecode.`);
+    REC_START = null;
+  }
+  NOM = Math.round(EDL_CFG.fps);
+}
+applyGlobals();
+applyEdlSettings();
+
+// ---------- timecode math (NDF + drop frame) ----------
+function tcToFrames(tc, df) {
+  const [h, m, s, f] = tc.split(/[:;.]/).map(Number);
+  let fr = (h * 3600 + m * 60 + s) * NOM + f;
+  if (df) { const d = NOM / 15, tm = h * 60 + m; fr -= d * (tm - Math.floor(tm / 10)); }
+  return fr;
+}
+function framesToTc(fr, df) {
+  const d = NOM / 15;
+  const day = NOM * 86400 - (df ? d * (1440 - 144) : 0);
+  fr = ((Math.round(fr) % day) + day) % day;
+  if (df) {
+    const per10 = NOM * 600 - d * 9, per1 = NOM * 60 - d;
+    const D = Math.floor(fr / per10), M = fr % per10;
+    fr += d * 9 * D + (M > d ? d * Math.floor((M - d) / per1) : 0);
+  }
+  const f = fr % NOM, s = Math.floor(fr / NOM) % 60, m = Math.floor(fr / (NOM * 60)) % 60, h = Math.floor(fr / (NOM * 3600));
+  return `${pad(h)}:${pad(m)}:${pad(s)}${df ? ';' : ':'}${pad(f)}`;
+}
+const dayFrames = df => NOM * 86400 - (df ? (NOM / 15) * (1440 - 144) : 0);
+// like framesToTc, but past midnight it carries on (24:00:00:00, 24:00:01:00 …) instead of going back to 00
+function framesToTcLong(fr, df) {
+  fr = Math.max(0, Math.round(fr));
+  const day = dayFrames(df), days = Math.floor(fr / day), tc = framesToTc(fr - days * day, df);
+  return days ? pad(+tc.slice(0, 2) + 24 * days) + tc.slice(2) : tc;
+}
+const isDf = tc => EDL_CFG.dropFrame != null ? !!EDL_CFG.dropFrame : (tc ? tc.includes(';') : (NOM !== EDL_CFG.fps && NOM % 30 === 0));
+function todTc(ms, df) {
+  const t = new Date(ms), sec = t.getHours() * 3600 + t.getMinutes() * 60 + t.getSeconds() + t.getMilliseconds() / 1000;
+  return framesToTc(df ? Math.floor(sec * EDL_CFG.fps) : Math.floor(sec * NOM), df);
+}
+
+class Device {
+  constructor(c) {
+    this.c = c;
+    this.s = {
+      id: c.id, name: c.name, type: c.type, group: c.group || '', host: c.host,
+      online: false, state: 'unknown', stateLabel: '—', recording: false,
+      timecode: null, remainingSec: null, remainingNote: '', detail: '', model: '', firmware: '', error: 'connecting…',
+      slots: [], caps: [],
+    };
+    this._tc = null; this._tcAt = Date.now(); this._tcRxAt = 0;
+  }
+  set(patch) { Object.assign(this.s, patch); }
+  noteTc(tc) {
+    if (tc !== this._tc) { this._tc = tc; this._tcAt = Date.now(); }
+    this._tcRxAt = Date.now();
+    this.s.timecode = tc;
+  }
+  // timecode at a given moment, extrapolated from the last reading while rolling
+  tcAt(ms) {
+    if (!this._tc || !this.s.online) return null;
+    const df = isDf(this._tc);
+    if (!this.s.recording) return framesToTc(tcToFrames(this._tc, df), df);
+    const elapsed = Math.max(0, ms - this._tcRxAt) / 1000;
+    return framesToTc(tcToFrames(this._tc, df) + Math.round(elapsed * EDL_CFG.fps), df);
+  }
+  async do(b) { throw new Error('not supported on this device'); }
+  snapshot() {
+    const s = Object.assign({}, this.s);
+    s.bypassed = !!runtime.bypass[s.id];
+    s.vmixInput = this.c.vmixInput || null;
+    s.prefix = runtime.prefix[s.id] || '';
+    s.label = this.c.label || '';
+    if (this.c.type === 'hyperdeck') s.driveId = this.c.driveId;
+    s.tcStale = s.recording && s.online && (Date.now() - this._tcAt) / 1000 > W.staleTimecodeSeconds;
+    const issues = [];
+    let level = 'ok';
+    const bump = l => { if (l === 'alarm' || (l === 'warn' && level === 'ok')) level = l; };
+    if (!s.online) { issues.push('OFFLINE'); bump(runtime.armed ? 'alarm' : 'warn'); }
+    else if (!s.recording) { issues.push('NOT RECORDING'); if (runtime.armed) bump('alarm'); }
+    if (s.online && s.remainingSec != null) {
+      const m = s.remainingSec / 60;
+      if (m < W.criticalRemainingMinutes) { issues.push('MEDIA CRITICAL'); bump('alarm'); }
+      else if (m < W.lowRemainingMinutes) { issues.push('MEDIA LOW'); bump('warn'); }
+    }
+    if (s.tcStale) { issues.push('TC NOT ADVANCING'); bump('warn'); }
+    if (!runtime.armed && s.online && !s.recording && level === 'ok') level = 'idle';
+    if (s.bypassed) level = 'bypass';
+    s.level = level; s.issues = issues;
+    return s;
+  }
+}
+
+// ---------- line-based TCP base with reconnect, backoff + watchdog ----------
+class TcpDevice extends Device {
+  start() { this.fails = 0; this.connect(); }
+  connect() {
+    clearTimeout(this._retry);
+    this.buf = '';
+    const sock = this.sock = net.createConnection({ host: this.c.host, port: this.c.port });
+    sock.setNoDelay(true); sock.setKeepAlive(true, 2000);
+    sock.on('connect', () => { this.lastRx = Date.now(); this.onConnect(); });
+    sock.on('data', d => { this.lastRx = Date.now(); this.onData(d); });
+    sock.on('error', e => this.set({ error: e.code || e.message }));
+    sock.on('close', () => this.drop());
+    this._wd = setInterval(() => {
+      if (this.s.online && Date.now() - this.lastRx > (this.watchdogMs || T.timeout)) { this.set({ error: 'no response' }); sock.destroy(); }
+    }, 1000);
+    this._connTimer = setTimeout(() => {
+      if (!this.s.online) { if (this.s.error === 'connecting…') this.set({ error: 'timed out' }); sock.destroy(); }
+    }, this.connectTimeout || T.timeout);
+  }
+  drop() {
+    if (this._dropped === this.sock) return;
+    this._dropped = this.sock;
+    const wasOnline = this.s.online;
+    if (wasOnline) log(`${this.c.name}: disconnected${this.s.error ? ' (' + this.s.error + ')' : ''}`);
+    clearInterval(this._wd); clearInterval(this._fast); clearInterval(this._slow); clearTimeout(this._connTimer);
+    this._fast = this._slow = null;
+    this.set({ online: false, recording: false, state: 'offline', stateLabel: 'OFFLINE' });
+    this.onDrop && this.onDrop();
+    this.fails = wasOnline ? 0 : this.fails + 1;
+    const delay = this.nextRetry || Math.min(2000 * 2 ** Math.min(this.fails, 3), 15000);
+    this.nextRetry = 0;
+    if (!this.stopped) this._retry = setTimeout(() => this.connect(), delay);
+  }
+  write(str) { if (this.sock && this.sock.writable) this.sock.write(str); }
+  stop() { this.stopped = true; clearTimeout(this._retry); if (this.sock) this.sock.destroy(); }
+}
+
+// ---------- Blackmagic HyperDeck Ethernet Protocol (TCP 9993) ----------
+// Every command we send goes into a FIFO; each reply below 500 answers the oldest
+// command that can accept it (5xx are unsolicited notifications). Media are keyed by
+// device name when the deck reports one, so a USB drive seen both as "slot 3" and as an
+// external device is counted once.
+const HD_STATES = { record: 'REC', play: 'PLAY', preview: 'PREVIEW', stopped: 'STOPPED', forward: 'FWD', rewind: 'REW', jog: 'JOG', shuttle: 'SHUTTLE' };
+const EXPECT = { transport: 208, slot: 202, dev: 202, devinfo: 204, extlist: 226, user: 0 };
+class HyperDeck extends TcpDevice {
+  constructor(c) { super(c); this.s.caps = ['record', 'stop', 'prefix', 'format']; }
+  onConnect() {
+    this.media = {}; this.extDevices = []; this.extSupported = true; this.slotCount = 2;
+    this.block = null; this.fifo = []; this.awaitToken = null; this.activeKey = null;
+    this.q('device info', { kind: 'devinfo' });
+    this.timers();
+    setTimeout(() => this.pollMedia(), 300);
+  }
+  timers() {
+    clearInterval(this._fast); clearInterval(this._slow);
+    this._fast = setInterval(() => { if (!this.formatting && this.fifo.length < 20) this.q('transport info', { kind: 'transport' }); }, T.poll);
+    this._slow = setInterval(() => this.pollMedia(), Math.max(2000, T.poll * 8));
+  }
+  retime() { if (this._fast) this.timers(); } // new poll interval from Settings: the connection stays up
+  onDrop() { (this.fifo || []).forEach(e => e.reject && e.reject(new Error('disconnected'))); this.fifo = []; }
+  q(line, e) { e.line = line; e.at = Date.now(); this.fifo.push(e); this.write(line + '\r\n'); }
+  pollMedia() {
+    if (this.formatting || this.fifo.length > 30) return;
+    for (let i = 1; i <= this.slotCount; i++) this.q(`slot info: slot id: ${i}`, { kind: 'slot', slot: i });
+    if (this.extSupported) this.q('external drive list', { kind: 'extlist' });
+    for (const dev of this.extDevices) this.q(`slot info: device: ${dev}`, { kind: 'dev', device: dev });
+  }
+  // user command: resolves with the 200/216 reply, rejects on 1xx
+  cmd(line, timeoutMs = 5000) {
+    if (!this.s.online) return Promise.reject(new Error('offline'));
+    return new Promise((resolve, reject) => {
+      const e = { kind: 'user', resolve, reject };
+      e.t = setTimeout(() => { this.fifo = this.fifo.filter(x => x !== e); reject(new Error('no reply')); }, timeoutMs);
+      log(`${this.c.name} >> ${line}`);
+      this.q(line, e);
+    });
+  }
+  take(code) {
+    const accepts = e => (code >= 100 && code < 200) || (e.kind === 'user' ? code === 200 || code === 216 : EXPECT[e.kind] === code);
+    const i = this.fifo.findIndex(accepts);
+    if (i < 0) return null;
+    const e = this.fifo[i];
+    // polls older than this reply never got answered: drop them to resync.
+    // User commands are never dropped here: they wait for their own reply or time out.
+    this.fifo = this.fifo.filter((x, j) => j > i || (j < i && x.kind === 'user'));
+    return e;
+  }
+  onData(d) {
+    this.buf += d.toString('utf8');
+    let i;
+    while ((i = this.buf.indexOf('\n')) >= 0) {
+      const line = this.buf.slice(0, i).replace(/\r$/, ''); this.buf = this.buf.slice(i + 1);
+      if (this.awaitToken && line.trim() && !/^\d{3} /.test(line) && !line.includes(':')) {
+        const r = this.awaitToken; this.awaitToken = null; r.token = line.trim(); this.reply(r); continue;
+      }
+      if (this.block) {
+        if (line === '') { const b = this.block; this.block = null; this.reply(b); }
+        else {
+          const k = line.indexOf(':');
+          if (k > 0) { const key = line.slice(0, k).trim(), val = line.slice(k + 1).trim(); this.block.f[key] = val; this.block.list.push([key, val]); }
+        }
+      } else if (/^\d{3}( |$)/.test(line)) {
+        const code = +line.slice(0, 3);
+        if (code === 216) { this.awaitToken = { code, text: line, f: {}, list: [] }; continue; }
+        if (line.endsWith(':')) this.block = { code, text: line, f: {}, list: [] };
+        else this.reply({ code, text: line, f: {}, list: [] });
+      }
+    }
+  }
+  reply(r) {
+    const { code, f } = r;
+    if (code === 120) { // the deck refuses this connection: something else holds its control connection
+      if (!String(this.s.error).startsWith('connection rejected')) log(`${this.c.name}: connection rejected by the deck (another client connected?)`);
+      this.set({ error: 'connection rejected: another client is connected to this deck' });
+      this.sock.destroy(); return;
+    }
+    if (!this.s.online) { this.set({ online: true, error: '' }); log(`${this.c.name}: online`); }
+    const e = code < 500 ? this.take(code) : null;
+    if (e && e.kind === 'user') {
+      clearTimeout(e.t);
+      if (code >= 100 && code < 200) e.reject(new Error(r.text.replace(/^\d{3}\s*/, '') || `error ${code}`));
+      else e.resolve(r);
+      return;
+    }
+    if (code >= 100 && code < 200) { if (e && e.kind === 'extlist') this.extSupported = false; return; }
+    if (code === 500 || code === 204) {
+      if (f.model) this.set({ model: f.model });
+      if (f['software version']) this.set({ firmware: f['software version'] });
+      if (f['slot count']) this.slotCount = Math.min(+f['slot count'] || 2, 8);
+    } else if (code === 208 || code === 508) {
+      if (f.status) this.set({ state: f.status, stateLabel: HD_STATES[f.status] || f.status.toUpperCase(), recording: f.status === 'record' });
+      const tc = f['display timecode'] || f.timecode;
+      if (tc) this.noteTc(tc);
+      if (f['device name']) this.activeKey = 'dev:' + f['device name'];
+      else if (f['slot id'] && f['slot id'] !== 'none') this.activeKey = this.keyForSlot(f['slot id']);
+      this.updateRemaining();
+    } else if (code === 226) {
+      this.extDevices = r.list.filter(([k]) => k === 'device').map(([, v]) => v).filter(Boolean);
+    } else if (code === 202 || code === 502) {
+      const dev = f['device name'] || (e && e.kind === 'dev' ? e.device : '');
+      const slot = f['slot id'] && f['slot id'] !== 'none' ? +f['slot id'] : (e && e.slot) || null;
+      const ext = !!(e && e.kind === 'dev') || this.extDevices.includes(dev);
+      const key = dev ? 'dev:' + dev : 'slot:' + slot;
+      if (!dev && !slot) return;
+      if (dev && slot) delete this.media['slot:' + slot];
+      const prev = this.media[key] || {};
+      this.media[key] = {
+        key, slot, device: dev, ext: ext || prev.ext || false,
+        mounted: f.status === 'mounted', name: f['volume name'] || '', sec: +f['recording time'] || 0,
+        slotName: f['slot name'] || '',
+      };
+      this.updateRemaining();
+    }
+  }
+  keyForSlot(id) { const m = Object.values(this.media).find(x => String(x.slot) === String(id)); return m ? m.key : 'slot:' + id; }
+  updateRemaining() {
+    const all = Object.values(this.media).sort((a, b) => (a.ext - b.ext) || ((a.slot || 99) - (b.slot || 99)));
+    const slots = all.map(m => ({
+      key: m.key, slot: m.slot, device: m.device, ext: m.ext, mounted: m.mounted, name: m.name, active: m.key === this.activeKey,
+      label: m.ext ? `USB ${m.device}` : `Slot ${m.slot}${m.slotName ? ' (' + m.slotName + ')' : ''}`,
+    }));
+    const mounted = all.filter(m => m.mounted);
+    if (!mounted.length) { this.set({ slots, remainingSec: slots.length ? 0 : null, remainingNote: 'no media', detail: '' }); return; }
+    const act = this.media[this.activeKey];
+    this.set({
+      slots, remainingSec: mounted.reduce((a, m) => a + m.sec, 0),
+      remainingNote: mounted.length === 1 ? (mounted[0].ext ? 'USB' : '1 slot') : `${mounted.length} drives`,
+      detail: act ? `${act.ext ? 'USB' : 'Slot ' + act.slot}${act.name ? ' · ' + act.name : ''}` : '',
+    });
+  }
+  async do(b) {
+    if (b.action === 'record') { if (this.s.recording) return 'already recording'; await this.cmd('record'); this.set({ recording: true, state: 'record', stateLabel: 'REC' }); return 'recording'; }
+    if (b.action === 'stop') { if (!this.s.recording) return 'already stopped'; await this.cmd('stop'); this.set({ recording: false, state: 'stopped', stateLabel: 'STOPPED' }); return 'stopped'; }
+    if (b.action === 'prefix') {
+      const name = safeName(b.name);
+      if (!name) throw new Error('empty name');
+      await this.cmd(`configuration: record prefix: ${name}`);
+      runtime.prefix[this.c.id] = name; saveRuntime();
+      return `next clips named ${name}…`;
+    }
+    if (b.action === 'format') {
+      const live = await new Promise((resolve, reject) => {
+        const e = { kind: 'transport', resolve: null };
+        const t = setTimeout(() => reject(new Error('no reply')), 3000);
+        const iv = setInterval(() => { if (!this.fifo.includes(e)) { clearInterval(iv); clearTimeout(t); resolve(this.s.state); } }, 20);
+        this.q('transport info', e);
+      });
+      if (live === 'record' || this.s.recording) throw new Error('refused: deck is recording');
+      const fsType = b.filesystem === 'HFS+' ? 'HFS+' : 'exFAT';
+      const jobs = (b.slots || []).filter(j => j && (j.slot || j.device)).map(j => ({ slot: j.slot, device: j.device, vol: String(j.name ?? '') }));
+      if (!jobs.length) throw new Error('no drives chosen');
+      for (const j of jobs) { const p = nameProblem(j.vol, fsType); if (p) throw new Error(`refused: ${p}`); } // never cut a name short
+      const done = [], whatOf = j => j.device ? 'USB' : `slot ${j.slot}`;
+      this.watchdogMs = 330000; this.formatting = true;
+      try {
+        for (const j of jobs) {
+          const target = j.device ? `device: ${j.device}` : `slot id: ${+j.slot}`, what = whatOf(j);
+          const fail = e => { const x = new Error(`${done.length ? `formatted ${done.join(', ')}, then ` : ''}${what}: ${e.message}`); x.formatted = done.length > 0; throw x; };
+          const prep = await this.cmd(`format: ${target} prepare: ${fsType} name: ${j.vol}`, 8000).catch(fail);
+          if (!prep.token) fail(new Error('no format token returned'));
+          await this.cmd(`format: confirm: ${prep.token}`, 300000).catch(fail);
+          log(`${this.c.name}: ${what} formatted ${fsType} "${j.vol}"`);
+          done.push(`${what} → ${j.vol}`);
+        }
+      } finally { this.watchdogMs = 0; this.formatting = false; this.lastRx = Date.now(); }
+      // read each name back from the deck: a name the deck shortened or changed is reported, in red
+      this.pollMedia();
+      const find = j => Object.values(this.media).find(m => j.device ? m.device === j.device : !m.device && +m.slot === +j.slot);
+      for (let i = 0; i < 16 && jobs.some(j => { const m = find(j); return !m || m.name !== j.vol; }); i++) await sleep(250);
+      const odd = [], lines = jobs.map(j => {
+        const m = find(j), what = whatOf(j);
+        if (!m || !m.mounted) return `${what} → ${j.vol} (not mounted again yet, so its name wasn't read back)`;
+        if (m.name === j.vol) return `${what} → ${j.vol}`;
+        odd.push(j); log(`${this.c.name}: ${what} was formatted as "${j.vol}" but the deck reports "${m.name}"`);
+        return `${what} → the deck reports "${m.name}", not "${j.vol}"`;
+      });
+      if (odd.length) { const x = new Error(`formatted, but check the name: ${lines.join(', ')}`); x.formatted = true; throw x; }
+      return `formatted ${lines.join(', ')}`;
+    }
+    return super.do(b);
+  }
+}
+
+// ---------- TASCAM DA-6400 TELNET protocol (TCP 23) ----------
+// Login (owner's manual): connect, press Enter → "Enter Password" → send password
+// → "Login Successful". Default password is DA-6400 (case-sensitive).
+const TC_MECHA = { '00': 'NO MEDIA', '10': 'STOPPED', '11': 'PLAY', '12': 'PAUSED', '28': 'CUE', '29': 'REVIEW', '81': 'REC', '82': 'REC READY', '83': 'WRITING', 'FF': 'OTHER' };
+const FS = { '44': 44100, '48': 48000, '88': 88200, '96': 96000 };
+const dec4 = s => parseInt(s[2] + s[3] + s[0] + s[1], 10); // TASCAM digit order: tens, ones, thousands, hundreds
+// strip telnet IAC negotiation and refuse every option, so the unit isn't left waiting
+function telnetText(d, sock) {
+  const bytes = [];
+  for (let i = 0; i < d.length; i++) {
+    if (d[i] !== 0xff) { bytes.push(d[i]); continue; }
+    const cmd = d[i + 1], opt = d[i + 2];
+    if (cmd === 0xfd) sock.write(Buffer.from([0xff, 0xfc, opt]));      // DO   → WONT
+    else if (cmd === 0xfb) sock.write(Buffer.from([0xff, 0xfe, opt])); // WILL → DONT
+    if (cmd === 0xfa) { while (i < d.length && !(d[i] === 0xff && d[i + 1] === 0xf0)) i++; i++; }
+    else if (cmd === 0xff) { bytes.push(0xff); i++; }
+    else i += 2;
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+class Tascam extends TcpDevice {
+  constructor(c) { super(c); this.s.caps = ['record', 'stop', 'prefix', 'format']; }
+  get connectTimeout() { return T.timeout * 2; }
+  dbg(dir, data) { if (DEBUG) log(`${this.c.name} ${dir}`, JSON.stringify(String(data))); }
+  write(str) { this.dbg('>>', str); super.write(str); }
+  onConnect() {
+    this.q = []; this.phase = 'login'; this.sentPw = false; this.acks = [];
+    this.mediaMB = null; this.armed = null; this.fs = null; this.bits = null; this.recRemain = null;
+    this.set({ error: 'waiting for password prompt' });
+    clearInterval(this._tx);
+    this._tx = setInterval(() => { // ≥20 ms between commands
+      if (this.phase !== 'ready') return;
+      const c = this.q.shift(); if (c) this.write('0' + c + '\n\r');
+    }, 30);
+    this.write('\r\n'); // the unit shows "Enter Password" after Enter is pressed
+    clearTimeout(this._nudge);
+    this._nudge = setTimeout(() => { if (this.phase === 'login' && !this.sentPw) this.write('\r\n'); }, 1500);
+  }
+  onDrop() { clearInterval(this._tx); clearTimeout(this._nudge); this.phase = 'closed'; (this.acks || []).forEach(a => a.reject(new Error('disconnected'))); this.acks = []; }
+  send(c) { if (this.q.length < 40 && !this.q.includes(c)) this.q.push(c); }
+  sendNow(c) { log(`${this.c.name} >> 0${c}`); this.q.unshift(c); }
+  waitAck(key, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const a = { key, resolve, reject };
+      a.t = setTimeout(() => { this.acks = this.acks.filter(x => x !== a); reject(new Error('no acknowledgement')); }, timeoutMs);
+      this.acks.push(a);
+    });
+  }
+  fail(msg, retryMs) {
+    log(`${this.c.name}: ${msg}`);
+    this.set({ error: msg }); this.nextRetry = retryMs; this.sock.destroy();
+  }
+  startPolling() {
+    if (this.phase === 'ready') return;
+    this.phase = 'ready'; this.fails = 0;
+    this.set({ online: true, error: '' }); log(`${this.c.name}: online`);
+    this.send('0F');
+    this.timers(); this.slowPoll();
+  }
+  slowPoll() { this.send('7F1001'); this.send('7F0800FF'); this.send('7F0850FF'); this.send('7F0822FF'); }
+  timers() {
+    clearInterval(this._fast); clearInterval(this._slow);
+    this._fast = setInterval(() => { this.send('50'); this.send('5814'); if (this.s.recording) this.send('5813'); }, T.poll);
+    this._slow = setInterval(() => this.slowPoll(), T.slow);
+  }
+  retime() { if (this.phase === 'ready') this.timers(); }
+  onData(d) {
+    const text = telnetText(d, this.sock);
+    if (text) this.dbg('<<', text);
+    this.buf += text;
+
+    if (this.phase === 'login') {
+      if (/another user/i.test(this.buf)) return this.fail('another client is already connected (DA-6400 Control app, Companion, or a second copy of this monitor?)', 15000);
+      if (/login fail|incorrect|invalid/i.test(this.buf)) return this.fail('login failed: check the password in Settings (default DA-6400)', 10000);
+      if (/login success/i.test(this.buf)) { this.buf = this.buf.slice(this.buf.search(/login success/i)).replace(/^[^\r\n]*/, ''); this.startPolling(); }
+      else if (/password/i.test(this.buf) && !this.sentPw) {
+        this.sentPw = true; this.buf = '';
+        this.set({ error: 'logging in…' });
+        this.write((this.c.password ?? 'DA-6400') + '\r\n');
+        return;
+      } else if (/^0[0-9A-F]{2}/m.test(this.buf)) this.startPolling();
+      else return;
+    }
+    const lines = this.buf.split(/[\r\n]+/); this.buf = lines.pop();
+    for (const l of lines) this.parse(l.trim());
+  }
+  parse(l) {
+    if (l.length < 3 || l[0] !== '0') return;
+    const cmd = l.slice(1, 3), data = l.slice(3);
+    if (cmd === 'D0') {
+      const code = data.slice(0, 2);
+      this.set({ state: code, stateLabel: TC_MECHA[code] || code, recording: code === '81' });
+      this.updateRemaining();
+    } else if (cmd === 'D8' && data.length >= 10) {
+      const mode = data.slice(0, 2), t = data.slice(2, 10);
+      const tc = `${t.slice(0, 2)}:${t.slice(2, 4)}:${t.slice(4, 6)}:${t.slice(6, 8)}`;
+      if (mode === '14') this.noteTc(tc);
+      if (mode === '13') { const [h, m, s] = tc.split(':').map(Number); this.recRemain = h * 3600 + m * 60 + s; this.updateRemaining(); }
+    } else if (cmd === 'F6') { this.send('50'); }
+    else if (cmd === '8F') { this.set({ model: `DA-6400 v${+data.slice(0, 2)}.${data.slice(2, 4)}` }); }
+    else if (cmd === 'FF') {
+      const key = data.slice(0, 4), p = data.slice(4);
+      const ack = this.acks.find(a => a.key === key);
+      if (ack) {
+        const st = p.slice(-2);
+        if (st === '00') return; // execution started — wait for the end
+        this.acks = this.acks.filter(x => x !== ack); clearTimeout(ack.t);
+        return st === '12' ? ack.reject(new Error('unit reported failure (NG)')) : ack.resolve(st);
+      }
+      if (key === '1081' && p.length >= 10) { this.mediaMB = dec4(p.slice(2, 6)) * 1024 + dec4(p.slice(6, 10)); this.updateRemaining(); }
+      else if (key === '0880') { this.armed = (p.slice(4).match(/1/g) || []).length; this.updateRemaining(); }
+      else if (key === '08D0') this.fs = FS[p.slice(0, 2)] || this.fs;
+      else if (key === '08A2') this.bits = +p.slice(0, 2) || this.bits;
+    }
+  }
+  updateRemaining() {
+    const ch = this.armed || this.c.channels || 64;
+    const detail = `${ch} ch armed · ${((this.fs || this.c.sampleRate || 48000) / 1000)}k/${this.bits || this.c.bitDepth || 24}`;
+    if (this.s.recording && this.recRemain != null) { this.set({ remainingSec: this.recRemain, remainingNote: 'media', detail }); return; }
+    if (this.mediaMB == null) return;
+    const bps = ch * (this.fs || this.c.sampleRate || 48000) * ((this.bits || this.c.bitDepth || 24) / 8);
+    this.set({ remainingSec: Math.floor(this.mediaMB * 1048576 / bps), remainingNote: `${(this.mediaMB / 1024).toFixed(0)} GB free`, detail });
+  }
+  async do(b) {
+    if (!this.s.online) throw new Error('offline');
+    if (b.action === 'record') {
+      if (this.s.recording) return 'already recording';
+      if (this.s.state !== '82') { this.sendNow('1301'); await sleep(600); } // record ready first
+      this.sendNow('1300');
+      await sleep(1500);
+      if (!this.s.recording) throw new Error('did not enter record — check armed tracks and media');
+      return 'recording';
+    }
+    if (b.action === 'stop') {
+      if (!this.s.recording && this.s.state !== '82') return 'already stopped';
+      this.sendNow('10'); await sleep(1000);
+      return this.s.recording ? 'stop sent' : 'stopped';
+    }
+    if (b.action === 'prefix') {
+      const name = safeName(b.name, 31);
+      if (!name) throw new Error('empty name');
+      this.sendNow('7F086011');          // FILE NAME: user word
+      this.sendNow('7F082A' + name);     // USER WORD
+      runtime.prefix[this.c.id] = name; saveRuntime();
+      return `file names set to ${name}`;
+    }
+    if (b.action === 'format') {
+      if (this.s.recording || this.s.state === '82') throw new Error('refused: unit is recording or in record ready');
+      const ack = this.waitAck('10C4', 180000);
+      this.sendNow('7F10440000');        // quick format, SSD
+      await ack;
+      log(`${this.c.name}: SSD formatted`);
+      return 'SSD formatted (quick)';
+    }
+    return super.do(b);
+  }
+  stop() { if (this.phase === 'ready') this.write('exit\r\n'); super.stop(); }
+}
+
+// ---------- REAPER web interface (HTTP) ----------
+const RP_STATES = { 0: 'STOPPED', 1: 'PLAY', 2: 'PAUSED', 5: 'REC', 6: 'REC PAUSED' };
+class Reaper extends Device {
+  constructor(c) { super(c); this.s.caps = ['record', 'stop']; }
+  start() {
+    this.fails = 0;
+    this.timers();
+    if (this.c.recordPath) this.disk();
+    else this.set({ remainingNote: 'set record path' });
+  }
+  timers() {
+    clearInterval(this._fast); clearInterval(this._disk);
+    this._fast = setInterval(() => this.poll(), T.poll);
+    this._disk = this.c.recordPath ? setInterval(() => this.disk(), T.slow) : null;
+  }
+  retime() { if (!this.stopped) this.timers(); }
+  stop() { this.stopped = true; clearInterval(this._fast); clearInterval(this._disk); }
+  get(p) {
+    return new Promise((resolve, reject) => {
+      const headers = {};
+      if (this.c.username) headers.Authorization = 'Basic ' + Buffer.from(`${this.c.username}:${this.c.password || ''}`).toString('base64');
+      const req = http.get({ host: this.c.host, port: this.c.port || 8080, path: p, headers, timeout: T.timeout }, res => {
+        let body = ''; res.on('data', c => body += c);
+        res.on('end', () => res.statusCode === 200 ? resolve(body) : reject(new Error(`HTTP ${res.statusCode}`)));
+      });
+      req.on('timeout', () => req.destroy(new Error('timeout')));
+      req.on('error', e => reject(new Error(e.code || e.message)));
+    });
+  }
+  async poll() {
+    if (this.polling || this.stopped) return; this.polling = true;
+    try {
+      const body = await this.get('/_/TRANSPORT');
+      const line = body.split('\n').find(l => l.startsWith('TRANSPORT'));
+      if (!line) throw new Error('bad reply');
+      const [, ps, pos, , posStr] = line.split('\t');
+      const st = +ps;
+      if (!this.s.online) log(`${this.c.name}: online`);
+      this.fails = 0;
+      this.set({ online: true, error: '', state: String(st), stateLabel: RP_STATES[st] || `STATE ${st}`, recording: st === 5, model: 'REAPER' });
+      this.noteTc(/^\d+:\d\d:\d\d:\d\d$/.test(posStr || '') ? posStr.padStart(11, '0') : secToTc(+pos || 0, this.c.fps || 30));
+    } catch (e) { if (!this.stopped) this.fail(e.message); }
+    this.polling = false;
+  }
+  fail(err) {
+    if (++this.fails >= 3) {
+      if (this.s.online) log(`${this.c.name}: offline (${err})`);
+      this.set({ online: false, recording: false, state: 'offline', stateLabel: 'OFFLINE', error: err });
+    }
+  }
+  async disk() {
+    try {
+      const st = await fs.promises.statfs(this.c.recordPath);
+      const free = st.bavail * st.bsize;
+      this.set({ remainingSec: Math.floor(free / bytesPerSec(this.c)), remainingNote: `${(free / 1073741824).toFixed(0)} GB free`, detail: `${this.c.channels} ch · ${this.c.sampleRate / 1000}k/${this.c.bitDepth}` });
+    } catch (e) { this.set({ remainingSec: null, remainingNote: 'path unreadable' }); }
+  }
+  async do(b) {
+    if (!this.s.online) throw new Error('offline');
+    if (b.action === 'record') { if (this.s.recording) return 'already recording'; await this.get('/_/1013'); return 'recording'; }
+    if (b.action === 'stop') { if (!this.s.recording) return 'already stopped'; await this.get('/_/1016'); return 'stopped'; }
+    return super.do(b);
+  }
+}
+
+// ---------- vMix TCP API (port 8099): program tally ----------
+class VMix extends TcpDevice {
+  constructor(c) { super(Object.assign({ id: 'vmix', name: 'vMix', port: 8099 }, c)); this.program = null; this.inputs = {}; this.tally = ''; }
+  onConnect() {
+    this.bbuf = Buffer.alloc(0); this.xmlLen = 0;
+    this.set({ online: true, error: '' }); log('vMix: online');
+    this.write('SUBSCRIBE TALLY\r\nSUBSCRIBE ACTS\r\nXML\r\nXMLTEXT vmix/active\r\n');
+    this._fast = setInterval(() => this.write('XMLTEXT vmix/active\r\n'), 500); // backstop for missed ACTS events
+    this._slow = setInterval(() => this.write('XML\r\n'), 5000);                 // input titles
+  }
+  onData(d) {
+    this.bbuf = Buffer.concat([this.bbuf, d]);
+    for (;;) {
+      if (this.xmlLen) {
+        if (this.bbuf.length < this.xmlLen) return;
+        const x = this.bbuf.subarray(0, this.xmlLen).toString('utf8');
+        this.bbuf = this.bbuf.subarray(this.xmlLen); this.xmlLen = 0; this.onXml(x); continue;
+      }
+      const i = this.bbuf.indexOf(10); if (i < 0) return;
+      const line = this.bbuf.subarray(0, i).toString('utf8').replace(/\r$/, ''); this.bbuf = this.bbuf.subarray(i + 1);
+      if (DEBUG && !/^XMLTEXT OK \d+$/.test(line)) log('vMix <<', line);
+      const m = line.match(/^XML (\d+)$/); if (m) { this.xmlLen = +m[1]; continue; }
+      let a;
+      if ((a = line.match(/^TALLY OK (\d*)/))) this.tally = a[1];
+      else if ((a = line.match(/^ACTS OK Input (\d+) 1/))) this.setProgram(+a[1]);
+      else if ((a = line.match(/^XMLTEXT OK (\d+)$/))) this.setProgram(+a[1]);
+    }
+  }
+  onXml(x) {
+    const dec = s => s.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    const inputs = {};
+    for (const tag of x.match(/<input\s[^>]*>/g) || []) {
+      const n = tag.match(/\snumber="(\d+)"/), t = tag.match(/\stitle="([^"]*)"/);
+      if (n) inputs[n[1]] = t ? dec(t[1]) : `Input ${n[1]}`;
+    }
+    if (Object.keys(inputs).length) this.inputs = inputs;
+    const ver = x.match(/<version>([^<]*)<\/version>/), ed = x.match(/<edition>([^<]*)<\/edition>/);
+    if (ver) this.version = ver[1];
+    if (ed) this.edition = ed[1];
+    const act = x.match(/<active>(\d+)<\/active>/); if (act) this.setProgram(+act[1]);
+  }
+  setProgram(n, at = Date.now()) {
+    if (!n || n === this.program) return;
+    this.program = n;
+    try { edl.onCut(n, at); } catch (e) { log(`EDL: error logging the cut to vMix ${n}: ${e.message}`); } // never stop the server
+  }
+  title(n) { return this.inputs[n] || (n ? `Input ${n}` : ''); }
+  info() {
+    return {
+      configured: true, online: this.s.online, error: this.s.error, host: this.c.host, version: this.version || '', edition: this.edition || '',
+      program: this.program, programTitle: this.title(this.program), tally: this.tally,
+      inputs: Object.entries(this.inputs).map(([n, t]) => ({ n: +n, title: t })),
+    };
+  }
+}
+
+// ---------- EDL files: append-only, and a failed write never stops the server ----------
+// Text that can't be written (file open in Excel, network folder gone, disk full) waits in memory
+// and is saved with the next cut or the 3-second retry. If the file on disk isn't what was last
+// written (deleted, moved, or a write cut short), it is written again in full from memory.
+const WRITE_ERR = {
+  EBUSY: 'locked by another program (open in Excel?)', EPERM: 'locked or read-only (open in Excel?)',
+  EACCES: 'no permission to write there', ENOENT: 'folder not found', ENOSPC: 'disk full', EROFS: 'drive is read-only',
+  EISDIR: 'a folder is in the way where the file should be', ENOTDIR: 'part of the path is a file, not a folder',
+};
+class LogFile {
+  constructor(file) { this.file = file; this.text = ''; this.savedChars = 0; this.savedBytes = 0; this.error = ''; }
+  get name() { return path.basename(this.file); }
+  get unsaved() { return this.savedChars < this.text.length; }
+  add(s) { this.text += s; this.flush(); }
+  flush() {
+    if (!this.unsaved) return true;
+    try {
+      let size = -1;
+      try { size = fs.statSync(this.file).size; } catch {}
+      if (size > 0 && size === this.savedBytes) {
+        const more = this.text.slice(this.savedChars);
+        fs.appendFileSync(this.file, more);
+        this.savedBytes += Buffer.byteLength(more);
+      } else {
+        fs.mkdirSync(path.dirname(this.file), { recursive: true });
+        fs.writeFileSync(this.file, this.text);
+        this.savedBytes = Buffer.byteLength(this.text);
+      }
+      this.savedChars = this.text.length;
+      if (this.error) { log(`EDL: ${this.name} is saving again, nothing lost`); this.error = ''; }
+      return true;
+    } catch (e) {
+      const why = WRITE_ERR[e.code] || e.code || e.message;
+      if (why !== this.error) log(`EDL: CAN'T SAVE ${this.name}: ${why}. Cuts are kept in memory and saved as soon as the file can be written.`);
+      this.error = why;
+      return false;
+    }
+  }
+}
+
+// ---------- EDL logger ----------
+// Record TC = line TC. Past midnight it carries on as 24:00:00:00, 24:00:01:00 … so the timeline
+// stays in order (or the timeline starts at edl.recordStart, if set). One .edl per show, with
+// 4-digit event numbers after 999 (or 999-event parts with edl.splitAt999). Each event is written
+// once, when the next cut gives it an out point; the last one at Stop. Nothing is rewritten.
+const edl = {
+  active: false, events: [], name: '', startedAt: 0, txt: null, cmx: [], open: [], df: false, days: 0,
+  deckFor(input) { return devices.filter(d => d.c.vmixInput && +d.c.vmixInput === +input); },
+  refDeck() { return devices.find(d => d.c.id === runtime.edlRef && d.s.online && d._tc); },
+  stamp(ms) {
+    const ref = this.refDeck();
+    const off = +runtime.edlOffset || 0;
+    let lineTc = ref ? ref.tcAt(ms) : null;
+    const df = isDf(lineTc || (devices.find(d => d._tc) || {})._tc);
+    if (!lineTc) lineTc = todTc(ms, df);
+    if (off) lineTc = framesToTc(tcToFrames(lineTc, df) + off, df);
+    return { lineTc, df, refStill: !!(ref && !ref.s.recording) };
+  },
+  newFile(name) { const f = new LogFile(path.join(EDL_DIR, name)); this.open.push(f); return f; },
+  start() {
+    if (this.active) return;
+    applyEdlSettings();
+    const t = new Date();
+    const stem = `${safeName(cfg.showName) || 'SHOW'}_${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}_${pad(t.getHours())}${pad(t.getMinutes())}${pad(t.getSeconds())}`;
+    let name = stem;
+    for (let i = 2; fs.existsSync(path.join(EDL_DIR, name + '.txt')); i++) name = `${stem}-${i}`; // never overwrite a log
+    this.name = name; this.events = []; this.cmx = []; this.days = 0; this.df = false;
+    this.active = true; this.startedAt = Date.now();
+    this.open = this.open.filter(f => f.unsaved); // an earlier log that still couldn't be saved keeps retrying
+    this.txt = this.newFile(name + '.txt');
+    const ref = this.refDeck();
+    this.txt.add([
+      `EDIT LOG — ${cfg.showName}`,
+      `Started ${t.toLocaleString()}`,
+      `Line TC source: ${ref ? ref.c.name + ' timecode' : 'computer time of day'}${runtime.edlOffset ? `  (offset ${runtime.edlOffset} frames)` : ''}`,
+      `ISO TC = timecode on the deck recording that camera at the moment of the cut`,
+      '',
+      'DECKS',
+      ...devices.map(d => `  ${d.c.name.padEnd(14)}${(d.c.label || '').padEnd(20)}${d.c.vmixInput ? 'vMix input ' + d.c.vmixInput : ''}`),
+      '',
+      ['#', 'TIME OF DAY ', 'LINE TC    ', 'ISO TC     ', 'vMIX', 'vMIX INPUT TITLE        ', 'ISO DECK(S)'].join('\t'),
+      '',
+    ].join('\r\n'));
+    log(`EDL: logging to ${this.txt.file}`);
+    if (vmix && vmix.program) this.onCut(vmix.program, Date.now(), true);
+  },
+  stop() {
+    if (!this.active) return;
+    const now = Date.now();
+    this.active = false;
+    const { lineTc } = this.stamp(now);
+    const last = this.events[this.events.length - 1];
+    if (last) this.writeEvent(last, this.place(lineTc).abs);
+    this.txt.add(`\r\nEND\t${new Date(now).toTimeString().slice(0, 8)}\t${lineTc}\r\n`);
+    const unsaved = this.open.filter(f => f.unsaved).map(f => f.name);
+    log(`EDL: stopped (${this.events.length} events)${unsaved.length ? `. NOT SAVED YET: ${unsaved.join(', ')}; still retrying` : ''}`);
+  },
+  flushAll() { for (const f of this.open) f.flush(); },
+  // at shutdown, anything still unsaved goes into a _recovered copy, so nothing is lost
+  rescue() {
+    for (const f of this.open) {
+      if (f.flush()) continue;
+      const copy = f.name.replace(/\.(txt|edl)$/, '_recovered.$1');
+      const where = [path.join(path.dirname(f.file), copy), path.join(__dirname, copy)].find(p => { try { fs.writeFileSync(p, f.text); return true; } catch { return false; } });
+      log(where ? `EDL: ${f.name} could not be saved; a full copy is in ${where}` : `EDL: ${f.name} COULD NOT BE SAVED ANYWHERE`);
+    }
+  },
+  // position on the EDL timeline, in frames: line TC, counting on past midnight
+  place(lineTc) {
+    const DAY = dayFrames(this.df), prev = this.events[this.events.length - 1];
+    let abs = tcToFrames(lineTc, this.df) + this.days * DAY, midnight = false;
+    if (prev && abs < prev.abs - DAY / 2) { this.days++; abs += DAY; midnight = true; }
+    if (prev && abs < prev.abs && prev.abs - abs <= NOM) abs = prev.abs; // a frame of jitter backwards: hold still
+    return { abs, midnight };
+  },
+  recPos(abs) { return REC_START ? tcToFrames(REC_START, this.df) + abs - this.events[0].abs : abs; },
+  part(n) { return SPLIT ? Math.ceil(n / 999) : 1; },
+  cmxFor(n) {
+    const k = this.part(n);
+    if (!this.cmx[k - 1]) {
+      const f = this.cmx[k - 1] = this.newFile(`${this.name}${SPLIT ? '_part' + pad(k, 2) : ''}.edl`);
+      f.add(`TITLE: ${safeName(cfg.showName) || 'SHOW'}${SPLIT ? ' PART ' + pad(k, 2) : ''}\r\nFCM: ${this.df ? 'DROP FRAME' : 'NON-DROP FRAME'}\r\n\r\n`);
+      if (k > 1) log(`EDL: part ${pad(k - 1, 2)} complete (999 events), now writing ${f.name}`);
+    }
+    return this.cmx[k - 1];
+  },
+  onCut(input, at, initial = false) {
+    if (!this.active) return;
+    const decks = this.deckFor(input);
+    const { lineTc, refStill } = this.stamp(at);
+    if (!this.events.length) this.df = isDf(lineTc);
+    const { abs, midnight } = this.place(lineTc);
+    const prev = this.events[this.events.length - 1];
+    const ev = {
+      n: this.events.length + 1, at, abs, input, title: vmix ? vmix.title(input) : `Input ${input}`,
+      lineTc, decks: decks.map(d => ({ id: d.c.id, name: d.c.name, label: d.c.label || '', tc: d.tcAt(at), recording: d.s.recording })),
+    };
+    this.events.push(ev);
+    const t = new Date(at);
+    const tod = `${t.toTimeString().slice(0, 8)}.${pad(t.getMilliseconds(), 3)}`;
+    const p = ev.decks[0];
+    const deckTxt = ev.decks.length ? ev.decks.map(d => d.name + (d.label ? ` [${d.label}]` : '') + (d.recording ? '' : ' (NOT RECORDING)')).join(', ') : '— no ISO —';
+    let txt = '';
+    if (midnight) txt += `-- MIDNIGHT${REC_START ? '' : ': in the .edl, record timecode carries on past 23:59:59:29 as 24:00:00:00 and up'}\r\n`;
+    if (SPLIT && ev.n % 999 === 1 && ev.n > 1) txt += `-- EDL PART ${pad(this.part(ev.n), 2)} STARTS: cut ${pad(ev.n, 4)} is event 001 in ${this.name}_part${pad(this.part(ev.n), 2)}.edl\r\n`;
+    txt += [pad(ev.n, 4), tod, lineTc, (p && p.tc) || '--:--:--:--', String(input).padStart(4), ev.title.padEnd(24), deckTxt + (refStill ? '   [line TC deck not rolling]' : '')].join('\t') + '\r\n';
+    this.txt.add(txt);
+    if (prev) this.writeEvent(prev, abs); // the previous cut now has its out point
+    this.cmxFor(ev.n);                    // the .edl (or a new part) exists from its first cut
+    if (!initial) log(`EDL ${pad(ev.n, 4)}: vMix ${input} ${ev.title} → ${deckTxt}`);
+    if (midnight) log(`EDL: passed midnight; record timecode carries on as ${framesToTcLong(this.recPos(abs), this.df)}`);
+  },
+  // CMX 3600: record TC = line TC, source TC = ISO deck TC. Up to 999 the event number is 3 digits
+  // and two spaces; from 1000 it's 4 digits and one space, so every other column stays in place.
+  writeEvent(e, endAbs) {
+    const df = this.df, dur = endAbs - e.abs;
+    if (dur < 1) return; // cut away again within the same frame: nothing to put on the timeline
+    const recIn = this.recPos(e.abs), p = e.decks[0];
+    const reel = p ? safeName(p.name).replace(/_/g, '').slice(0, 8) || 'AX' : 'AX';
+    const srcIn = p && p.tc ? tcToFrames(p.tc, df) : recIn;
+    const num = SPLIT ? (e.n - 1) % 999 + 1 : e.n;
+    const tc = f => framesToTcLong(f, df);
+    this.cmxFor(e.n).add([
+      `${num < 1000 ? pad(num, 3) + '  ' : pad(num, 4) + ' '}${reel.padEnd(8)} V     C        ${tc(srcIn)} ${tc(srcIn + dur)} ${tc(recIn)} ${tc(recIn + dur)}`,
+      `* FROM CLIP NAME: ${p ? p.name : 'vMix ' + e.input}`,
+      `* COMMENT: ${SPLIT ? `CUT ${pad(e.n, 4)}: ` : ''}vMix input ${e.input} ${e.title}${p ? '' : ' (no ISO recording)'}${e.decks.length > 1 ? ' — also on ' + e.decks.slice(1).map(d => d.name).join(', ') : ''}`,
+      '', '',
+    ].join('\r\n'));
+  },
+  info() {
+    const bad = this.open.find(f => f.error), cur = this.cmx[this.cmx.length - 1];
+    return {
+      active: this.active, name: this.name, startedAt: this.startedAt, count: this.events.length,
+      edlFile: cur ? cur.name : this.name ? `${this.name}${SPLIT ? '_part01' : ''}.edl` : '',
+      saveError: bad ? `${bad.name}: ${bad.error}` : '',
+      recent: this.events.slice(-15).reverse().map(e => ({ n: e.n, at: e.at, input: e.input, title: e.title, lineTc: e.lineTc, decks: e.decks })),
+    };
+  },
+};
+setInterval(() => edl.flushAll(), 3000);
+
+// ---------- EDL file list (grouped by show) and .zip downloads ----------
+const showOf = f => f.replace(/\.(txt|edl)$/, '').replace(/_recovered$/, '').replace(/_part\d+$/, '');
+const cutCache = new Map();
+function cutCount(file) { // cuts in a .txt log, re-counted only when the file changes
+  const st = fs.statSync(file), k = `${st.size}:${st.mtimeMs}`, c = cutCache.get(file);
+  if (c && c.k === k) return c.n;
+  const n = (fs.readFileSync(file, 'latin1').match(/^\d+\t/gm) || []).length;
+  cutCache.set(file, { k, n });
+  return n;
+}
+function edlShows() {
+  let names = [];
+  try { names = fs.readdirSync(EDL_DIR).filter(f => /\.(txt|edl)$/.test(f)); } catch { return []; }
+  const shows = new Map();
+  for (const name of names) {
+    let st; try { st = fs.statSync(path.join(EDL_DIR, name)); } catch { continue; }
+    const base = showOf(name);
+    if (!shows.has(base)) shows.set(base, { base, mtime: 0, cuts: null, active: false, files: [] });
+    const s = shows.get(base), part = name.match(/_part(\d+)/);
+    s.files.push({ name, size: st.size, mtime: st.mtimeMs, kind: name.slice(-3), part: part ? +part[1] : null, recovered: /_recovered\./.test(name) });
+    s.mtime = Math.max(s.mtime, st.mtimeMs);
+  }
+  for (const s of shows.values()) {
+    s.files.sort((a, b) => (a.kind === 'txt' ? 0 : 1) - (b.kind === 'txt' ? 0 : 1) || (a.part || 0) - (b.part || 0) || a.recovered - b.recovered);
+    const txt = s.files.find(f => f.kind === 'txt' && !f.recovered);
+    s.active = edl.active && s.base === edl.name;
+    try { s.cuts = s.base === edl.name ? edl.events.length : txt ? cutCount(path.join(EDL_DIR, txt.name)) : null; } catch {}
+  }
+  return [...shows.values()].sort((a, b) => b.mtime - a.mtime);
+}
+// minimal .zip writer: deflate from Node's built-in zlib, so still no dependencies
+const CRC = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+const crc32 = buf => { let c = 0xffffffff; for (const b of buf) c = CRC[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+function zipFiles(files) {
+  const local = [], central = [];
+  let offset = 0;
+  for (const f of files) {
+    const name = Buffer.from(f.name), packed = zlib.deflateRawSync(f.data), crc = crc32(f.data), t = new Date(f.mtime || Date.now());
+    const time = (t.getHours() << 11) | (t.getMinutes() << 5) | (t.getSeconds() >> 1);
+    const date = ((t.getFullYear() - 1980) << 9) | ((t.getMonth() + 1) << 5) | t.getDate();
+    const h = Buffer.alloc(30);
+    h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt16LE(8, 8); h.writeUInt16LE(time, 10); h.writeUInt16LE(date, 12);
+    h.writeUInt32LE(crc, 14); h.writeUInt32LE(packed.length, 18); h.writeUInt32LE(f.data.length, 22); h.writeUInt16LE(name.length, 26);
+    const c = Buffer.alloc(46);
+    c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6); c.writeUInt16LE(8, 10); c.writeUInt16LE(time, 12); c.writeUInt16LE(date, 14);
+    c.writeUInt32LE(crc, 16); c.writeUInt32LE(packed.length, 20); c.writeUInt32LE(f.data.length, 24); c.writeUInt16LE(name.length, 28); c.writeUInt32LE(offset, 42);
+    local.push(h, name, packed); central.push(c, name);
+    offset += 30 + name.length + packed.length;
+  }
+  const dir = Buffer.concat(central), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10); end.writeUInt32LE(dir.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...local, dir, end]);
+}
+
+// ---------- demo simulators ----------
+class Sim extends Device {
+  constructor(c) { super(c); this.s.caps = c.type === 'reaper' ? ['record', 'stop'] : ['record', 'stop', 'prefix', 'format']; }
+  start() {
+    const isHd = this.c.type === 'hyperdeck';
+    this.t = 3600 * 13 + Math.random() * 600;
+    this.rem = isHd ? 3600 * (1 + Math.random() * 4) : 3600 * 9;
+    const vol = fillDrive(cfg.drives.exfat, { drive: this.c.driveId || '', load: 1, slot: 'USB', show: safeName(cfg.showName), date: ymd() }); // demo drives are Load 1
+    this.set({ online: true, error: '', model: isHd ? 'HyperDeck Studio HD Plus' : this.c.type === 'tascam' ? 'DA-6400 v1.30' : 'REAPER',
+      recording: true, state: 'record', stateLabel: 'REC', detail: isHd ? `USB · ${vol}` : '64 ch armed · 48k/24',
+      slots: isHd ? [
+        { key: 'slot:1', slot: 1, mounted: false, name: '', label: 'Slot 1 (SD1)' },
+        { key: 'slot:2', slot: 2, mounted: false, name: '', label: 'Slot 2 (SD2)' },
+        { key: 'dev:usb-T7', slot: null, device: 'usb-T7_' + this.c.id, ext: true, mounted: true, name: vol, active: true, label: 'USB usb-T7_' + this.c.id },
+      ] : [] });
+    if (this.c.id === 'hd07') this.rem = 60 * 22;
+    if (this.c.id === 'hd12') this.rem = 60 * 7;
+    this.t = 13 * 3600; // demo decks share time-of-day style timecode
+    this._tick = setInterval(() => {
+      const now = new Date(); this.t = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds() + now.getMilliseconds() / 1000;
+      if (this.s.online && this.s.recording) this.rem = Math.max(0, this.rem - 0.25);
+      this.noteTc(secToTc(this.t, NOM));
+      this.set({ remainingSec: Math.floor(this.rem), remainingNote: isHd ? 'USB' : '1840 GB free' });
+    }, 100);
+    this._flap = setInterval(() => {
+      if (this.c.id === 'hd15' && Math.random() < 0.3) this.set({ online: !this.s.online, stateLabel: this.s.online ? 'OFFLINE' : 'REC', recording: !this.s.online, error: this.s.online ? 'ECONNREFUSED' : '' });
+    }, 6000);
+  }
+  async do(b) {
+    if (!this.s.online) throw new Error('offline');
+    await sleep(300 + Math.random() * 400);
+    if (b.action === 'record') { this.set({ recording: true, state: 'record', stateLabel: 'REC' }); return 'recording'; }
+    if (b.action === 'stop') { this.set({ recording: false, state: 'stopped', stateLabel: 'STOPPED' }); return 'stopped'; }
+    if (b.action === 'prefix') { if (this.c.type === 'reaper') throw new Error('not supported'); runtime.prefix[this.c.id] = safeName(b.name); saveRuntime(); return `next clips named ${safeName(b.name)}…`; }
+    if (b.action === 'format') {
+      if (this.s.recording) throw new Error('refused: deck is recording');
+      const fsType = b.filesystem === 'HFS+' ? 'HFS+' : 'exFAT', jobs = (b.slots || []).filter(j => j && (j.slot || j.device));
+      if (this.c.type === 'hyperdeck') {
+        if (!jobs.length) throw new Error('no drives chosen');
+        for (const j of jobs) { const p = nameProblem(String(j.name ?? ''), fsType); if (p) throw new Error(`refused: ${p}`); }
+      }
+      await sleep(1500); this.rem = 3600 * 5;
+      if (this.c.type !== 'hyperdeck') return 'SSD formatted (demo)';
+      this.set({ slots: this.s.slots.map(s => { const j = jobs.find(x => (x.device && x.device === s.device) || (x.slot && +x.slot === s.slot)); return j ? Object.assign({}, s, { name: String(j.name) }) : s; }) });
+      const act = this.s.slots.find(s => s.active);
+      if (act) this.set({ detail: `USB · ${act.name}` });
+      return `formatted (demo) ${jobs.map(j => `${j.device ? 'USB' : 'slot ' + j.slot} → ${j.name}`).join(', ')}`;
+    }
+    throw new Error('not supported');
+  }
+  stop() { clearInterval(this._tick); clearInterval(this._flap); }
+}
+class SimVMix extends VMix {
+  start() {
+    this.set({ online: true, error: '' });
+    this.inputs = { 1: 'Cam 1 Wide', 2: 'Cam 2 Dealer', 3: 'Cam 3 Seat 1-3', 4: 'Cam 4 Seat 4-6', 5: 'Cam 5 Seat 7-9', 6: 'Cam 6 Jib', 7: 'Cam 7 Rail', 8: 'Cam 8 Hand', 9: 'GFX Leaderboard', 10: 'Replay' };
+    this.setProgram(1);
+    const cut = () => { this.setProgram(1 + Math.floor(Math.random() * 10)); setTimeout(cut, 2500 + Math.random() * 6000); };
+    setTimeout(cut, 3000);
+  }
+  stop() {}
+}
+
+// ---------- boot ----------
+const TYPES = { hyperdeck: HyperDeck, tascam: Tascam, reaper: Reaper };
+const devices = [];
+// each device holds its own entry of cfg.devices as .c, so a change on either page is seen by the driver at once
+const makeDevice = c => new (DEMO ? Sim : TYPES[c.type])(c);
+const makeVmix = () => DEMO ? new SimVMix({ host: 'demo' }) : (cfg.vmix.host ? new VMix(cfg.vmix) : null);
+for (const c of cfg.devices) {
+  if (!TYPES[c.type]) { log(`config: ${c.name || c.id} has an unknown type "${c.type}" and is left out`); continue; }
+  devices.push(makeDevice(c));
+}
+let vmix = makeVmix();
+{
+  const problems = validate(cfg);
+  if (problems.length) log(`config: ${problems.length} setting${problems.length > 1 ? 's need' : ' needs'} fixing on the Settings page: ${problems.slice(0, 5).map(p => p.msg).join('; ')}${problems.length > 5 ? '; …' : ''}`);
+}
+devices.forEach(d => d.start());
+if (vmix) vmix.start();
+const LISTEN_PORT = okNum(cfg.httpPort, 1, 65535, 3000);
+
+// ---------- settings: saving config.json ----------
+// Written to a temporary file and swapped in, so a crash or power cut can't leave half a file.
+// If it can't be written, the change is still live and it keeps retrying (like the EDL files).
+let cfgSave = { error: '', pending: false, backup: false };
+function writeConfig(backup) {
+  if (DEMO) return true; // demo mode writes nothing to disk
+  cfgSave.pending = true; cfgSave.backup = cfgSave.backup || !!backup;
+  return flushConfig();
+}
+function flushConfig() {
+  if (!cfgSave.pending) return true;
+  const text = JSON.stringify(serialize(cfg), null, 2) + '\n';
+  try {
+    let cur = null;
+    try { cur = fs.readFileSync(cfgPath, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    if (cur != null && cfgDisk.hash && sha(cur) !== cfgDisk.hash) { // someone edited config.json by hand while the monitor was running
+      fs.writeFileSync(path.join(CFG_DIR, 'config.outside-edit.json'), cur);
+      log('Settings: config.json had been edited outside the monitor; that version is kept as config.outside-edit.json');
+    }
+    if (cur != null && (cfgSave.backup || !cfgDisk.v3)) fs.writeFileSync(BACKUP, cur); // the first v3 save always keeps the original
+    writeAtomic(cfgPath, text);
+    cfgDisk = { v3: true, hash: sha(text) };
+    diskNames = Object.fromEntries(cfg.devices.map(d => [d.id, d.name]));
+    pendingFold = false;
+    if (cfgSave.error) log('Settings: config.json is saving again, nothing lost');
+    cfgSave = { error: '', pending: false, backup: false };
+    SETUP = false;
+    return true;
+  } catch (e) {
+    const why = WRITE_ERR[e.code] || e.code || e.message;
+    if (why !== cfgSave.error) log(`Settings: CAN'T SAVE config.json: ${why}. The changes are live, and are saved as soon as the file can be written.`);
+    cfgSave.error = why;
+    return false;
+  }
+}
+setInterval(flushConfig, 5000);
+// a name, label, mapping or show name changed on the Control page
+function saveShowData() { if (cfgDisk.v3) writeConfig(false); saveRuntime(); }
+
+// ---------- settings: what a save will do, and doing it live ----------
+const FIELD = { name: 'name', type: 'type', host: 'IP address', port: 'port', group: 'group', driveId: 'drive ID', label: 'source label', vmixInput: 'vMix input',
+  password: 'password', username: 'username', recordPath: 'record path', channels: 'channels', sampleRate: 'sample rate', bitDepth: 'bit depth', fps: 'timecode fps' };
+const TOP = { title: 'Title', showName: 'Show name', httpPort: 'HTTP port', pollMs: 'Poll interval', slowPollMs: 'Slow poll', timeoutMs: 'Timeout',
+  startArmed: 'Start armed', allowFormat: 'Allow format', 'warnings.lowRemainingMinutes': 'Low media (minutes)',
+  'warnings.criticalRemainingMinutes': 'Critical media (minutes)', 'warnings.staleTimecodeSeconds': 'Timecode stalled (seconds)',
+  'vmix.host': 'vMix IP address', 'vmix.port': 'vMix port', 'edl.fps': 'Frame rate', 'edl.dropFrame': 'Drop frame', 'edl.folder': 'EDL folder',
+  'edl.splitAt999': 'EDL in 999-cut parts', 'edl.recordStart': 'EDL timeline start', 'drives.exfat': 'exFAT drive names', 'drives.hfs': 'HFS+ drive names' };
+const getPath = (o, k) => k.split('.').reduce((x, s) => x == null ? x : x[s], o);
+const showVal = (v, k = '') => k === 'edl.dropFrame' ? (v == null ? 'auto' : v ? 'on' : 'off')
+  : v === true ? 'on' : v === false ? 'off' : v === null || v === undefined || v === '' ? '(none)' : String(v);
+const reelOf = name => safeName(name).replace(/_/g, '').slice(0, 8) || 'AX';
+const isBusy = d => !!d && (d.busy > 0 || !!d.formatting);
+const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+// why a device must disconnect and connect again for these settings ('' if it doesn't)
+function reconnectReason(d, c) {
+  const o = d.c;
+  if (o.type !== c.type) return 'type';
+  if (o.host !== c.host || +o.port !== +c.port) return 'address';
+  if (c.type === 'reaper' && (o.username !== c.username || o.password !== c.password || o.recordPath !== c.recordPath)) return 'login';
+  if (c.type === 'tascam' && o.password !== c.password && !d.s.online) return 'password'; // a working connection is kept
+  return '';
+}
+function folderProblem(dir) {
+  try { fs.mkdirSync(dir, { recursive: true }); const f = path.join(dir, `.write-test-${process.pid}`); fs.writeFileSync(f, ''); fs.unlinkSync(f); return ''; }
+  catch (e) { return WRITE_ERR[e.code] || e.code || e.message; }
+}
+function planChanges(cur, next) {
+  const lines = [], confirm = [], refuse = [], restart = [];
+  const ask = (key, msg) => confirm.push({ key, msg });
+  const logging = edl.active, live = id => devices.find(d => d.c.id === id);
+  for (const [k, label] of Object.entries(TOP)) {
+    const a = getPath(cur, k), b = getPath(next, k);
+    if (same(a, b)) continue;
+    lines.push(`${label}: ${showVal(a, k)} → ${showVal(b, k)}`);
+    if (k.startsWith('edl.') && logging) refuse.push(`${label} can't change while the EDL is logging. Stop logging first, or put it back as it was.`);
+  }
+  if (next.httpPort !== cur.httpPort && next.httpPort !== LISTEN_PORT) restart.push(`The pages move to port ${next.httpPort} the next time the server starts (they stay on ${LISTEN_PORT} until then).`);
+  const vmixChanged = !DEMO && (cur.vmix.host !== next.vmix.host || +cur.vmix.port !== +next.vmix.port);
+  if (vmixChanged && logging) ask('vmix', next.vmix.host ? 'The EDL is logging: a cut made while vMix reconnects is missed.' : 'The EDL is logging and vMix is being removed: no more cuts will be logged.');
+  if (!DEMO && !logging && cur.edl.folder !== next.edl.folder) {
+    const dir = path.resolve(CFG_DIR, next.edl.folder), why = folderProblem(dir);
+    if (why) ask(`folder:${dir}`, `The EDL folder ${dir} can't be written to (${why}). Logs started there will show EDL NOT SAVING until it can.`);
+    else lines.push(`New logs go to ${dir}; logs already saved stay in the old folder`);
+  }
+  const curById = new Map(cur.devices.map(d => [d.id, d])), nextById = new Map(next.devices.map(d => [d.id, d]));
+  for (const [id, c] of curById) {
+    if (nextById.has(id)) continue;
+    const d = live(id);
+    if (isBusy(d)) refuse.push(`${c.name} is busy (a format or other command is running). Wait for it to finish before removing it.`);
+    lines.push(`${c.name}: removed (disconnects)`);
+    if (d && d.s.recording) ask(`rm-rec:${id}`, `${c.name} is recording. It will no longer be monitored; recording on the deck isn't affected.`);
+    if (logging && c.vmixInput) ask(`rm-map:${id}`, `The EDL is logging and ${c.name} is mapped to vMix input ${c.vmixInput}: cuts to that input will be logged with no ISO deck.`);
+    if (logging && runtime.edlRef === id) ask(`rm-ref:${id}`, `${c.name} is the EDL's line timecode source: cuts will be stamped from this PC's clock instead, so record timecode jumps.`);
+  }
+  for (const c of next.devices) {
+    const o = curById.get(c.id);
+    if (!o) { lines.push(`${c.name}: added (connects to ${c.host}:${c.port})`); continue; }
+    const changed = Object.keys(FIELD).filter(k => !same(o[k], c[k]));
+    if (!changed.length) continue;
+    const d = live(c.id), why = d ? reconnectReason(d, c) : '';
+    const desc = changed.map(k => k === 'password' ? 'password changed' : `${FIELD[k]} ${showVal(o[k])} → ${showVal(c[k])}`).join(', ');
+    if (why) {
+      if (isBusy(d)) refuse.push(`${o.name} is busy (a format or other command is running). Wait for it to finish before changing its connection.`);
+      lines.push(`${c.name}: ${desc} (reconnects)`);
+      if (d.s.recording) ask(`re-rec:${c.id}`, `${c.name} is recording: it shows offline for a few seconds while it reconnects. Recording on the deck isn't affected.`);
+      if (logging && runtime.edlRef === c.id) ask(`re-ref:${c.id}`, `${c.name} is the EDL's line timecode source: until it's back, cuts are stamped from this PC's clock and record timecode jumps.`);
+    } else {
+      const keep = c.type === 'tascam' && changed.includes('password') && d && d.s.online ? ' (the working connection stays up; the new password is used the next time it logs in)' : '';
+      lines.push(`${c.name}: ${desc}${keep}`);
+    }
+    if (logging && changed.includes('name') && (o.vmixInput || c.vmixInput) && reelOf(o.name) !== reelOf(c.name))
+      ask(`rename:${c.id}`, `The EDL is logging: ${o.name}'s reel name changes from ${reelOf(o.name)} to ${reelOf(c.name)} from the next cut, so the NLE sees two reels for that deck.`);
+    if (logging && changed.includes('vmixInput'))
+      ask(`remap:${c.id}`, `The EDL is logging: ${c.name} ${c.vmixInput ? `goes to vMix input ${c.vmixInput}` : 'is unmapped'} from the next cut${o.vmixInput ? ` (it was on input ${o.vmixInput})` : ''}.`);
+  }
+  const kept = ds => ds.map(d => d.id).filter(id => curById.has(id) && nextById.has(id)).join();
+  if (kept(cur.devices) !== kept(next.devices)) lines.push('Device order changed');
+  // two decks with the same reel name: the NLE can't tell their clips apart (asked only when it's new)
+  const reels = list => { const m = {}; for (const d of list) (m[reelOf(d.name)] ||= []).push(d.name); return Object.entries(m).filter(([, n]) => n.length > 1).map(([r, n]) => `${r}:${n.join(' and ')}`); };
+  const before = new Set(reels(cur.devices));
+  for (const r of reels(next.devices)) if (!before.has(r)) { const [reel, names] = r.split(/:(.*)/); ask(`reel:${r}`, `${names} have the same EDL reel name (${reel}), so the NLE can't tell their clips apart.`); }
+  return { lines, confirm, refuse, restart };
+}
+function applySettings(next) {
+  const prev = cfg;
+  cfg = next;
+  applyGlobals();
+  if (!edl.active) applyEdlSettings();
+  const retime = prev.pollMs !== next.pollMs || prev.slowPollMs !== next.slowPollMs;
+  const ids = new Set(next.devices.map(c => c.id));
+  for (const d of devices) if (!ids.has(d.c.id)) { log(`${d.c.name}: removed in Settings`); d.stop(); }
+  const list = [];
+  for (const c of next.devices) {
+    if (!TYPES[c.type]) continue;
+    let d = devices.find(x => x.c.id === c.id);
+    const why = d ? reconnectReason(d, c) : 'new';
+    if (why === 'new') log(`${c.name}: added in Settings (${c.host}:${c.port})`);
+    else if (why) { log(`${d.c.name}: reconnecting (${why} changed in Settings)`); d.stop(); }
+    if (why) { d = makeDevice(c); d.start(); }
+    else { d.c = c; d.set({ name: c.name, group: c.group || '', host: c.host }); if (retime && d.retime) d.retime(); }
+    list.push(d);
+  }
+  devices.splice(0, devices.length, ...list);
+  if (!DEMO && (prev.vmix.host !== next.vmix.host || +prev.vmix.port !== +next.vmix.port)) {
+    const old = vmix;
+    if (old) old.stop();
+    vmix = makeVmix();
+    if (vmix) { if (old) { vmix.program = old.program; vmix.inputs = old.inputs; } vmix.start(); } // same program: no false cut on reconnect
+    log(vmix ? `vMix: ${old ? 'moved' : 'added'} in Settings (${next.vmix.host}:${next.vmix.port})` : 'vMix: removed in Settings');
+  } else if (vmix && !DEMO) vmix.c = Object.assign({ id: 'vmix', name: 'vMix' }, next.vmix);
+}
+
+// Two screens can have Settings open, and the Control page edits names, labels and mapping too, so a save
+// changes only the fields that were changed on that page: a label typed elsewhere meanwhile isn't undone.
+// Each setting is keyed by its path; devices by their ID.
+const pkey = p => JSON.stringify(p);
+function flatSettings(c) {
+  const out = {};
+  const walk = (o, p) => { for (const [k, v] of Object.entries(o)) { if (!p.length && k === 'devices') continue; if (isObj(v)) walk(v, [...p, k]); else out[pkey([...p, k])] = JSON.stringify(v); } };
+  walk(c, []);
+  for (const d of Array.isArray(c.devices) ? c.devices : []) {
+    out[pkey(['devices', d.id])] = '1';
+    for (const [k, v] of Object.entries(d)) out[pkey(['devices', d.id, k])] = JSON.stringify(v);
+  }
+  out[pkey(['devices', '@order'])] = JSON.stringify((Array.isArray(c.devices) ? c.devices : []).map(d => d.id));
+  return out;
+}
+function unflatSettings(f) {
+  const c = {}, devs = new Map(), has = new Set();
+  let order = [];
+  for (const [k, v] of Object.entries(f)) {
+    const p = JSON.parse(k);
+    if (p[0] === 'devices') {
+      if (p[1] === '@order') order = JSON.parse(v);
+      else if (p.length === 2) has.add(p[1]);
+      else { if (!devs.has(p[1])) devs.set(p[1], {}); devs.get(p[1])[p[2]] = JSON.parse(v); }
+      continue;
+    }
+    let o = c;
+    for (const s of p.slice(0, -1)) o = isObj(o[s]) ? o[s] : (o[s] = {});
+    o[p[p.length - 1]] = JSON.parse(v);
+  }
+  const ids = [...order.filter(id => has.has(id)), ...[...has].filter(id => !order.includes(id))];
+  c.devices = [...new Set(ids)].map(id => Object.assign({ id }, devs.get(id) || {}));
+  return c;
+}
+function describePath(p, cur, next) {
+  if (p[0] !== 'devices') return TOP[p.join('.')] || p.join(' ');
+  const d = (next.devices || []).find(x => x.id === p[1]) || (cur.devices || []).find(x => x.id === p[1]) || {};
+  return `${d.name || p[1]} ${FIELD[p[2]] || p[2] || ''}`.trim();
+}
+function mergeSettings(cur, base, next, resolve) {
+  const C = flatSettings(cur), B = flatSettings(base), N = flatSettings(next), out = Object.assign({}, C), conflicts = [];
+  const removedHere = new Set(Object.keys(B).map(k => JSON.parse(k)).filter(p => p[0] === 'devices' && p.length === 2 && p[1] !== '@order' && !(pkey(p) in N)).map(p => p[1]));
+  for (const k of new Set([...Object.keys(B), ...Object.keys(N)])) {
+    if (B[k] === N[k] || C[k] === N[k]) continue; // not changed on this page, or already the same
+    const p = JSON.parse(k);
+    const ours = p[0] === 'devices' && (p[1] === '@order' || removedHere.has(p[1]));
+    if (C[k] !== B[k] && !ours) { // changed elsewhere too
+      if (resolve === 'theirs') continue;
+      if (resolve !== 'mine') {
+        const hide = p[2] === 'password', v = x => x === undefined ? '(removed)' : hide ? '••••' : showVal(JSON.parse(x));
+        conflicts.push({ path: p, what: describePath(p, cur, next), theirs: v(C[k]), yours: v(N[k]) });
+        continue;
+      }
+    }
+    if (N[k] === undefined) delete out[k]; else out[k] = N[k];
+  }
+  return { merged: unflatSettings(out), conflicts };
+}
+function saveSettings(b) {
+  if (!isObj(b.base) || !isObj(b.next)) return [400, { error: 'bad request' }];
+  // devices are matched by ID, so two with the same ID can't be saved (they'd merge into one)
+  const seen = new Set(), dups = (Array.isArray(b.next.devices) ? b.next.devices : []).filter(d => isObj(d) && (seen.has(d.id) || !seen.add(d.id)));
+  if (dups.length) return [400, { errors: dups.map(d => ({ path: ['devices', d.id, 'id'], msg: `${d.name || d.id}: the ID "${d.id}" is used twice; remove one of them` })) }];
+  const cur = clientView(cfg);
+  const { merged, conflicts } = mergeSettings(cur, b.base, b.next, b.resolve);
+  if (conflicts.length) return [409, { conflicts }];
+  const next = normalize(merged);
+  if (cfg.pin) next.pin = cfg.pin; else delete next.pin;
+  const errors = validate(next);
+  if (errors.length) return [400, { errors }];
+  const plan = planChanges(cfg, next);
+  if (plan.refuse.length) return [400, { refused: plan.refuse, lines: plan.lines }];
+  const ok = new Set(Array.isArray(b.confirmed) ? b.confirmed : []);
+  if (plan.confirm.some(x => !ok.has(x.key))) return [200, { needConfirm: plan.confirm, lines: plan.lines, restart: plan.restart }];
+  if (!plan.lines.length && !SETUP && !cfgSave.pending) return [200, { ok: true, nothing: true, settings: clientView(cfg) }];
+  applySettings(next);
+  const saved = writeConfig(true);
+  saveRuntime();
+  log(`Settings saved${plan.lines.length ? ': ' + plan.lines.join('; ') : ''}`);
+  return [200, { ok: true, saved, saveError: cfgSave.error, lines: plan.lines, restart: plan.restart, settings: clientView(cfg),
+    edl: edl.active ? `The EDL kept logging (${edl.events.length} cut${edl.events.length === 1 ? '' : 's'}).` : '' }];
+}
+
+// ---------- settings: Test button (read-only: never record, stop or format) ----------
+const netError = (e, host, port) => ({
+  ECONNREFUSED: `connection refused: ${host} is there, but nothing is listening on port ${port} (wrong port, or its control protocol is off?)`,
+  EHOSTUNREACH: `no route to ${host}: check the IP address, and that this PC is on the show network`,
+  ENETUNREACH: `this PC has no route to ${host}'s network`,
+  ETIMEDOUT: `no answer from ${host}:${port}`,
+  ENOTFOUND: `no device called "${host}" found on the network`,
+  EAI_AGAIN: `couldn't look up "${host}"`,
+  ECONNRESET: 'the device closed the connection',
+}[e.code] || e.code || e.message);
+function tcpProbe(host, port, ms, start) {
+  return new Promise(resolve => {
+    let done = false, connected = false;
+    const ctx = { silent: 'connected, but there was no answer' };
+    const sock = net.createConnection({ host, port });
+    const finish = (ok, text) => {
+      if (done) return; done = true; clearTimeout(t);
+      sock.end(); setTimeout(() => sock.destroy(), 500);
+      resolve({ ok, text });
+    };
+    const t = setTimeout(() => finish(false, connected ? ctx.silent : `no answer from ${host}:${port} within ${Math.round(ms / 1000)} s: wrong IP address, device off, or not on this network`), ms);
+    let onData = () => {};
+    sock.on('connect', () => { connected = true; onData = start(sock, finish, ctx); });
+    sock.on('data', d => onData(d));
+    sock.on('error', e => finish(false, netError(e, host, port)));
+    sock.on('close', () => finish(false, connected ? 'the device closed the connection without answering' : `no connection to ${host}:${port}`));
+  });
+}
+const probeHyperDeck = (host, port, ms) => tcpProbe(host, port, ms, (sock, finish, ctx) => {
+  ctx.silent = "connected, but it didn't answer like a HyperDeck (wrong port? HyperDecks use 9993)";
+  let buf = '', block = 0;
+  const info = {};
+  sock.write('device info\r\n');
+  return d => {
+    buf += d.toString('utf8');
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).replace(/\r$/, ''); buf = buf.slice(i + 1);
+      if (/^120\b/.test(line)) return finish(false, 'connection rejected: another client is already connected to this deck');
+      if (block) {
+        if (line !== '') { const k = line.indexOf(':'); if (k > 0) info[line.slice(0, k).trim()] = line.slice(k + 1).trim(); continue; }
+        if (block === 204) {
+          sock.write('quit\r\n');
+          return finish(true, `HyperDeck answering: ${info.model || 'model not reported'}${info['software version'] ? ', software ' + info['software version'] : ''}${info['protocol version'] ? ', protocol ' + info['protocol version'] : ''}`);
+        }
+        block = 0;
+      } else if (/^(204|500) .*:$/.test(line)) block = +line.slice(0, 3);
+    }
+  };
+});
+const probeTascam = (host, port, password, ms) => tcpProbe(host, port, ms, (sock, finish, ctx) => {
+  ctx.silent = "connected, but no password prompt: is this the TASCAM's telnet port (23)?";
+  let buf = '', phase = 'login', sentPw = false;
+  sock.write('\r\n');
+  const nudge = setTimeout(() => { if (!sentPw) sock.write('\r\n'); }, 1500);
+  sock.on('close', () => clearTimeout(nudge));
+  return d => {
+    buf += telnetText(d, sock);
+    if (phase === 'login') {
+      if (/another user/i.test(buf)) return finish(false, 'another client is already connected (DA-6400 Control app, Companion, or another monitor?). The DA-6400 takes one control session.');
+      if (/login fail|incorrect|invalid/i.test(buf)) return finish(false, 'login failed: wrong password (the default is DA-6400)');
+      if (/login success/i.test(buf)) { phase = 'version'; buf = ''; ctx.silent = 'logged in, but it gave no firmware version'; sock.write('00F\n\r'); return; }
+      if (/password/i.test(buf) && !sentPw) { sentPw = true; clearTimeout(nudge); buf = ''; ctx.silent = 'no reply after the password was sent'; sock.write(password + '\r\n'); }
+      return;
+    }
+    const m = buf.match(/08F(\d\d)(\d\d)/);
+    if (m) { sock.write('exit\r\n'); finish(true, `TASCAM logged in: DA-6400 firmware v${+m[1]}.${m[2]} (logged out again)`); }
+  };
+});
+const probeVmix = (host, port, ms) => tcpProbe(host, port, ms, (sock, finish, ctx) => {
+  ctx.silent = "connected, but it didn't answer like vMix (wrong port? vMix's TCP API is 8099)";
+  let b = Buffer.alloc(0), len = 0, ver = '';
+  sock.write('XML\r\n');
+  return d => {
+    b = Buffer.concat([b, d]);
+    for (;;) {
+      if (len) {
+        if (b.length < len) return;
+        const x = b.subarray(0, len).toString('utf8');
+        const v = (x.match(/<version>([^<]*)<\/version>/) || [])[1] || ver, e = (x.match(/<edition>([^<]*)<\/edition>/) || [])[1], n = (x.match(/<input\s/g) || []).length;
+        sock.write('QUIT\r\n');
+        return finish(true, `vMix answering: version ${v || '?'}${e ? ', ' + e + ' edition' : ''}, ${n} input${n === 1 ? '' : 's'}`);
+      }
+      const i = b.indexOf(10); if (i < 0) return;
+      const line = b.subarray(0, i).toString('utf8').trim(); b = b.subarray(i + 1);
+      let m;
+      if ((m = line.match(/^VERSION OK (.+)/))) ver = m[1];
+      else if ((m = line.match(/^XML (\d+)$/))) len = +m[1];
+    }
+  };
+});
+async function probeReaper(c, ms) {
+  const r = await new Promise(resolve => {
+    const headers = {};
+    if (c.username) headers.Authorization = 'Basic ' + Buffer.from(`${c.username}:${c.password || ''}`).toString('base64');
+    const req = http.get({ host: c.host, port: c.port, path: '/_/TRANSPORT', headers, timeout: ms }, res => {
+      let body = ''; res.on('data', x => { if (body.length < 8192) body += x; }); res.on('end', () => resolve({ code: res.statusCode, body }));
+    });
+    req.on('timeout', () => req.destroy(Object.assign(new Error('timeout'), { code: 'TIMEOUT' })));
+    req.on('error', e => resolve({ err: e }));
+  });
+  let ok = false, text;
+  if (r.err) text = r.err.code === 'TIMEOUT' ? `no answer from ${c.host}:${c.port} within ${Math.round(ms / 1000)} s: wrong IP address, REAPER not running, or its web interface is off` : netError(r.err, c.host, c.port);
+  else if (r.code === 401) text = 'REAPER answered, but rejected the username or password';
+  else if (r.code !== 200) text = `a web server answered (HTTP ${r.code}), but not REAPER's web interface: wrong port?`;
+  else {
+    const line = r.body.split('\n').find(l => l.startsWith('TRANSPORT'));
+    if (!line) text = "a web server answered, but not REAPER's web interface: wrong port?";
+    else { ok = true; text = `REAPER web interface answering (${RP_STATES[+line.split('\t')[1]] || 'unknown state'})`; }
+  }
+  if (ok) {
+    if (!c.recordPath) text += "; no record path set, so remaining time isn't shown";
+    else try { const st = await fs.promises.statfs(c.recordPath); text += `; record path OK, ${(st.bavail * st.bsize / 1073741824).toFixed(0)} GB free`; }
+    catch (e) { ok = 'warn'; text += `; but the record path can't be read from this PC (${e.code || e.message}), so remaining time isn't shown`; }
+  }
+  return { ok, text };
+}
+const testing = new Set();
+async function testTarget(b) {
+  if (DEMO) return { ok: 'warn', text: "Demo mode: devices are simulated, so there's nothing real to test." };
+  const isVmix = isObj(b.vmix), c = isVmix ? b.vmix : isObj(b.device) ? b.device : {};
+  const type = isVmix ? 'vmix' : c.type, host = String(c.host || '').trim(), port = +c.port;
+  const typeName = t => t === 'vmix' ? 'vMix' : (DEVICE_TYPES[t] || {}).label || t;
+  if (!validHost(host)) return { ok: false, text: host ? `"${host}" isn't a valid IP address` : 'enter an IP address first' };
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, text: 'the port must be 1 to 65535' };
+  if (!isVmix && !DEVICE_TYPES[type]) return { ok: false, text: 'unknown device type' };
+  // Never open a second control connection to something the monitor is already connected to: the TASCAM
+  // takes one session and HyperDecks may refuse a second, so it could knock the monitor off a live device.
+  // (REAPER is plain HTTP, so it's always asked directly.)
+  const at = x => x && String(x.c.host).toLowerCase() === host.toLowerCase() && +x.c.port === port;
+  const live = type === 'reaper' ? null : [...devices, vmix].find(at);
+  if (live && !(DEMO && live === vmix)) {
+    const liveType = live === vmix ? 'vmix' : live.c.type;
+    if (liveType !== type) return { ok: false, text: `the monitor is already connected to ${host}:${port} as ${live.c.name} (${typeName(liveType)})` };
+    if (!live.s.online) return { ok: false, text: `not connected: ${live.s.error || 'offline'} (the monitor keeps retrying)` };
+    let text;
+    if (live === vmix) { const i = vmix.info(); text = `vMix connected now: version ${i.version || '?'}${i.edition ? ', ' + i.edition + ' edition' : ''}, ${i.inputs.length} input${i.inputs.length === 1 ? '' : 's'}`; }
+    else text = `connected now: ${live.s.model || 'model not reported'}${live.s.firmware ? ', software ' + live.s.firmware : ''}`;
+    text += " (checked on the monitor's own connection)";
+    if (type === 'tascam' && (c.password ?? 'DA-6400') !== (live.c.password ?? 'DA-6400'))
+      return { ok: 'warn', text: `${text}. The new password can't be tried while the monitor is logged in: it's used the next time the TASCAM logs in.` };
+    return { ok: true, text };
+  }
+  const key = `${host.toLowerCase()}:${port}`;
+  if (testing.has(key)) return { ok: false, text: 'a test of this address is already running' };
+  testing.add(key);
+  try {
+    const ms = Math.max(3000, T.timeout);
+    if (isVmix) return await probeVmix(host, port, ms);
+    if (type === 'hyperdeck') return await probeHyperDeck(host, port, ms);
+    if (type === 'tascam') return await probeTascam(host, port, String(c.password ?? 'DA-6400'), ms + 3000);
+    return await probeReaper(Object.assign({}, c, { host, port }), ms);
+  } finally { testing.delete(key); }
+}
+
+// ---------- settings: show profiles ----------
+// Each profile is a complete config file in the profiles folder (without the PIN), so it could also be
+// started directly: node server.js profiles\WPT_kit.json
+const profileFile = name => path.join(PROFILES, safeName(name, 40) + '.json');
+function listProfiles() {
+  let files = [];
+  try { files = fs.readdirSync(PROFILES).filter(f => /\.json$/i.test(f)); } catch { return []; }
+  return files.map(f => {
+    const p = path.join(PROFILES, f);
+    let n = null, mtime = 0;
+    try { mtime = fs.statSync(p).mtimeMs; const j = JSON.parse(fs.readFileSync(p, 'utf8')); n = Array.isArray(j.devices) ? j.devices.length : 0; } catch {}
+    return { name: f.replace(/\.json$/i, ''), mtime, devices: n };
+  }).sort((a, b) => a.name.localeCompare(b.name));
+}
+const profileText = c => { const o = serialize(c); delete o.pin; return JSON.stringify(o, null, 2) + '\n'; };
+// a profile or an imported file goes into the Settings page to be checked; nothing changes until Save
+function settingsFromText(text) {
+  let raw;
+  try { raw = JSON.parse(text); } catch (e) { return [400, { error: `That isn't a settings file: ${e.message}` }]; }
+  if (!isObj(raw) || !Array.isArray(raw.devices)) return [400, { error: "That isn't a settings file: it has no device list" }];
+  const c = normalize(raw); delete c.pin;
+  // give a device with a missing or repeated ID a new one (IDs can't be edited on the page)
+  const used = new Set(), fixed = [];
+  for (const d of c.devices) {
+    if (typeof d.id === 'string' && /^[A-Za-z0-9_-]{1,24}$/.test(d.id) && !used.has(d.id)) { used.add(d.id); continue; }
+    const stem = safeName(d.id, 20) || (d.type === 'hyperdeck' ? 'hd' : safeName(d.type, 20) || 'dev');
+    let n = 2; while (used.has(`${stem}-${n}`)) n++;
+    fixed.push(`${d.name || d.id || 'a device'} is now ${stem}-${n}`); d.id = `${stem}-${n}`; used.add(d.id);
+  }
+  const notes = [];
+  if (raw.configVersion !== 3) notes.push("This is a v2.4 config: its IP addresses and settings are here, but its deck names, labels and vMix mapping may have been kept in that PC's runtime-state.json.");
+  if (fixed.length) notes.push(`Some device IDs were missing or repeated, so they were given new ones: ${fixed.join(', ')}.`);
+  return [200, { settings: c, errors: validate(c), note: notes.join(' ') }];
+}
+
+// ---------- settings: optional PIN for the Settings page and Format ----------
+// Stored hashed. An unlock lasts 12 hours on that browser, or until the server restarts.
+// Plain HTTP, so it keeps the crew out of Settings, but isn't protection against someone determined on the network.
+const PIN_HOURS = 12;
+const pinSessions = new Map(), pinFails = new Map();
+const scrypt = (pin, salt) => new Promise((res, rej) => crypto.scrypt(String(pin), salt, 32, (e, k) => e ? rej(e) : res(k.toString('hex'))));
+const hashPin = async pin => { const salt = crypto.randomBytes(16).toString('hex'); return `scrypt$${salt}$${await scrypt(pin, salt)}`; };
+async function pinMatches(pin) {
+  const [kind, salt, h] = String(cfg.pin || '').split('$');
+  if (kind !== 'scrypt' || !salt || !h) return false;
+  const a = Buffer.from(await scrypt(pin, salt)), b = Buffer.from(h);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+const cookies = req => Object.fromEntries(String(req.headers.cookie || '').split(';').map(s => s.trim().split('=')).filter(p => p[0]).map(([k, ...v]) => [k, v.join('=')]));
+function unlocked(req) {
+  if (!cfg.pin) return true;
+  const t = cookies(req).wptpin, exp = t && pinSessions.get(t);
+  if (exp && exp > Date.now()) return true;
+  if (t) pinSessions.delete(t);
+  return false;
+}
+function newPinSession(res) {
+  const t = crypto.randomBytes(24).toString('hex');
+  pinSessions.set(t, Date.now() + PIN_HOURS * 3600e3);
+  res.setHeader('Set-Cookie', `wptpin=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${PIN_HOURS * 3600}`);
+  return t;
+}
+async function tryUnlock(req, res, pin) {
+  const who = req.socket.remoteAddress || '?', f = pinFails.get(who) || { n: 0, until: 0 };
+  if (f.until > Date.now()) return [429, { error: `Too many wrong PINs. Try again in ${Math.ceil((f.until - Date.now()) / 1000)} s.` }];
+  if (!cfg.pin) return [200, { ok: true }];
+  if (!(await pinMatches(pin))) {
+    if (++f.n >= 5) { f.until = Date.now() + 60000; f.n = 0; log(`Settings: 5 wrong PINs from ${who}; that screen is locked out for a minute`); }
+    pinFails.set(who, f);
+    return [401, { error: f.until > Date.now() ? 'Wrong PIN. Too many tries: wait a minute.' : 'Wrong PIN', pin: true }];
+  }
+  pinFails.delete(who);
+  newPinSession(res);
+  return [200, { ok: true }];
+}
+
+const snapshot = () => {
+  const list = devices.map(d => d.snapshot());
+  const active = list.filter(d => d.level !== 'bypass');
+  return {
+    title: cfg.title || 'RECORD MONITOR', demo: DEMO, armed: runtime.armed, now: Date.now(), warnings: W,
+    showName: cfg.showName, edlRef: runtime.edlRef, edlOffset: runtime.edlOffset,
+    setup: SETUP, pinRequired: !!cfg.pin, settingsError: cfgSave.error, restartPort: cfg.httpPort !== LISTEN_PORT ? cfg.httpPort : null,
+    vmix: vmix ? vmix.info() : { configured: false },
+    edl: edl.info(),
+    format: { templates: cfg.drives, limits: FS_LIMIT, lastLoad: runtime.lastLoad, lastLoadAt: runtime.lastLoadAt, lastWhen: whenText(runtime.lastLoadAt), lastFs: runtime.lastFs, allowed: cfg.allowFormat !== false },
+    drives: loadSummary(),
+    summary: {
+      total: list.length, recording: active.filter(d => d.recording && d.online).length, active: active.length,
+      alarms: list.filter(d => d.level === 'alarm').map(d => `${d.name} ${d.issues[0] || ''}`.trim()),
+      warns: list.filter(d => d.level === 'warn').map(d => `${d.name} ${d.issues[0] || ''}`.trim()),
+    },
+    devices: list,
+  };
+};
+
+// ---------- HTTP + server-sent events ----------
+const clients = new Set();
+setInterval(() => { const msg = `data: ${JSON.stringify(snapshot())}\n\n`; for (const r of clients) r.write(msg); }, 250);
+
+const readBody = req => new Promise(res => {
+  let b = '', big = false;
+  req.on('data', c => { if (b.length > 2e6) big = true; else b += c; });
+  req.on('end', () => { if (big) return res({}); try { const j = JSON.parse(b || '{}'); res(isObj(j) ? j : {}); } catch { res({}); } });
+});
+const json = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+const page = (res, f) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); fs.createReadStream(path.join(__dirname, 'public', f)).pipe(res); };
+const redirect = (res, to) => { res.writeHead(302, { Location: to }); res.end(); };
+const cleanText = (v, max) => String(v ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, max);
+
+async function runCommand(b) {
+  const ACTIONS = ['record', 'stop', 'prefix', 'format'];
+  if (!ACTIONS.includes(b.action)) throw new Error('unknown action');
+  if (b.action === 'format' && b.confirm !== 'FORMAT') throw new Error('format needs confirmation');
+  if (b.action === 'format' && cfg.allowFormat === false) throw new Error('formatting is turned off in Settings (Allow format)');
+  const targets = (b.targets || []).map(t => ({ t, d: devices.find(x => x.c.id === t.id) })).filter(x => x.d);
+  log(`COMMAND ${b.action.toUpperCase()} → ${targets.map(x => x.d.c.name).join(', ')}`);
+  return Promise.all(targets.map(({ t, d }) => {
+    d.busy = (d.busy || 0) + 1; // a Settings save won't reconnect or remove a device mid-command
+    return d.do(Object.assign({}, b, t)).then(msg => ({ id: d.c.id, name: d.c.name, ok: true, msg }), e => ({ id: d.c.id, name: d.c.name, ok: false, msg: e.message, formatted: !!e.formatted }))
+      .then(r => { d.busy--; log(`  ${r.name}: ${r.ok ? 'OK' : 'FAILED'} — ${r.msg}`); return r; });
+  }));
+}
+
+// ---------- Format: drive names and the load check ----------
+// A load is a whole set of drives, one per deck, all with the same load number. Before formatting, the load
+// each chosen drive shows now is read from its volume name, and three things are flagged: drives that
+// aren't all from one load, drives already showing the load about to be written, and drives showing the
+// load formatted last (they may be the set that was just recorded on). The Control page shows the same
+// check, and Format is refused unless the warnings were acknowledged (a drive swapped meanwhile changes
+// the warning, so it has to be acknowledged again).
+function whenText(ts) {
+  if (!ts) return 'earlier';
+  const t = new Date(ts), now = new Date(), hm = `${pad(t.getHours())}:${pad(t.getMinutes())}`;
+  const day = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(), diff = Math.round((day(now) - day(t)) / 86400000);
+  return diff === 0 ? `today ${hm}` : diff === 1 ? `yesterday ${hm}` : `${t.getDate()} ${t.toLocaleString('en', { month: 'short' })} ${hm}`;
+}
+function formatPlan(b) {
+  const fsType = b.filesystem === 'HFS+' ? 'HFS+' : 'exFAT', load = Number(b.load);
+  const drives = [], problems = [];
+  for (const t of Array.isArray(b.targets) ? b.targets : []) {
+    const d = devices.find(x => x.c.id === t.id);
+    if (!d || d.c.type !== 'hyperdeck') continue;
+    for (const j of Array.isArray(t.slots) ? t.slots : []) {
+      if (!j || !(j.slot || j.device)) continue;
+      const cur = (d.s.slots || []).find(m => j.device ? m.device === j.device : !m.device && +m.slot === +j.slot);
+      const what = `${d.c.name} ${j.device ? 'USB' : 'slot ' + j.slot}`, name = String(j.name ?? '');
+      const p = nameProblem(name, fsType); if (p) problems.push(`${what}: ${p}`);
+      drives.push({ id: d.c.id, what, name, cur: cur ? cur.name || '' : '', curLoad: cur ? loadOf(cur.name) : null });
+    }
+  }
+  const seen = new Map();
+  for (const x of drives) {
+    const k = x.name.toLowerCase();
+    if (k && seen.has(k)) problems.push(`${x.what}: same name as ${seen.get(k)} (${x.name})`); else seen.set(k, x.what);
+  }
+  if (drives.length && !(Number.isInteger(load) && load >= 1 && load <= 9)) problems.push('Load must be 1 to 9');
+  const known = drives.filter(x => x.curLoad), warnings = [];
+  const list = xs => xs.length <= 4 ? xs.map(x => `${x.what} (${x.cur})`).join(', ') : `${xs.slice(0, 3).map(x => x.what).join(', ')} and ${xs.length - 3} more`;
+  const sig = xs => xs.map(x => `${x.what}=${x.cur}`).join('|');
+  const byLoad = new Map();
+  for (const x of known) { if (!byLoad.has(x.curLoad)) byLoad.set(x.curLoad, []); byLoad.get(x.curLoad).push(x); }
+  if (byLoad.size > 1) {
+    const groups = [...byLoad.entries()].sort((a, c) => c[1].length - a[1].length);
+    warnings.push({ key: 'mixed:' + sig(known), msg: `These drives aren't all from one load: ${groups.map(([l, xs]) => `Load ${l} on ${xs.length === 1 ? `${xs[0].what} (${xs[0].cur})` : `${xs.length} drives`}`).join(', ')}. A drive from another set may be in.` });
+  }
+  const same = known.filter(x => x.curLoad === load);
+  if (same.length) warnings.push({ key: `same:${load}:` + sig(same), msg: `${same.length === 1 ? '1 drive already shows' : `${same.length} drives already show`} Load ${load}, the load about to be written: ${list(same)}. Formatting the same load again usually means the wrong set is in.` });
+  const last = runtime.lastLoad;
+  if (last && last !== load) {
+    const prev = known.filter(x => x.curLoad === last);
+    if (prev.length) warnings.push({ key: `last:${last}:` + sig(prev), msg: `${prev.length === 1 ? '1 drive shows' : `${prev.length} drives show`} Load ${last}, the load formatted last (${whenText(runtime.lastLoadAt)}): ${list(prev)}. They may be the set that was just recorded on.` });
+  }
+  return { filesystem: fsType, load, drives, problems, warnings, unknown: drives.filter(x => x.cur && !x.curLoad).map(x => ({ what: x.what, cur: x.cur })) };
+}
+async function formatRoute(req, res, b) {
+  if (!unlocked(req)) return json(res, 401, { error: 'Format needs the PIN', pin: true });
+  if (b.confirm !== 'FORMAT') return json(res, 400, { error: 'format needs confirmation' });
+  if (cfg.allowFormat === false) return json(res, 400, { error: 'formatting is turned off in Settings (Allow format)' });
+  const plan = formatPlan(b);
+  if (plan.problems.length) return json(res, 400, { error: `Not formatted: ${plan.problems.join('; ')}` });
+  const ack = new Set(Array.isArray(b.ack) ? b.ack : []);
+  if (plan.warnings.some(w => !ack.has(w.key))) {
+    log(`COMMAND FORMAT refused: the load check changed or wasn't acknowledged (${plan.warnings.map(w => w.key.split(':')[0]).join(', ')})`);
+    return json(res, 409, { error: 'Not formatted: the load check found something to look at first', check: plan });
+  }
+  const results = await runCommand(b);
+  if (plan.drives.length && results.some(r => (r.ok || r.formatted) && plan.drives.some(x => x.id === r.id))) {
+    runtime.lastLoad = plan.load; runtime.lastLoadAt = Date.now(); runtime.lastFs = plan.filesystem; saveRuntime();
+    log(`Format: Load ${plan.load} (${plan.filesystem}) is now the load formatted last`);
+  }
+  return json(res, 200, { results });
+}
+// which load the drives in the decks show, for the Control page ("LOAD 2 in 16 decks")
+function loadSummary() {
+  const loads = {}, unknown = [];
+  let any = false;
+  for (const d of devices) {
+    if (d.c.type !== 'hyperdeck' || !d.s.online) continue;
+    for (const m of (d.s.slots || []).filter(x => x.mounted)) {
+      any = true;
+      const l = loadOf(m.name), who = `${d.c.name}${(d.s.slots || []).filter(x => x.mounted).length > 1 ? (m.ext ? ' USB' : ' slot ' + m.slot) : ''}`;
+      if (l) (loads[l] ||= []).push(who); else unknown.push({ who, name: m.name || '' });
+    }
+  }
+  const usable = Object.values(FS_KEY).some(k => tplPattern(cfg.drives[k]));
+  return any && usable ? { loads, unknown } : null;
+}
+
+function settingsInfo() {
+  return {
+    settings: clientView(cfg), pinSet: !!cfg.pin, demo: DEMO, setup: SETUP, fromRuntime: !DEMO && pendingFold, oldLayout: !DEMO && !SETUP && !cfgDisk.v3,
+    edlLogging: edl.active, cfgFile: cfgPath, edlDir: EDL_DIR, listenPort: LISTEN_PORT, saveError: cfgSave.error,
+    profiles: listProfiles(), profilesDir: PROFILES, types: DEVICE_TYPES, fpsList: FPS_LIST, sampleRates: SAMPLE_RATES,
+  };
+}
+// the Settings page, profiles, Test and the PIN itself; [status, body] or null if it isn't one of these
+async function settingsRoute(req, res, url, q, b) {
+  const post = req.method === 'POST';
+  if (url === '/api/unlock') return post ? tryUnlock(req, res, b.pin) : [200, { required: !!cfg.pin, unlocked: unlocked(req) }];
+  if (url === '/api/lock' && post) {
+    const t = cookies(req).wptpin; if (t) pinSessions.delete(t);
+    res.setHeader('Set-Cookie', 'wptpin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
+    return [200, { ok: true }];
+  }
+  if (!url.startsWith('/api/settings') && !url.startsWith('/api/profiles') && url !== '/api/pin') return null;
+  if (!unlocked(req)) return [401, { error: 'Settings are locked: enter the PIN', pin: true }];
+  if (url === '/api/settings' && !post) return [200, settingsInfo()];
+  if (url === '/api/settings' && post) return saveSettings(b);
+  if (url === '/api/settings/test' && post) {
+    const r = await testTarget(b), c = b.vmix || b.device || {};
+    log(`TEST ${c.name || (b.vmix ? 'vMix' : c.type)} ${c.host}:${c.port}: ${r.ok === true ? 'OK' : r.ok ? 'CHECK' : 'FAILED'}: ${r.text}`);
+    return [200, r];
+  }
+  if (url === '/api/settings/import' && post) return settingsFromText(String(b.text || ''));
+  if (url === '/api/settings/export') {
+    const t = new Date(), name = `settings-${safeName(cfg.title, 30) || 'monitor'}-${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}.json`;
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Disposition': `attachment; filename="${name}"` });
+    res.end(profileText(cfg));
+    return 'sent';
+  }
+  if (url === '/api/profiles' && !post) return [200, { profiles: listProfiles() }];
+  if (url === '/api/profiles/load') {
+    const f = profileFile(q.get('name') || '');
+    if (!safeName(q.get('name') || '', 40) || !fs.existsSync(f)) return [404, { error: 'No such profile' }];
+    return settingsFromText(fs.readFileSync(f, 'utf8'));
+  }
+  if (url === '/api/profiles/save' && post) {
+    if (DEMO) return [403, { error: "Demo mode doesn't save files" }];
+    const name = safeName(b.name, 40);
+    if (!name) return [400, { error: 'Give the profile a name' }];
+    const c = normalize(b.settings); delete c.pin;
+    const errors = validate(c);
+    if (errors.length) return [400, { error: 'Fix the settings marked in red before saving them as a profile', errors }];
+    const f = profileFile(name);
+    if (fs.existsSync(f) && !b.overwrite) return [409, { exists: true, name }];
+    fs.mkdirSync(PROFILES, { recursive: true });
+    writeAtomic(f, profileText(c));
+    log(`Settings: profile "${name}" saved`);
+    return [200, { ok: true, name, profiles: listProfiles() }];
+  }
+  if (url === '/api/profiles/delete' && post) {
+    if (DEMO) return [403, { error: "Demo mode doesn't change files" }];
+    const f = profileFile(b.name || '');
+    if (!safeName(b.name || '', 40) || !fs.existsSync(f)) return [404, { error: 'No such profile' }];
+    fs.unlinkSync(f);
+    log(`Settings: profile "${safeName(b.name, 40)}" deleted`);
+    return [200, { ok: true, profiles: listProfiles() }];
+  }
+  if (url === '/api/pin' && post) {
+    const pin = String(b.pin ?? '');
+    if (pin && !/^\d{4,8}$/.test(pin)) return [400, { error: 'The PIN must be 4 to 8 digits' }];
+    if (pin) { cfg.pin = await hashPin(pin); pinSessions.clear(); newPinSession(res); log('Settings: PIN set'); }
+    else { delete cfg.pin; pinSessions.clear(); log('Settings: PIN turned off'); }
+    const saved = writeConfig(false); saveRuntime();
+    return [200, { ok: true, pinSet: !!cfg.pin, saved, saveError: cfgSave.error }];
+  }
+  return [404, { error: 'not found' }];
+}
+
+const server = http.createServer(async (req, res) => {
+  const u = new URL(req.url, 'http://x');
+  let url;
+  try { url = decodeURIComponent(u.pathname); } catch { res.writeHead(400); return res.end(); }
+  try {
+    if (url === '/events') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+      res.write(`data: ${JSON.stringify(snapshot())}\n\n`);
+      clients.add(res); req.on('close', () => clients.delete(res)); return;
+    }
+    if (url === '/api/state') return json(res, 200, snapshot());
+    const b = req.method === 'POST' ? await readBody(req) : {};
+    const sr = await settingsRoute(req, res, url, u.searchParams, b);
+    if (sr === 'sent') return;
+    if (sr) return json(res, sr[0], sr[1]);
+    if (req.method === 'POST') {
+      if (url === '/api/arm') { runtime.armed = !!b.armed; saveRuntime(); log(`show ${runtime.armed ? 'ARMED' : 'DISARMED'}`); return json(res, 200, {}); }
+      if (url === '/api/bypass') { if (b.id) { if (b.bypass) runtime.bypass[b.id] = true; else delete runtime.bypass[b.id]; saveRuntime(); } return json(res, 200, {}); }
+      // names, labels, mapping and show name are settings too: the Control page edits them in place
+      if (url === '/api/rename') {
+        const d = devices.find(x => x.c.id === b.id);
+        if (!d) return json(res, 404, { error: 'no such device' });
+        const name = cleanText(b.name, 24);
+        if (!name) return json(res, 400, { error: 'a device needs a name', name: d.c.name });
+        if (name !== d.c.name) { log(`${d.c.id} renamed from "${d.c.name}" to "${name}"`); d.c.name = name; d.set({ name }); saveShowData(); }
+        return json(res, 200, { name });
+      }
+      if (url === '/api/label') {
+        const d = devices.find(x => x.c.id === b.id);
+        if (!d) return json(res, 404, { error: 'no such device' });
+        const label = cleanText(b.label, 32).toUpperCase();
+        if (label !== (d.c.label || '')) { d.c.label = label; saveShowData(); log(`${b.id} source label "${label}"`); }
+        return json(res, 200, { label });
+      }
+      if (url === '/api/show') {
+        const name = cleanText(b.showName, 40);
+        if (name !== cfg.showName) { cfg.showName = name; saveShowData(); }
+        return json(res, 200, {});
+      }
+      if (url === '/api/map') {
+        const d = devices.find(x => x.c.id === b.id);
+        if (!d) return json(res, 404, { error: 'no such device' });
+        const input = +b.input > 0 && +b.input <= 1000 ? Math.floor(+b.input) : null;
+        if (input !== (d.c.vmixInput || null)) { d.c.vmixInput = input; saveShowData(); log(`${b.id} mapped to ${input ? 'vMix input ' + input : 'no vMix input'}`); }
+        return json(res, 200, {});
+      }
+      if (url === '/api/edl') {
+        if ('ref' in b) runtime.edlRef = String(b.ref || '');
+        if ('offset' in b) runtime.edlOffset = Math.max(-300, Math.min(300, parseInt(b.offset, 10) || 0));
+        saveRuntime();
+        if (b.action === 'start') edl.start();
+        if (b.action === 'stop') edl.stop();
+        return json(res, 200, edl.info());
+      }
+      if (url === '/api/cmd') {
+        if (b.action === 'format') return await formatRoute(req, res, b); // await: an error is answered, not a crash
+        return json(res, 200, { results: await runCommand(b) });
+      }
+      if (url === '/api/format/check') return json(res, 200, formatPlan(b));
+    }
+    if (url === '/api/edl/files') {
+      const shows = edlShows();
+      return json(res, 200, { folder: EDL_DIR, shows: shows.slice(0, 25), more: Math.max(0, shows.length - 25) });
+    }
+    if (url.startsWith('/edl-zip/')) { // everything for one show in one download
+      const base = path.basename(url.slice(9)).replace(/\.zip$/, '');
+      const show = /^[A-Za-z0-9_-]+$/.test(base) && edlShows().find(s => s.base === base);
+      if (!show) { res.writeHead(404); return res.end(); }
+      edl.flushAll();
+      const buf = zipFiles(show.files.map(f => ({ name: f.name, mtime: f.mtime, data: fs.readFileSync(path.join(EDL_DIR, f.name)) })));
+      res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': buf.length, 'Content-Disposition': `attachment; filename="${base}.zip"` });
+      return res.end(buf);
+    }
+    if (url.startsWith('/edl/')) {
+      const f = path.basename(url.slice(5));
+      const p = path.join(EDL_DIR, f);
+      if (!/\.(txt|edl)$/.test(f) || !fs.existsSync(p)) { res.writeHead(404); return res.end(); }
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Disposition': `attachment; filename="${f}"` });
+      return fs.createReadStream(p).pipe(res);
+    }
+    // a fresh install has no devices yet: Monitor and Control send you to Settings until the first save
+    if (url === '/' || url === '/index.html') return SETUP ? redirect(res, '/settings') : page(res, 'index.html');
+    if (url === '/control' || url === '/control.html') return SETUP ? redirect(res, '/settings') : page(res, 'control.html');
+    if (url === '/settings' || url === '/settings.html') return page(res, 'settings.html');
+    res.writeHead(404); res.end();
+  } catch (e) { if (!res.headersSent) json(res, 400, { error: e.message }); else res.end(); }
+}).listen(LISTEN_PORT, () => {
+  log(`${cfg.title || 'Record monitor'} ${DEMO ? '(DEMO MODE: settings are not saved; EDL logs go to edl-demo) ' : ''}${DEBUG ? '(DEBUG) ' : ''}— monitor http://localhost:${LISTEN_PORT}   control http://localhost:${LISTEN_PORT}/control   settings http://localhost:${LISTEN_PORT}/settings  (${devices.length} devices${vmix ? ', vMix' : ''})`);
+  if (SETUP) log(`No config file yet (${cfgPath}). Open http://localhost:${LISTEN_PORT}/settings to add the devices; Save creates it.`);
+  else if (!DEMO && pendingFold) log('Settings: deck names, labels and vMix mapping are read from runtime-state.json, as in v2.4. The next settings save moves them into config.json (the current one is kept as config.backup.json).');
+  else if (!DEMO && !cfgDisk.v3) log('Settings: config.json is in the v2.4 layout. The next settings save rewrites it in the new layout (the current one is kept as config.backup.json).');
+  if (SPLIT || REC_START) log(`EDL: ${[SPLIT && 'split into 999-event parts', REC_START && `timeline starts at ${REC_START}`].filter(Boolean).join(', ')}`);
+  if (cfg.pin) log('Settings: the Settings page and Format are behind a PIN');
+});
+server.on('error', e => {
+  if (e.code === 'EADDRINUSE') { console.error(`\nPort ${LISTEN_PORT} is already in use — the monitor is probably already running in another window. Close that one first.\n`); process.exit(1); }
+  throw e;
+});
+
+// close sessions cleanly on Ctrl+C: finish the EDL, free the TASCAM's telnet slot, and save any settings still unsaved
+const shutdown = () => {
+  try { edl.stop(); } catch {}
+  try { edl.rescue(); } catch {}
+  try {
+    if (!flushConfig()) {
+      const copy = [path.join(CFG_DIR, 'config_unsaved.json'), path.join(__dirname, 'config_unsaved.json')].find(p => { try { fs.writeFileSync(p, JSON.stringify(serialize(cfg), null, 2) + '\n'); return true; } catch { return false; } });
+      log(copy ? `Settings: config.json could not be saved; the settings are in ${copy}` : 'Settings: config.json COULD NOT BE SAVED ANYWHERE');
+    }
+  } catch {}
+  devices.forEach(d => d.stop && d.stop()); if (vmix) vmix.stop();
+  setTimeout(() => process.exit(0), 200);
+};
+process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);

@@ -1,0 +1,31 @@
+{
+  "title": "MOCK TEST 16",
+  "showName": "MOCK",
+  "httpPort": 3009,
+  "pollMs": 250,
+  "slowPollMs": 2000,
+  "timeoutMs": 3000,
+  "startArmed": false,
+  "allowFormat": true,
+  "vmix": { "host": "127.0.0.1", "port": 18099 },
+  "edl": { "fps": 29.97, "dropFrame": null, "folder": "mock-edl" },
+  "devices": [
+    { "id": "hd01", "name": "HD 01", "type": "hyperdeck", "host": "127.0.0.1", "port": 19901, "group": "Video", "vmixInput": 1 },
+    { "id": "hd02", "name": "HD 02", "type": "hyperdeck", "host": "127.0.0.1", "port": 19902, "group": "Video", "vmixInput": 2 },
+    { "id": "hd03", "name": "HD 03", "type": "hyperdeck", "host": "127.0.0.1", "port": 19903, "group": "Video", "vmixInput": 3 },
+    { "id": "hd04", "name": "HD 04", "type": "hyperdeck", "host": "127.0.0.1", "port": 19904, "group": "Video" },
+    { "id": "hd05", "name": "HD 05", "type": "hyperdeck", "host": "127.0.0.1", "port": 19905, "group": "Video" },
+    { "id": "hd06", "name": "HD 06", "type": "hyperdeck", "host": "127.0.0.1", "port": 19906, "group": "Video" },
+    { "id": "hd07", "name": "HD 07", "type": "hyperdeck", "host": "127.0.0.1", "port": 19907, "group": "Video" },
+    { "id": "hd08", "name": "HD 08", "type": "hyperdeck", "host": "127.0.0.1", "port": 19908, "group": "Video" },
+    { "id": "hd09", "name": "HD 09", "type": "hyperdeck", "host": "127.0.0.1", "port": 19909, "group": "Video" },
+    { "id": "hd10", "name": "HD 10", "type": "hyperdeck", "host": "127.0.0.1", "port": 19910, "group": "Video" },
+    { "id": "hd11", "name": "HD 11", "type": "hyperdeck", "host": "127.0.0.1", "port": 19911, "group": "Video" },
+    { "id": "hd12", "name": "HD 12", "type": "hyperdeck", "host": "127.0.0.1", "port": 19912, "group": "Video" },
+    { "id": "hd13", "name": "HD 13", "type": "hyperdeck", "host": "127.0.0.1", "port": 19913, "group": "Video" },
+    { "id": "hd14", "name": "HD 14", "type": "hyperdeck", "host": "127.0.0.1", "port": 19914, "group": "Video" },
+    { "id": "hd15", "name": "HD 15", "type": "hyperdeck", "host": "127.0.0.1", "port": 19915, "group": "Video" },
+    { "id": "hd16", "name": "HD 16", "type": "hyperdeck", "host": "127.0.0.1", "port": 19916, "group": "Video" },
+    { "id": "tascam", "name": "TASCAM", "type": "tascam", "host": "127.0.0.1", "port": 19923, "password": "DA-6400", "group": "Audio" }
+  ]
+}

@@ -1,0 +1,20 @@
+# The user's real settings: deck IPs and the TASCAM password
+config.json
+config.backup.json
+config.outside-edit.json
+config_unsaved.json
+*.tmp
+runtime-state.json
+
+# Show profiles and settings exports hold the device passwords
+profiles/
+settings-*.json
+
+# Generated logs
+edl/
+edl-demo/
+tools/mock-edl/
+tools/runtime-state.json
+*.log
+
+node_modules/

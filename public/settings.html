@@ -1,0 +1,792 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Record Settings</title>
+<style>
+  :root {
+    --bg: #0b0d10; --panel: #14171c; --panel-2: #1b1f26; --line: #262b33; --line-2: #333a45;
+    --text: #e8ebef; --muted: #8a93a0; --dim: #59616c;
+    --rec: #e5242f; --ok: #1fbf6a; --warn: #f5a300; --danger: #ff4d4d;
+    --mono: "JetBrains Mono", "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+    --sans: "Inter", "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 14px var(--sans); }
+  header { display: flex; align-items: center; gap: 14px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: #0e1115; position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
+  .title { font-weight: 800; letter-spacing: .14em; font-size: 15px; }
+  .title small { color: #8fb4ff; margin-left: 8px; }
+  .demo { font: 700 11px var(--mono); color: #140c00; background: var(--warn); padding: 3px 7px; border-radius: 3px; }
+  .spacer { flex: 1; }
+  .tabs { display: inline-flex; border: 1px solid var(--line-2); border-radius: 8px; overflow: hidden; }
+  .tabs a { font: 800 13px var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); text-decoration: none; padding: 10px 18px; background: var(--panel-2); }
+  .tabs a + a { border-left: 1px solid var(--line-2); }
+  .tabs a:hover { color: var(--text); }
+  .tabs a.on { background: var(--text); color: var(--bg); }
+  input, select { font: 600 13px var(--mono); background: var(--panel-2); color: var(--text); border: 1px solid var(--line-2); border-radius: 5px; padding: 7px 9px; min-width: 0; }
+  input:focus, select:focus { outline: 2px solid #4a6fa5; outline-offset: -1px; }
+  input:disabled, select:disabled { opacity: .45; cursor: not-allowed; }
+  input[type=checkbox] { width: 17px; height: 17px; accent-color: #4a7fd4; padding: 0; }
+  button { font: 700 12px var(--sans); letter-spacing: .08em; text-transform: uppercase; border: 1px solid var(--line-2); background: var(--panel-2); color: var(--text); padding: 9px 13px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+  button:hover:not(:disabled) { border-color: #4a5466; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  button.small { padding: 6px 9px; font-size: 11px; color: var(--muted); }
+  button.primary { background: #2c5aa0; border-color: #2c5aa0; color: #fff; }
+  button.danger { border-color: #6b2424; color: var(--danger); background: #1f1012; }
+  button.danger.solid { background: var(--danger); color: #fff; border-color: var(--danger); }
+
+  main { padding: 16px 20px 150px; display: grid; gap: 18px; grid-template-columns: repeat(auto-fill, minmax(min(460px, 100%), 1fr)); align-items: start; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  section.wide, .banners { grid-column: 1 / -1; }
+  section h2 { margin: 0; padding: 12px 14px; font: 800 12px var(--sans); letter-spacing: .16em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
+  section h2 .hint { text-transform: none; letter-spacing: 0; font-weight: 600; }
+  .form { padding: 12px 14px 14px; display: grid; grid-template-columns: minmax(130px, 180px) minmax(0, 1fr); gap: 9px 12px; align-items: center; }
+  .form > .lab { font: 700 10px var(--sans); letter-spacing: .14em; text-transform: uppercase; color: var(--dim); }
+  .form > .hint { grid-column: 2; margin-top: -4px; }
+  .ctl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+  .ctl input[type=text], .ctl input[type=number], .ctl input[type=password], .ctl select { width: 100%; max-width: 320px; }
+  .ctl input.short { max-width: 120px; }
+  .chk { display: flex; gap: 9px; align-items: center; font-size: 13px; color: var(--text); cursor: pointer; }
+  .hint { font-size: 12px; color: var(--dim); line-height: 1.45; }
+  .hint b { color: var(--muted); }
+  .bad { border-color: var(--danger) !important; background: #241214 !important; }
+  .banners { display: grid; gap: 8px; }
+  .banners:empty { display: none; }
+  .banner { padding: 10px 14px; border-radius: 8px; font-size: 13px; line-height: 1.45; border: 1px solid; }
+  .banner.info { background: #0f1a2a; border-color: #2c4a75; color: #b9d0f0; }
+  .banner.warn { background: #2a1a08; border-color: var(--warn); color: var(--warn); }
+  .banner.demo { background: #2a2208; border-color: #6b5a12; color: #f0d77a; }
+  .banner code { font: 12px var(--mono); }
+
+  .dev { width: 100%; border-collapse: collapse; }
+  .dev th { text-align: left; font: 700 10px var(--sans); letter-spacing: .14em; text-transform: uppercase; color: var(--dim); padding: 8px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .dev td { padding: 5px 6px; border-bottom: 1px solid #1c2027; vertical-align: middle; }
+  .dev td input, .dev td select { width: 100%; padding: 6px 7px; font-size: 12.5px; }
+  .dev td select[data-f=type] { min-width: 158px; }
+  .dev td input[data-f=port] { min-width: 84px; }
+  .dev td input[data-f=group] { min-width: 78px; }
+  .dev td input[data-f=driveId] { min-width: 52px; font-family: var(--mono); text-align: center; }
+  .hint.preview { font-family: var(--mono); font-size: 11.5px; }
+  .hint.preview.bad { color: var(--bad, #ff5d5d); }
+  .dev td input.lbl { text-transform: uppercase; font-family: var(--sans); font-weight: 700; letter-spacing: .03em; }
+  .dev td input.lbl::placeholder { text-transform: none; font-weight: 600; }
+  .dev tr.drow:hover td { background: #161a21; }
+  .dev tr.sub td { background: #101318; padding: 8px 10px 10px 50px; }
+  .dev .id { font: 600 10px var(--mono); color: var(--dim); display: block; margin-top: 3px; }
+  .ord { display: flex; flex-direction: column; gap: 2px; }
+  .ord button { padding: 1px 7px; font-size: 9px; line-height: 1.3; }
+  td.st { font: 600 11.5px var(--mono); color: var(--muted); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--dim); margin-right: 6px; vertical-align: 0; }
+  .dot.on { background: var(--ok); } .dot.off { background: var(--warn); } .dot.rec { background: var(--rec); box-shadow: 0 0 6px var(--rec); }
+  .acts { display: flex; gap: 6px; white-space: nowrap; }
+  .fields { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+  .fields label { display: flex; align-items: center; gap: 8px; font: 700 10px var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
+  .fields input, .fields select { width: 130px; padding: 6px 7px; font-size: 12.5px; }
+  .fields input.wide { width: 300px; max-width: 60vw; }
+  .result { font: 12.5px var(--mono); line-height: 1.5; }
+  .fields + .result:not(:empty) { margin-top: 8px; }
+  .result.ok { color: #6fe0a2; } .result.bad { color: var(--danger); } .result.warn { color: var(--warn); } .result.run { color: var(--muted); }
+  .adds { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); flex-wrap: wrap; align-items: center; }
+  .plist { display: grid; }
+  .plist .p { display: flex; gap: 10px; align-items: center; padding: 8px 14px; border-bottom: 1px solid #1c2027; }
+  .plist .p b { font-weight: 700; word-break: break-all; }
+  .plist .p .hint { margin-right: auto; }
+  .pad { padding: 10px 14px 14px; }
+
+  .savebar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; background: #0e1115; border-top: 1px solid var(--line-2); padding: 10px 20px; display: grid; gap: 8px; }
+  .savebar.dirty { border-top: 2px solid var(--warn); }
+  .sbrow { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  #dirtyMsg { font: 700 12px var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
+  .savebar.dirty #dirtyMsg { color: var(--warn); }
+  #save { min-width: 120px; }
+  #problems { display: grid; gap: 3px; max-height: 110px; overflow: auto; }
+  #problems:empty, #result:empty { display: none; }
+  #problems a { color: #ff9a9a; font-size: 12.5px; text-decoration: none; cursor: pointer; }
+  #problems a:hover { text-decoration: underline; }
+  #result { font-size: 12.5px; line-height: 1.5; color: var(--muted); max-height: 130px; overflow: auto; display: flex; gap: 10px; align-items: flex-start; }
+  #result .ok { color: #6fe0a2; font-weight: 700; } #result .warn { color: var(--warn); font-weight: 700; }
+  #result ul { margin: 2px 0 0; padding-left: 18px; }
+  #result button { margin-left: auto; }
+
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line-2); border-radius: 12px; padding: 0; width: min(680px, calc(100vw - 32px)); max-height: calc(100vh - 40px); }
+  dialog::backdrop { background: rgba(0,0,0,.7); }
+  dialog h3 { margin: 0; padding: 16px 18px; font: 800 14px var(--sans); letter-spacing: .1em; text-transform: uppercase; border-bottom: 1px solid var(--line); }
+  dialog h3.warn { color: var(--warn); background: #2a1a08; }
+  .dbody { padding: 14px 18px; display: grid; gap: 12px; overflow: auto; max-height: calc(100vh - 200px); font-size: 13px; line-height: 1.5; }
+  .dbody ul { margin: 4px 0 0; padding-left: 20px; display: grid; gap: 4px; }
+  .dbody h4 { margin: 0; font: 800 11px var(--sans); letter-spacing: .14em; text-transform: uppercase; color: var(--dim); }
+  .askbox { background: #2a1a08; border: 1px solid #5a3a0a; color: #ffd28a; padding: 10px 12px; border-radius: 6px; }
+  .dfoot { display: flex; gap: 10px; justify-content: flex-end; padding: 12px 18px; border-top: 1px solid var(--line); align-items: center; }
+  .pinin { width: 170px; font-size: 18px; letter-spacing: .3em; text-align: center; }
+  .err { color: var(--danger); font-size: 12.5px; min-height: 1em; }
+  .lockwrap { position: fixed; inset: 64px 0 0 0; display: grid; place-items: center; padding: 20px; }
+  .lockbox { background: var(--panel); border: 1px solid var(--line-2); border-radius: 12px; padding: 22px 24px; display: grid; gap: 12px; justify-items: start; width: min(420px, 100%); }
+  .lockbox h3 { margin: 0; font: 800 14px var(--sans); letter-spacing: .12em; text-transform: uppercase; }
+  [hidden] { display: none !important; }
+
+  @media (max-width: 700px) {
+    header, main { padding-left: 12px; padding-right: 12px; } .tabs a { padding: 8px 12px; font-size: 12px; }
+    .form { grid-template-columns: 1fr; } .form > .hint { grid-column: 1; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="title">RECORD <small>SETTINGS</small></div>
+  <nav class="tabs"><a href="/">Monitor</a><a href="/control">Control</a><a class="on" href="/settings">Settings</a></nav>
+  <div class="demo" id="demo" hidden>DEMO</div>
+  <div class="spacer"></div>
+  <button class="small" id="lockBtn" hidden title="Lock the Settings page on this browser">Lock</button>
+</header>
+
+<main id="main" hidden>
+  <div class="banners" id="banners"></div>
+  <section class="wide">
+    <h2>Devices <span class="hint" id="devCount"></span></h2>
+    <div style="overflow-x:auto">
+      <table class="dev">
+        <thead><tr><th style="width:36px"></th><th style="min-width:150px">Name</th><th style="width:150px">Type</th><th style="min-width:140px">IP address</th><th style="width:86px">Port</th><th style="width:110px">Group</th><th style="width:64px" title="Used in this deck's drive names, e.g. DCK01_LOAD2">Drive</th><th style="min-width:140px">Source label</th><th style="width:170px">vMix input</th><th>Status</th><th style="width:1%"></th></tr></thead>
+        <tbody id="devs"></tbody>
+      </table>
+    </div>
+    <div class="adds"><span class="hint">Add</span><button data-add="hyperdeck">+ HyperDeck</button><button data-add="tascam">+ TASCAM</button><button data-add="reaper">+ REAPER</button><span class="hint">Changes here connect, reconnect or remove devices when you press Save. Names, labels and vMix inputs can also be changed on the Control page.</span></div>
+    <datalist id="groupList"></datalist>
+  </section>
+  <section><h2>Show</h2><div class="form" id="fShow"></div></section>
+  <section><h2>Switcher</h2><div class="form" id="fSwitch"></div></section>
+  <section><h2>Drive names</h2><div class="form" id="fDrives"></div></section>
+  <section><h2>Alarms</h2><div class="form" id="fAlarms"></div></section>
+  <section><h2>Advanced</h2><div class="form" id="fAdv"></div></section>
+  <section><h2>PIN</h2><div class="pad" id="fPin"></div></section>
+  <section><h2>Show profiles</h2>
+    <div class="plist" id="plist"></div>
+    <div class="adds"><button id="pSave">Save page as profile…</button><button id="pExport">Export settings</button><button id="pImport">Import…</button><input type="file" id="pFile" accept=".json,application/json" hidden></div>
+    <div class="pad hint" id="pHint"></div>
+  </section>
+</main>
+
+<div class="lockwrap" id="locked" hidden>
+  <div class="lockbox">
+    <h3>Settings are locked</h3>
+    <div class="hint">Enter the settings PIN. The unlock lasts 12 hours on this browser.</div>
+    <input id="lockPin" class="pinin" type="password" inputmode="numeric" autocomplete="off" maxlength="8" aria-label="PIN">
+    <div class="err" id="lockErr"></div>
+    <button class="primary" id="lockGo">Unlock</button>
+  </div>
+</div>
+
+<div class="savebar" id="savebar" hidden>
+  <div id="result"></div>
+  <div id="problems"></div>
+  <div class="sbrow">
+    <span id="dirtyMsg">No changes</span>
+    <span class="spacer"></span>
+    <button id="discard" disabled>Discard changes</button>
+    <button class="primary" id="save" disabled>Save</button>
+  </div>
+</div>
+
+<dialog id="dConfirm">
+  <h3 class="warn" id="cTitle">Check before saving</h3>
+  <div class="dbody" id="cBody"></div>
+  <div class="dfoot"><button id="cCancel">Cancel</button><button class="primary" id="cGo">Save</button></div>
+</dialog>
+<dialog id="dConflict">
+  <h3 class="warn">Changed on another screen</h3>
+  <div class="dbody" id="xBody"></div>
+  <div class="dfoot"><button id="xCancel">Cancel</button><button id="xTheirs">Keep theirs</button><button class="primary" id="xMine">Use mine</button></div>
+</dialog>
+<dialog id="dMsg">
+  <h3 id="mTitle"></h3>
+  <div class="dbody" id="mBody"></div>
+  <div class="dfoot"><button class="primary" id="mOk">OK</button></div>
+</dialog>
+<dialog id="dPin">
+  <h3>Settings PIN</h3>
+  <div class="dbody">
+    <div class="hint">4 to 8 digits. The Settings page and the Format button will ask for it.</div>
+    <label class="chk">PIN <input id="pin1" class="pinin" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8"></label>
+    <label class="chk">Again <input id="pin2" class="pinin" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8"></label>
+    <div class="err" id="pinErr"></div>
+  </div>
+  <div class="dfoot"><button id="pinCancel">Cancel</button><button class="primary" id="pinGo">Set PIN</button></div>
+</dialog>
+<dialog id="dProf">
+  <h3>Save as profile</h3>
+  <div class="dbody">
+    <div class="hint">Saves the settings as they are on this page (including unsaved changes) as a profile file. It doesn't change the running settings.</div>
+    <label class="chk">Name <input id="profName" type="text" maxlength="40" style="width:260px"></label>
+    <div class="hint" id="profSafe"></div>
+    <div class="err" id="profErr"></div>
+  </div>
+  <div class="dfoot"><button id="profCancel">Cancel</button><button class="primary" id="profGo">Save profile</button></div>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const clone = o => JSON.parse(JSON.stringify(o));
+const safe = (s, max = 64) => String(s || '').replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, max);
+const post = (url, body) => fetch(url, { method: 'POST', body: JSON.stringify(body) }).then(async r => Object.assign({ status: r.status }, await r.json().catch(() => ({}))));
+const getK = (o, k) => k.split('.').reduce((x, s) => x == null ? x : x[s], o);
+const setK = (o, k, v) => { const p = k.split('.'); let x = o; for (const s of p.slice(0, -1)) x = x[s] ||= {}; x[p[p.length - 1]] = v; };
+const validHost = h => typeof h === 'string' && (/^[\d.]+$/.test(h)
+  ? /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h) && h.split('.').every(n => +n <= 255)
+  : h.length <= 253 && /^[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*$/.test(h));
+const anyDialog = () => [...document.querySelectorAll('dialog')].some(d => d.open);
+
+let S = null;            // live snapshot from the server, 4×/s
+let info = null;         // the Settings page's data (settings, profiles, …)
+let base = null;         // settings as last loaded or saved
+let form = null;         // settings as on this page
+let errors = [];         // problems the server found at the last save
+let swHost = '';         // the vMix address, kept while the switcher is set to none
+const open = new Set(), tests = {};
+
+// ---------- form fields ----------
+const F = {
+  show: [
+    { k: 'title', label: 'Title', type: 'text', max: 60, hint: 'Shown at the top of the monitor page.' },
+    { k: 'showName', label: 'Show name', type: 'text', max: 40, hint: 'Used in clip names and EDL file names. Also editable at the top of the Control page.' },
+    { k: 'edl.fps', label: 'Frame rate', type: 'fps', edl: true },
+    { k: 'edl.dropFrame', label: 'Drop frame', type: 'df', edl: true, hint: "Auto follows the decks' timecode (a ; means drop frame)." },
+    { k: 'edl.folder', label: 'EDL folder', type: 'text', max: 260, edl: true, hint: () => `A folder name next to config.json, or a full path. Now: <b>${esc(info.edlDir)}</b>${info.demo ? ' (demo logs always go to edl-demo)' : ''}` },
+    { k: 'edl.splitAt999', label: '999-cut parts', type: 'bool', edl: true, text: 'Split the .edl into 999-cut parts', hint: 'Off: one .edl for the whole show. On: _part01, _part02 … for an NLE that refuses event numbers past 999.' },
+    { k: 'edl.recordStart', label: 'Timeline start', type: 'tc', edl: true, placeholder: 'follows line timecode', hint: 'Empty: record timecode follows line timecode, and carries on past midnight as 24:00:00:00. Or a start such as 01:00:00:00.' },
+  ],
+  alarms: [
+    { k: 'warnings.lowRemainingMinutes', label: 'Low media', type: 'num', unit: 'minutes left' },
+    { k: 'warnings.criticalRemainingMinutes', label: 'Critical media', type: 'num', unit: 'minutes left' },
+    { k: 'warnings.staleTimecodeSeconds', label: 'Timecode stalled', type: 'num', unit: 'seconds', hint: 'A recording deck whose timecode stops for this long shows TC NOT ADVANCING.' },
+    { k: 'startArmed', label: 'Start armed', type: 'bool', text: 'Armed when the server starts' },
+  ],
+  drives: [
+    { k: 'drives.exfat', label: 'exFAT', type: 'text', max: 60, preview: 'exFAT' },
+    { k: 'drives.hfs', label: 'HFS+', type: 'text', max: 60, preview: 'HFS+',
+      hint: 'The Format dialog names each drive from these, and switches template with the filesystem. Tokens: <b>{drive}</b> the deck\'s drive ID (Drive column above) · <b>{load}</b> the load, 1 to 9, set in the Format dialog · <b>{slot}</b> the card slot number, or USB · <b>{show}</b> the show name · <b>{date}</b> YYMMDD. Letters, numbers, _ and - only. exFAT allows 11 characters, HFS+ 27.' },
+  ],
+  adv: [
+    { k: 'pollMs', label: 'Poll interval', type: 'num', unit: 'ms', hint: 'How often transport and timecode are read. Default 250.' },
+    { k: 'slowPollMs', label: 'Slow poll', type: 'num', unit: 'ms', hint: 'TASCAM media and REAPER disk space. Default 5000.' },
+    { k: 'timeoutMs', label: 'Timeout', type: 'num', unit: 'ms', hint: 'No reply for this long counts as offline. Default 4000.' },
+    { k: 'httpPort', label: 'HTTP port', type: 'num', hint: () => `Takes effect the next time the server starts. The pages are on port ${info.listenPort} now.` },
+    { k: 'allowFormat', label: 'Allow format', type: 'bool', text: 'The Format button can erase media', hint: 'Off: Format is refused, even with the PIN.' },
+  ],
+};
+const edlLocked = () => !!(S && S.edl && S.edl.active);
+function fieldHtml(f) {
+  const v = getK(form, f.k), lock = f.edl && edlLocked() ? ' disabled' : '', attrs = `data-k="${f.k}"${f.edl ? ' data-edl="1"' : ''}${lock}`;
+  let input = '';
+  if (f.type === 'text') input = `<input type="text" ${attrs} data-t="str" maxlength="${f.max}" value="${esc(v)}">`;
+  else if (f.type === 'tc') input = `<input type="text" class="short" ${attrs} data-t="tc" maxlength="11" placeholder="${esc(f.placeholder)}" value="${esc(v ?? '')}" style="max-width:200px">`;
+  else if (f.type === 'num') input = `<input type="number" class="short" ${attrs} data-t="num" value="${esc(v ?? '')}">`;
+  else if (f.type === 'bool') input = `<label class="chk"><input type="checkbox" ${attrs} data-t="bool"${v ? ' checked' : ''}> ${esc(f.text)}</label>`;
+  else if (f.type === 'fps') input = `<select ${attrs} data-t="fps" style="max-width:140px">${info.fpsList.map(x => `<option value="${x}"${x === v ? ' selected' : ''}>${x}</option>`).join('')}${info.fpsList.includes(v) ? '' : `<option selected>${esc(v)}</option>`}</select>`;
+  else if (f.type === 'df') input = `<select ${attrs} data-t="df" style="max-width:140px">${[['auto', null], ['on', true], ['off', false]].map(([t, x]) => `<option value="${t}"${x === v ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
+  const hint = typeof f.hint === 'function' ? f.hint() : f.hint ? (f.k.startsWith('drives.') ? f.hint : esc(f.hint)) : '';
+  return `<span class="lab">${esc(f.label)}</span><div class="ctl">${input}${f.unit ? `<span class="hint">${esc(f.unit)}</span>` : ''}</div>${f.preview ? `<div class="hint preview" data-preview="${f.preview}"></div>` : ''}${hint ? `<div class="hint">${hint}</div>` : ''}`;
+}
+function readVal(el) {
+  const t = el.dataset.t, v = el.value;
+  if (t === 'bool') return el.checked;
+  if (t === 'num') return v.trim() === '' ? null : Number(v);
+  if (t === 'tc') return v.trim() || null;
+  if (t === 'fps') return Number(v);
+  if (t === 'df') return { auto: null, on: true, off: false }[v];
+  if (t === 'vmix') return +v || null;
+  if (t === 'label') return v.toUpperCase();
+  return v;
+}
+
+// ---------- devices ----------
+const typeOf = t => (info.types[t] || { label: t, fields: {}, port: '', group: '' });
+function vmixOptions(cur) {
+  const ins = (S && S.vmix && S.vmix.inputs) || [];
+  const max = Math.max(20, cur || 0, ...ins.map(i => i.n));
+  const titles = Object.fromEntries(ins.map(i => [i.n, i.title]));
+  let h = '<option value="0">— none —</option>';
+  for (let n = 1; n <= max; n++) h += `<option value="${n}">${n}${titles[n] ? ' · ' + esc(titles[n]) : ''}</option>`;
+  return h;
+}
+function typeFields(d) {
+  const at = f => `data-id="${esc(d.id)}" data-f="${f}"`;
+  const pw = f => `<span class="ctl" style="gap:4px"><input type="password" ${at(f)} data-t="str" maxlength="64" value="${esc(d[f] ?? '')}" autocomplete="off"><button class="small" data-act="reveal" data-for="${f}">Show</button></span>`;
+  if (d.type === 'tascam') return `<div class="fields"><label>Password ${pw('password')}</label><span class="hint">The DA-6400's telnet password (default DA-6400).</span></div>`;
+  if (d.type === 'reaper') return `<div class="fields">
+    <label>Username <input ${at('username')} data-t="str" maxlength="64" value="${esc(d.username ?? '')}" autocomplete="off"></label>
+    <label>Password ${pw('password')}</label>
+    <label>Record path <input class="wide" ${at('recordPath')} data-t="str" maxlength="260" value="${esc(d.recordPath ?? '')}" placeholder="e.g. D:\\REAPER Media"></label>
+    <label>Channels <input type="number" ${at('channels')} data-t="num" value="${esc(d.channels ?? '')}" style="width:80px"></label>
+    <label>Sample rate <select ${at('sampleRate')} data-t="num" style="width:110px">${info.sampleRates.map(x => `<option value="${x}"${x === d.sampleRate ? ' selected' : ''}>${x}</option>`).join('')}</select></label>
+    <label>Bit depth <select ${at('bitDepth')} data-t="num" style="width:80px">${[16, 24, 32].map(x => `<option value="${x}"${x === d.bitDepth ? ' selected' : ''}>${x}</option>`).join('')}</select></label>
+    <label>Timecode fps <input type="number" ${at('fps')} data-t="num" value="${esc(d.fps ?? '')}" style="width:80px"></label>
+  </div><div class="hint" style="margin-top:6px">The record path is read from this PC, for disk space; channels, rate and depth turn that into recording time.</div>`;
+  return '';
+}
+function devRows() {
+  const n = form.devices.length;
+  return form.devices.map((d, i) => {
+    const T = typeOf(d.type), more = Object.keys(T.fields || {}).length > 0, at = f => `data-id="${esc(d.id)}" data-f="${f}"`;
+    const showSub = open.has(d.id) || tests[d.id];
+    return `<tr class="drow" data-id="${esc(d.id)}">
+      <td><div class="ord"><button class="small" data-act="up"${i ? '' : ' disabled'} title="Move up" aria-label="Move ${esc(d.name)} up">▲</button><button class="small" data-act="down"${i < n - 1 ? '' : ' disabled'} title="Move down" aria-label="Move ${esc(d.name)} down">▼</button></div></td>
+      <td><input ${at('name')} data-t="str" maxlength="24" value="${esc(d.name)}" aria-label="Name"><span class="id">ID ${esc(d.id)}</span></td>
+      <td><select ${at('type')} aria-label="Type">${Object.entries(info.types).map(([k, t]) => `<option value="${k}"${k === d.type ? ' selected' : ''}>${esc(t.label)}</option>`).join('')}${info.types[d.type] ? '' : `<option selected value="${esc(d.type)}">${esc(d.type)} (unknown)</option>`}</select></td>
+      <td><input ${at('host')} data-t="str" maxlength="253" value="${esc(d.host)}" placeholder="192.168.10.101" aria-label="IP address"></td>
+      <td><input type="number" ${at('port')} data-t="num" value="${esc(d.port ?? '')}" aria-label="Port"></td>
+      <td><input ${at('group')} data-t="str" maxlength="24" list="groupList" value="${esc(d.group)}" aria-label="Group"></td>
+      <td>${d.type === 'hyperdeck' ? `<input ${at('driveId')} data-t="str" maxlength="4" value="${esc(d.driveId ?? '')}" aria-label="Drive ID" title="Drive ID: used in this deck's drive names, e.g. DCK${esc(d.driveId || '01')}_LOAD2">` : '<span class="hint" style="padding-left:10px">—</span>'}</td>
+      <td><input class="lbl" ${at('label')} data-t="label" maxlength="32" value="${esc(d.label)}" placeholder="from vMix" aria-label="Source label"></td>
+      <td><select class="vsel" ${at('vmixInput')} data-t="vmix" aria-label="vMix input"></select></td>
+      <td class="st" data-st></td>
+      <td><div class="acts">${more ? `<button class="small" data-act="more">${open.has(d.id) ? 'Less' : 'More'}</button>` : ''}<button class="small" data-act="test" title="Read-only check: never records, stops or formats">Test</button><button class="small danger" data-act="rm" title="Remove ${esc(d.name)}" aria-label="Remove ${esc(d.name)}">✕</button></div></td>
+    </tr>
+    <tr class="sub" data-sub="${esc(d.id)}"${showSub ? '' : ' hidden'}><td colspan="11">${open.has(d.id) ? typeFields(d) : ''}<div class="result ${tests[d.id] ? tests[d.id].cls : ''}" data-res>${tests[d.id] ? esc(tests[d.id].text) : ''}</div></td></tr>`;
+  }).join('') || `<tr><td colspan="11" class="hint" style="padding:16px">No devices yet. Add them with the buttons below, then press Save.</td></tr>`;
+}
+let vmixKey = '';
+function renderDevices() {
+  $('devs').innerHTML = devRows();
+  vmixKey = '';
+  updateVmixSelects();
+  updateStatus();
+  const groups = [...new Set(['Video', 'Audio', ...form.devices.map(d => d.group).filter(Boolean)])];
+  $('groupList').innerHTML = groups.map(g => `<option value="${esc(g)}">`).join('');
+  $('devCount').textContent = `${form.devices.length} device${form.devices.length === 1 ? '' : 's'}`;
+  markErrors();
+}
+function updateVmixSelects() {
+  const key = JSON.stringify((S && S.vmix && S.vmix.inputs) || []);
+  let skipped = false;
+  for (const sel of document.querySelectorAll('select.vsel')) {
+    const d = form.devices.find(x => x.id === sel.dataset.id); if (!d) continue;
+    if (document.activeElement === sel) { skipped = true; continue; } // never rebuild a list someone is choosing from
+    if (key !== vmixKey || !sel.options.length) sel.innerHTML = vmixOptions(d.vmixInput);
+    sel.value = String(d.vmixInput || 0);
+  }
+  if (!skipped) vmixKey = key;
+}
+function statusOf(d) {
+  const saved = base.devices.find(x => x.id === d.id);
+  if (!saved) return ['', 'not saved yet: connects when you press Save'];
+  const live = S && S.devices.find(x => x.id === d.id);
+  if (!live) return ['', info.types[d.type] ? 'starting…' : 'not running (unknown type)'];
+  const pending = ['type', 'host', 'port'].some(k => String(saved[k]) !== String(d[k])) ? ' · reconnects on Save' : '';
+  if (!live.online) return ['off', `${live.error || 'offline'}${pending}`];
+  return [live.recording ? 'rec' : 'on', `${live.stateLabel}${live.model ? ' · ' + live.model : ''}${live.firmware ? ' ' + live.firmware : ''}${pending}`];
+}
+function updateStatus() {
+  if (!form) return;
+  for (const td of document.querySelectorAll('td[data-st]')) {
+    const d = form.devices.find(x => x.id === td.closest('tr').dataset.id); if (!d) continue;
+    const [cls, text] = statusOf(d), html = `<span class="dot ${cls}"></span>${esc(text)}`;
+    if (td.innerHTML !== html) { td.innerHTML = html; td.title = text; }
+  }
+}
+function nextId(type) {
+  const used = new Set([...form.devices, ...base.devices].map(d => d.id));
+  if (type === 'hyperdeck') { let n = 1; while (used.has('hd' + String(n).padStart(2, '0'))) n++; return ['hd' + String(n).padStart(2, '0'), `HD ${String(n).padStart(2, '0')}`]; }
+  const word = type === 'tascam' ? 'TASCAM' : 'REAPER';
+  let n = 1; while (used.has(type + (n > 1 ? n : ''))) n++;
+  return [type + (n > 1 ? n : ''), word + (n > 1 ? ' ' + n : '')];
+}
+// a new HyperDeck's drive ID: the number in its ID (hd17 → 17) if no other deck has it, else the next free number
+function nextDriveId(id) {
+  const used = new Set(form.devices.filter(d => d.type === 'hyperdeck' && d.driveId).map(d => String(d.driveId).toLowerCase()));
+  const m = String(id).match(/(\d+)(?!.*\d)/), own = m ? m[1].padStart(2, '0') : '';
+  if (own && !used.has(own)) return own;
+  let n = 1; while (used.has(String(n).padStart(2, '0'))) n++;
+  return String(n).padStart(2, '0');
+}
+function addDevice(type) {
+  const T = typeOf(type), [id, name] = nextId(type);
+  form.devices.push(Object.assign({ id, name, type, host: '', port: T.port, group: T.group }, type === 'hyperdeck' ? { driveId: nextDriveId(id) } : {}, { label: '', vmixInput: null }, clone(T.fields)));
+  if (Object.keys(T.fields).length) open.add(id);
+  renderDevices(); dirtyUpdate();
+  const el = document.querySelector(`[data-id="${CSS.escape(id)}"][data-f="host"]`); if (el) el.focus();
+}
+function changeType(d, type) {
+  const was = typeOf(d.type), T = typeOf(type);
+  for (const k of Object.keys(was.fields || {})) delete d[k];
+  Object.assign(d, clone(T.fields));
+  if (d.port === was.port || d.port == null) d.port = T.port;
+  if (d.group === was.group || !d.group) d.group = T.group;
+  if (type === 'hyperdeck') d.driveId = d.driveId || nextDriveId(d.id); else delete d.driveId;
+  d.type = type;
+  if (Object.keys(T.fields).length) open.add(d.id); else open.delete(d.id);
+  renderDevices();
+}
+$('devs').addEventListener('click', async e => {
+  const btn = e.target.closest('[data-act]'); if (!btn) return;
+  const id = btn.closest('tr').dataset.id || btn.closest('tr').dataset.sub, i = form.devices.findIndex(x => x.id === id), d = form.devices[i];
+  if (!d) return;
+  const act = btn.dataset.act;
+  if (act === 'up' || act === 'down') {
+    const j = act === 'up' ? i - 1 : i + 1; if (j < 0 || j >= form.devices.length) return;
+    [form.devices[i], form.devices[j]] = [form.devices[j], form.devices[i]];
+    renderDevices(); dirtyUpdate();
+    const b = document.querySelector(`tr.drow[data-id="${CSS.escape(id)}"] [data-act="${act}"]`); if (b && !b.disabled) b.focus();
+  } else if (act === 'more') {
+    open.has(id) ? open.delete(id) : open.add(id); renderDevices();
+  } else if (act === 'reveal') {
+    const inp = btn.parentElement.querySelector('input'); inp.type = inp.type === 'password' ? 'text' : 'password'; btn.textContent = inp.type === 'password' ? 'Show' : 'Hide';
+  } else if (act === 'rm') {
+    form.devices.splice(i, 1); open.delete(id); delete tests[id];
+    renderDevices(); dirtyUpdate();
+  } else if (act === 'test') {
+    tests[id] = { cls: 'run', text: `Testing ${d.host}:${d.port}…` }; showTest(id);
+    const r = await post('/api/settings/test', { device: d });
+    if (r.status === 401) return showLocked();
+    tests[id] = { cls: r.ok === true ? 'ok' : r.ok ? 'warn' : 'bad', text: `${r.ok === true ? 'OK: ' : r.ok ? 'CHECK: ' : 'FAILED: '}${r.text || r.error || 'no answer from the monitor'}` };
+    showTest(id);
+  }
+});
+function showTest(id) {
+  const sub = document.querySelector(`tr[data-sub="${CSS.escape(id)}"]`); if (!sub) return;
+  sub.hidden = false;
+  const res = sub.querySelector('[data-res]'); res.className = 'result ' + tests[id].cls; res.textContent = tests[id].text;
+}
+document.querySelector('.adds').addEventListener('click', e => { const b = e.target.closest('[data-add]'); if (b) addDevice(b.dataset.add); });
+
+// ---------- switcher ----------
+function renderSwitch() {
+  const on = !!form.vmix.host || swType === 'vmix';
+  $('fSwitch').innerHTML = `
+    <span class="lab">Type</span><div class="ctl"><select id="swType" style="max-width:200px"><option value="vmix"${on ? ' selected' : ''}>vMix</option><option value="none"${on ? '' : ' selected'}>None (no EDL)</option></select></div>
+    <div class="hint">The EDL follows this switcher's program output. TSL and ATEM are coming in a later version.${info.demo ? ' In demo mode vMix is always simulated.' : ''}</div>
+    <span class="lab">IP address</span><div class="ctl"><input type="text" data-k="vmix.host" data-t="str" maxlength="253" value="${esc(form.vmix.host)}" placeholder="192.168.10.50"${on ? '' : ' disabled'}></div>
+    <span class="lab">Port</span><div class="ctl"><input type="number" class="short" data-k="vmix.port" data-t="num" value="${esc(form.vmix.port ?? '')}"${on ? '' : ' disabled'}><button class="small" id="swTest"${on ? '' : ' disabled'} title="Read-only check">Test</button></div>
+    <div class="hint">vMix's TCP API is port 8099.</div>
+    <span class="lab"></span><div class="result ${swResult ? swResult.cls : ''}" id="swRes">${swResult ? esc(swResult.text) : ''}</div>`;
+  $('swType').onchange = e => {
+    swType = e.target.value;
+    if (swType === 'none') { swHost = form.vmix.host || swHost; form.vmix.host = ''; } else form.vmix.host = form.vmix.host || swHost;
+    renderSwitch(); dirtyUpdate();
+  };
+  $('swTest').onclick = async () => {
+    swResult = { cls: 'run', text: `Testing ${form.vmix.host}:${form.vmix.port}…` }; $('swRes').className = 'result run'; $('swRes').textContent = swResult.text;
+    const r = await post('/api/settings/test', { vmix: form.vmix });
+    if (r.status === 401) return showLocked();
+    swResult = { cls: r.ok === true ? 'ok' : r.ok ? 'warn' : 'bad', text: `${r.ok === true ? 'OK: ' : r.ok ? 'CHECK: ' : 'FAILED: '}${r.text || r.error || 'no answer'}` };
+    $('swRes').className = 'result ' + swResult.cls; $('swRes').textContent = swResult.text;
+  };
+}
+let swType = 'vmix', swResult = null;
+const swDefault = () => form.vmix.host || (info && info.setup) ? 'vmix' : 'none'; // a fresh install starts on vMix
+
+// ---------- PIN and profiles ----------
+function renderPin() {
+  $('fPin').innerHTML = info.pinSet
+    ? `<div class="hint" style="margin-bottom:10px"><b style="color:var(--ok)">PIN on.</b> This page and the Format button ask for it. An unlock lasts 12 hours on that browser.</div>
+       <div class="ctl"><button id="pinChange">Change PIN…</button><button id="pinOff" class="danger">Turn PIN off</button><button id="pinLock">Lock now</button></div>`
+    : `<div class="hint" style="margin-bottom:10px"><b>No PIN.</b> Anyone who can open these pages can change settings, see device passwords, and format media.</div>
+       <div class="ctl"><button id="pinChange">Set a PIN…</button></div>`;
+  $('fPin').insertAdjacentHTML('beforeend', `<div class="hint" style="margin-top:10px">Record, Stop, Name clips and the monitor never ask for it. Forgotten PIN: stop the server, delete the "pin" line in config.json, and start it again. The pages are plain HTTP, so the PIN keeps the crew out of Settings but isn't protection against someone determined on the network.${info.demo ? ' Demo mode: the PIN lasts until the demo stops.' : ''}</div>`);
+  $('pinChange').onclick = () => { $('pin1').value = $('pin2').value = ''; $('pinErr').textContent = ''; $('dPin').showModal(); $('pin1').focus(); };
+  if ($('pinOff')) $('pinOff').onclick = async () => {
+    if (!confirm('Turn the PIN off? Anyone who can open these pages will be able to change settings and format media.')) return;
+    const r = await post('/api/pin', { pin: '' });
+    if (r.status === 401) return showLocked();
+    info.pinSet = false; renderPin(); result(r.saved === false ? 'warn' : 'ok', r.saved === false ? `PIN turned off, but config.json couldn't be saved: ${r.saveError}` : 'PIN turned off.');
+  };
+  if ($('pinLock')) $('pinLock').onclick = lockNow;
+}
+$('pinCancel').onclick = () => $('dPin').close();
+$('pinGo').onclick = async () => {
+  const a = $('pin1').value, b = $('pin2').value;
+  if (!/^\d{4,8}$/.test(a)) return $('pinErr').textContent = 'The PIN must be 4 to 8 digits.';
+  if (a !== b) return $('pinErr').textContent = "The two PINs don't match.";
+  const r = await post('/api/pin', { pin: a });
+  if (r.status === 401) { $('dPin').close(); return showLocked(); }
+  if (!r.ok) return $('pinErr').textContent = r.error || 'Not set';
+  $('dPin').close(); info.pinSet = true; renderPin();
+  result(r.saved === false ? 'warn' : 'ok', r.saved === false ? `PIN set, but config.json couldn't be saved: ${r.saveError}` : 'PIN set. This browser stays unlocked for 12 hours.');
+};
+['pin1', 'pin2'].forEach(id => $(id).onkeydown = e => { if (e.key === 'Enter') $('pinGo').onclick(); });
+async function lockNow() { await post('/api/lock', {}); showLocked(); }
+$('lockBtn').onclick = lockNow;
+
+function renderProfiles() {
+  const ps = info.profiles || [];
+  $('plist').innerHTML = ps.map(p => `<div class="p"><b>${esc(p.name)}</b><span class="hint">${p.devices == null ? "can't be read" : p.devices + ' device' + (p.devices === 1 ? '' : 's')} · ${new Date(p.mtime).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span><button class="small" data-load="${esc(p.name)}">Load</button><button class="small danger" data-del="${esc(p.name)}">Delete</button></div>`).join('')
+    || '<div class="p hint">No profiles saved yet.</div>';
+  $('pHint').innerHTML = `<b>Load</b> and <b>Import</b> fill in this page: nothing changes until you press Save, and the same checks apply. A profile holds everything except the PIN. Profiles are kept in <b>${esc(info.profilesDir)}</b>. <b>Exported files include the device passwords</b>, so look after them like config.json.${info.demo ? ' Demo mode: profiles can be loaded but not saved or deleted.' : ''}`;
+}
+$('plist').addEventListener('click', async e => {
+  const l = e.target.closest('[data-load]'), d = e.target.closest('[data-del]');
+  if (l) {
+    if (dirty() && !confirm(`Replace the unsaved changes on this page with profile "${l.dataset.load}"?`)) return;
+    const r = await fetch('/api/profiles/load?name=' + encodeURIComponent(l.dataset.load)).then(async x => Object.assign({ status: x.status }, await x.json()));
+    if (r.status === 401) return showLocked();
+    if (!r.settings) return msg('Profile not loaded', esc(r.error || 'unknown error'));
+    fillForm(r.settings, r.errors);
+    result('ok', `Profile "${l.dataset.load}" is on this page. Check it, then press Save to use it.${r.note ? ' ' + r.note : ''}`);
+  }
+  if (d) {
+    if (!confirm(`Delete profile "${d.dataset.del}"? This deletes its file.`)) return;
+    const r = await post('/api/profiles/delete', { name: d.dataset.del });
+    if (r.status === 401) return showLocked();
+    if (!r.ok) return msg('Not deleted', esc(r.error || 'unknown error'));
+    info.profiles = r.profiles; renderProfiles();
+  }
+});
+$('pSave').onclick = () => {
+  $('profName').value = safe(form.showName) || ''; $('profErr').textContent = ''; profSafe();
+  $('dProf').showModal(); $('profName').focus(); $('profName').select();
+};
+const profSafe = () => { const v = $('profName').value, s = safe(v, 40); $('profSafe').textContent = s && s !== v ? `Saved as ${s}` : ''; };
+$('profName').oninput = profSafe;
+$('profName').onkeydown = e => { if (e.key === 'Enter') $('profGo').onclick(); };
+$('profCancel').onclick = () => $('dProf').close();
+$('profGo').onclick = async (ev, overwrite = false) => {
+  const name = $('profName').value;
+  let r = await post('/api/profiles/save', { name, settings: form, overwrite });
+  if (r.status === 401) { $('dProf').close(); return showLocked(); }
+  if (r.exists) { if (!confirm(`There's already a profile called "${r.name}". Replace it?`)) return; return $('profGo').onclick(null, true); }
+  if (!r.ok) { $('profErr').textContent = r.error || 'Not saved'; if (r.errors) { errors = r.errors; markErrors(); } return; }
+  $('dProf').close(); info.profiles = r.profiles; renderProfiles();
+  result('ok', `Saved profile "${r.name}".`);
+};
+$('pExport').onclick = () => {
+  if (dirty() && !confirm('Export gives the settings as last saved, without the unsaved changes on this page. Export anyway?')) return;
+  location.href = '/api/settings/export';
+};
+$('pImport').onclick = () => { $('pFile').value = ''; $('pFile').click(); };
+$('pFile').onchange = async () => {
+  const f = $('pFile').files[0]; if (!f) return;
+  if (dirty() && !confirm(`Replace the unsaved changes on this page with ${f.name}?`)) return;
+  const r = await post('/api/settings/import', { text: await f.text() });
+  if (r.status === 401) return showLocked();
+  if (!r.settings) return msg('Not imported', esc(r.error || 'unknown error'));
+  fillForm(r.settings, r.errors);
+  result('ok', `${f.name} is on this page. Check it, then press Save to use it.${r.note ? ' ' + r.note : ''}`);
+};
+function fillForm(settings, errs) {
+  form = settings; errors = errs || [];
+  swType = swDefault();
+  renderAll();
+}
+
+// ---------- banners ----------
+function renderBanners() {
+  if (!info) return;
+  const b = [];
+  if (info.setup) b.push(['info', `<b>Welcome.</b> There's no config file yet. Add the devices and the switcher, then press <b>Save</b>: that creates <code>${esc(info.cfgFile)}</code>, and the Monitor and Control pages open.`]);
+  if (info.demo) b.push(['demo', '<b>Demo mode:</b> devices and vMix are simulated. Changes here work while the demo runs, but are not saved to disk. Demo EDL logs go to the edl-demo folder.']);
+  if (info.fromRuntime) b.push(['info', 'Deck names, source labels and vMix mapping are still kept in runtime-state.json, as in v2.4. The next save moves them into config.json; the current config.json is kept as config.backup.json.']);
+  else if (info.oldLayout) b.push(['info', 'config.json is in the v2.4 layout. The next save rewrites it in the new layout; the current file is kept as config.backup.json.']);
+  if (S && S.settingsError) b.push(['warn', `<b>SETTINGS NOT SAVED TO DISK.</b> config.json: ${esc(S.settingsError)}. The changes are live, and are saved as soon as the file can be written.`]);
+  if (S && S.restartPort) b.push(['info', `The HTTP port is set to ${esc(S.restartPort)}: the pages move there the next time the server starts (they're on ${esc(info.listenPort)} now).`]);
+  if (edlLocked()) b.push(['info', `<b>The EDL is logging</b> (${S.edl.count} cut${S.edl.count === 1 ? '' : 's'}). Frame rate and the EDL settings are locked until it stops. Saving keeps it logging; changes that would affect the log ask first.`]);
+  const html = b.map(([c, t]) => `<div class="banner ${c}">${t}</div>`).join('');
+  if ($('banners').innerHTML !== html) $('banners').innerHTML = html;
+}
+let lockShown = null;
+function edlLock() {
+  const l = edlLocked(); if (l === lockShown) return; lockShown = l;
+  document.querySelectorAll('[data-edl]').forEach(el => { el.disabled = l; });
+}
+
+// ---------- whole page ----------
+function renderAll() {
+  renderBanners();
+  renderDevices();
+  $('fShow').innerHTML = F.show.map(fieldHtml).join('');
+  renderSwitch();
+  $('fDrives').innerHTML = F.drives.map(fieldHtml).join(''); drivePreview();
+  $('fAlarms').innerHTML = F.alarms.map(fieldHtml).join('');
+  $('fAdv').innerHTML = F.adv.map(fieldHtml).join('');
+  renderPin(); renderProfiles();
+  lockShown = edlLocked();
+  $('lockBtn').hidden = !info.pinSet;
+  markErrors(); dirtyUpdate();
+}
+const flat = c => {
+  const out = {};
+  const walk = (o, p) => { for (const [k, v] of Object.entries(o)) { if (!p && k === 'devices') continue; const q = p ? p + '.' + k : k; if (v && typeof v === 'object' && !Array.isArray(v)) walk(v, q); else out[q] = JSON.stringify(v); } };
+  walk(c, '');
+  (c.devices || []).forEach(d => { for (const [k, v] of Object.entries(d)) out[`#${d.id}.${k}`] = JSON.stringify(v); });
+  out['@order'] = JSON.stringify((c.devices || []).map(d => d.id));
+  return out;
+};
+function dirty() {
+  if (!base || !form) return false;
+  const a = flat(base), b = flat(form);
+  return Object.keys(a).length !== Object.keys(b).length || Object.keys(a).some(k => a[k] !== b[k]);
+}
+function dirtyUpdate() {
+  const d = dirty() || (info && info.setup);
+  $('savebar').classList.toggle('dirty', d);
+  $('dirtyMsg').textContent = dirty() ? 'Unsaved changes' : info && info.setup ? 'Not saved yet' : 'No changes';
+  $('save').disabled = !d; $('discard').disabled = !dirty();
+  updateStatus();
+}
+function elFor(p) {
+  if (p[0] === 'devices') return document.querySelector(`[data-id="${CSS.escape(String(p[1]))}"][data-f="${CSS.escape(String(p[2]))}"]`);
+  return document.querySelector(`[data-k="${CSS.escape(p.join('.'))}"]`);
+}
+function markErrors() {
+  document.querySelectorAll('.bad').forEach(el => { el.classList.remove('bad'); el.title = ''; });
+  let reopen = false;
+  for (const e of errors) if (e.path[0] === 'devices' && !elFor(e.path) && form.devices.some(d => d.id === e.path[1]) && !open.has(e.path[1])) { open.add(e.path[1]); reopen = true; }
+  if (reopen) return renderDevices();
+  for (const e of errors) { const el = elFor(e.path); if (el) { el.classList.add('bad'); el.title = e.msg; } }
+  $('problems').innerHTML = errors.slice(0, 6).map((e, i) => `<a data-err="${i}">⚠ ${esc(e.msg)}</a>`).join('') + (errors.length > 6 ? `<span class="hint">and ${errors.length - 6} more, marked in red</span>` : '');
+}
+$('problems').addEventListener('click', e => { const a = e.target.closest('[data-err]'); if (!a) return; const el = elFor(errors[+a.dataset.err].path); if (el) { el.scrollIntoView({ block: 'center' }); el.focus(); } });
+// quick checks as you type (the server checks everything again when you press Save)
+function liveCheck(el) {
+  const f = el.dataset.f || el.dataset.k, v = el.value.trim();
+  let bad = '';
+  if (f === 'host' && v && !validHost(v)) bad = `"${v}" isn't a valid IP address`;
+  if (f === 'vmix.host' && v && !validHost(v)) bad = `"${v}" isn't a valid IP address`;
+  if ((f === 'port' || f === 'vmix.port' || f === 'httpPort') && v && !(Number.isInteger(+v) && +v >= 1 && +v <= 65535)) bad = 'port must be 1 to 65535';
+  if (f === 'name' && !v) bad = 'a name is needed';
+  if (f === 'edl.recordStart' && v && !/^([01]\d|2[0-3])[:;][0-5]\d[:;][0-5]\d[:;]\d\d$/.test(v)) bad = 'a timecode like 01:00:00:00';
+  if (f === 'driveId' && !/^[A-Za-z0-9]{1,4}$/.test(v)) bad = 'drive ID: 1 to 4 letters or numbers';
+  if (f && f.startsWith('drives.')) bad = tplProblem(v);
+  el.classList.toggle('bad', !!bad); el.title = bad;
+}
+// ---------- drive names: the live example under each template ----------
+const FS_LIMIT = { exFAT: 11, 'HFS+': 27 }, DRIVE_TOKENS = ['drive', 'load', 'slot', 'show', 'date'];
+const yymmdd = (t = new Date()) => `${String(t.getFullYear()).slice(2)}${String(t.getMonth() + 1).padStart(2, '0')}${String(t.getDate()).padStart(2, '0')}`;
+const fillDrive = (tpl, v) => String(tpl).replace(/\{(\w+)\}/g, (m, k) => k in v ? String(v[k]) : m);
+function tplProblem(t) {
+  if (!String(t).trim()) return 'a template is needed';
+  const toks = [...String(t).matchAll(/\{([^{}]*)\}/g)].map(m => m[1]), unknown = toks.find(k => !DRIVE_TOKENS.includes(k));
+  if (unknown !== undefined) return `{${unknown}} isn't a token`;
+  if (!toks.includes('drive')) return "needs {drive}, or every deck's drive gets the same name";
+  if (!/^[A-Za-z0-9_-]+$/.test(fillDrive(t, { drive: '0', load: 1, slot: 1, show: 'X', date: '000000' }))) return 'letters, numbers, _ and - only, plus the tokens';
+  return '';
+}
+function drivePreview() {
+  const hds = form.devices.filter(d => d.type === 'hyperdeck' && /^[A-Za-z0-9]{1,4}$/.test(d.driveId || ''));
+  for (const el of document.querySelectorAll('[data-preview]')) {
+    const fsType = el.dataset.preview, t = getK(form, fsType === 'HFS+' ? 'drives.hfs' : 'drives.exfat'), max = FS_LIMIT[fsType];
+    const why = tplProblem(t);
+    if (why) { el.textContent = why; el.classList.add('bad'); continue; }
+    const v = (d, load) => fillDrive(t, { drive: d.driveId, load, slot: 'USB', show: safe(form.showName) || 'SHOW', date: yymmdd() });
+    if (!hds.length) { const n = v({ driveId: '01' }, 1); el.textContent = `e.g. ${n} (${n.length} of ${max})`; el.classList.toggle('bad', n.length > max); continue; }
+    let worst = hds[0];
+    for (const d of hds) if (v(d, 9).length > v(worst, 9).length) worst = d;
+    const first = v(hds[0], 1), long = v(worst, 9);
+    el.textContent = `${hds[0].name} → ${first} · longest: ${worst.name} at Load 9 → ${long}, ${long.length} of ${max}${long.length > max ? ': TOO LONG' : ''}`;
+    el.classList.toggle('bad', long.length > max);
+  }
+}
+function onEdit(el) {
+  if (el.id === 'swType' || el.id === 'pFile' || el.closest('dialog')) return;
+  if (el.dataset.k) setK(form, el.dataset.k, readVal(el));
+  else if (el.dataset.f) {
+    const d = form.devices.find(x => x.id === el.dataset.id); if (!d) return;
+    if (el.dataset.f === 'type') { if (d.type !== el.value) changeType(d, el.value); dirtyUpdate(); return; }
+    d[el.dataset.f] = readVal(el);
+    if (el.dataset.f === 'host' || el.dataset.f === 'port') { delete tests[d.id]; const r = document.querySelector(`tr[data-sub="${CSS.escape(d.id)}"] [data-res]`); if (r) r.textContent = ''; }
+  } else return;
+  el.classList.remove('bad'); el.title = '';
+  liveCheck(el);
+  drivePreview();
+  dirtyUpdate();
+}
+$('main').addEventListener('input', e => onEdit(e.target));
+$('main').addEventListener('change', e => onEdit(e.target));
+
+// ---------- save ----------
+function result(kind, html, lines = []) {
+  $('result').innerHTML = `<div><span class="${kind}">${esc(html)}</span>${lines.length ? `<ul>${lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul>` : ''}</div><button class="small" id="resX" aria-label="Dismiss">✕</button>`;
+  $('resX').onclick = () => { $('result').innerHTML = ''; };
+}
+function msg(title, html) { $('mTitle').textContent = title; $('mBody').innerHTML = html; $('dMsg').showModal(); }
+$('mOk').onclick = () => $('dMsg').close();
+async function save(extra = {}) {
+  if (swType === 'vmix' && !String(form.vmix.host || '').trim()) {
+    errors = [{ path: ['vmix', 'host'], msg: "vMix IP address needed (or set the switcher's type to None)" }]; markErrors(); return;
+  }
+  $('save').disabled = true; $('save').textContent = 'Saving…';
+  let r;
+  try { r = await post('/api/settings', Object.assign({ base, next: form }, extra)); }
+  catch { r = { status: 0, error: 'no answer from the monitor server' }; }
+  $('save').textContent = 'Save'; dirtyUpdate();
+  if (r.status === 401) return showLocked();
+  if (r.status === 409 && r.conflicts) {
+    $('xBody').innerHTML = `<div>While you were editing, these were changed on another screen (the Control page, or Settings in another browser):</div><ul>${r.conflicts.map(c => `<li><b>${esc(c.what)}</b>: now <b>${esc(c.theirs)}</b> there, <b>${esc(c.yours)}</b> here</li>`).join('')}</ul><div class="hint">Everything else you changed is kept either way.</div>`;
+    $('dConflict').showModal();
+    $('xCancel').onclick = () => $('dConflict').close();
+    $('xTheirs').onclick = () => { $('dConflict').close(); save(Object.assign({}, extra, { resolve: 'theirs' })); };
+    $('xMine').onclick = () => { $('dConflict').close(); save(Object.assign({}, extra, { resolve: 'mine' })); };
+    return;
+  }
+  if (r.errors) { errors = r.errors; markErrors(); result('warn', `Not saved: ${r.errors.length} setting${r.errors.length === 1 ? ' needs' : 's need'} fixing (marked in red).`); return; }
+  if (r.refused) return msg("Can't save yet", `<ul>${r.refused.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`);
+  if (r.needConfirm) {
+    $('cBody').innerHTML = `<div class="askbox"><h4 style="color:#ffd28a">Needs your OK</h4><ul>${r.needConfirm.map(c => `<li>${esc(c.msg)}</li>`).join('')}</ul></div>
+      <div><h4>What will happen</h4><ul>${r.lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul></div>${(r.restart || []).map(x => `<div class="hint">${esc(x)}</div>`).join('')}`;
+    $('dConfirm').showModal(); $('cCancel').focus();
+    $('cCancel').onclick = () => $('dConfirm').close();
+    $('cGo').onclick = () => { $('dConfirm').close(); save(Object.assign({}, extra, { confirmed: r.needConfirm.map(c => c.key) })); };
+    return;
+  }
+  if (!r.ok) return result('warn', `Not saved: ${r.error || 'unknown error'}`);
+  for (const id of Object.keys(tests)) if (!r.settings.devices.some(d => d.id === id)) delete tests[id];
+  await load(); // the saved settings, the EDL folder, profiles …
+  if (r.nothing) return result('ok', 'Nothing to save: the settings are already like this.');
+  const t = new Date().toLocaleTimeString([], { hour12: false });
+  if (r.saved === false) result('warn', `Changes are live, but config.json couldn't be saved: ${r.saveError}. It keeps retrying.`, [...r.lines, ...(r.restart || [])]);
+  else result('ok', `Saved ${t}.${info.demo ? ' (Demo mode: live only, not written to disk.)' : ''}${r.edl ? ' ' + r.edl : ''}`, [...r.lines, ...(r.restart || [])]);
+}
+$('save').onclick = () => save();
+$('discard').onclick = () => {
+  if (!confirm('Discard the unsaved changes on this page?')) return;
+  form = clone(base); errors = []; swType = swDefault();
+  renderAll(); $('result').innerHTML = '';
+};
+window.addEventListener('beforeunload', e => { if (dirty()) { e.preventDefault(); e.returnValue = ''; } });
+
+// ---------- loading, PIN lock, live data ----------
+async function load() {
+  let r;
+  try { r = await fetch('/api/settings'); } catch { return setTimeout(load, 2000); }
+  if (r.status === 401) return showLocked();
+  info = await r.json();
+  base = info.settings; form = clone(base); errors = [];
+  swType = swDefault();
+  $('locked').hidden = true; $('main').hidden = false; $('savebar').hidden = false;
+  renderAll();
+}
+function showLocked() {
+  $('main').hidden = true; $('savebar').hidden = true; $('locked').hidden = false; $('lockBtn').hidden = true;
+  $('lockPin').value = ''; $('lockErr').textContent = ''; $('lockPin').focus();
+}
+$('lockGo').onclick = async () => {
+  const r = await post('/api/unlock', { pin: $('lockPin').value });
+  if (!r.ok) { $('lockErr').textContent = r.error || 'Wrong PIN'; $('lockPin').select(); return; }
+  $('lockPin').value = '';
+  const keep = form, keptBase = base;
+  await load();
+  if (keep && keptBase) { base = keptBase; form = keep; swType = swDefault(); renderAll(); } // unsaved changes survive the lock
+};
+$('lockPin').onkeydown = e => { if (e.key === 'Enter') $('lockGo').onclick(); };
+// pick up changes made elsewhere (a label typed on the Control page) while this page has no unsaved changes
+setInterval(async () => {
+  if (!info || dirty() || anyDialog() || !$('locked').hidden || (document.activeElement && $('main').contains(document.activeElement) && document.activeElement.matches('input,select'))) return;
+  const r = await fetch('/api/settings').catch(() => null);
+  if (!r) return;
+  if (r.status === 401) return showLocked();
+  const n = await r.json();
+  const changed = JSON.stringify(n.settings) !== JSON.stringify(base) || JSON.stringify(n.profiles) !== JSON.stringify(info.profiles) || n.pinSet !== info.pinSet;
+  if (!changed || dirty()) return;
+  info = n; base = n.settings; form = clone(base); swType = swDefault();
+  renderAll();
+}, 10000);
+const es = new EventSource('/events');
+es.onmessage = e => {
+  S = JSON.parse(e.data);
+  $('demo').hidden = !S.demo;
+  if (!info || !form) return;
+  updateStatus(); updateVmixSelects(); renderBanners(); edlLock();
+};
+load();
+</script>
+</body>
+</html>

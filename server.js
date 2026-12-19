@@ -10,6 +10,8 @@
 //   node server.js --demo          simulated devices and switcher (vMix, TSL or ATEM; writes nothing but EDL logs)
 //   node server.js --debug         also print raw TASCAM / switcher traffic, and save the switcher's
 //                                  tally to captures/ (replay it with tools/replay-tally.js)
+//   node server.js --shortcut      Windows: desktop and Start menu shortcuts that start the monitor (with
+//                                  this config: add its name after); --startup also starts it at sign-in
 
 'use strict';
 const net = require('net');
@@ -39,6 +41,102 @@ if (cfgArg && !fs.existsSync(cfgPath)) {
   console.error(`\nNo config file at ${cfgPath}\nCheck the file name, or start with just "node server.js" and set the devices up on the Settings page.\n`);
   process.exit(1);
 }
+
+// ---------- Windows shortcuts: node server.js --shortcut [config] (--startup: also start with Windows) ----------
+// Each shortcut opens a command prompt that runs this PC's node.exe with the full path to server.js and the
+// config, the same as typing it (cmd /k: the window stays open after the monitor stops, so any message stays
+// readable). cmd.exe and node.exe are signed, so Smart App Control lets them run, and the shortcuts are written
+// here, on this PC, so they carry no "downloaded" mark. The .lnk is written byte by byte (Microsoft's
+// MS-SHLLINK format): a script tool such as PowerShell may be locked down where Smart App Control is on.
+const lnkFat = d => { // FAT date and time, as shell items hold them
+  const b = Buffer.alloc(4);
+  if (d && d.getFullYear() >= 1980 && d.getFullYear() < 2108) {
+    b.writeUInt16LE(((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate(), 0);
+    b.writeUInt16LE((d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1), 2);
+  }
+  return b;
+};
+const lnkFileTime = d => { const b = Buffer.alloc(8); if (d) b.writeBigUInt64LE(BigInt(Math.max(0, Math.round(d.getTime()))) * 10000n + 116444736000000000n); return b; };
+const lnkU16 = n => { const b = Buffer.alloc(2); b.writeUInt16LE(n); return b; };
+const lnkU32 = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n >>> 0); return b; };
+const lnkAnsi = s => Buffer.from(s.replace(/[^\x20-\x7e]/g, '?') + '\0', 'latin1');
+const lnkWide = s => Buffer.from(s + '\0', 'utf16le');
+// target: the program, a full Windows path (C:\Program Files\nodejs\node.exe); stat(p): fs.Stats or null
+function shellLink({ target, args = '', workDir = '', desc = '', icon = '', stat = () => null }) {
+  const parts = target.split('\\').filter(Boolean), drive = (parts[0] || '').toUpperCase();
+  if (!/^[A-Z]:$/.test(drive) || parts.length < 2) throw new Error(`the program for a shortcut has to be on a drive letter (C:\\…), not ${target}`);
+  for (const [what, v] of [['description', desc], ['start-in folder', workDir], ['arguments', args], ['icon', icon]]) if (v.length > 1023) throw new Error(`the shortcut's ${what} is too long (${v.length} characters)`);
+  const item = body => Buffer.concat([lnkU16(body.length + 2), body]);
+  // where the program is, as the shell names it: This PC, the drive, then each folder and the file
+  const ids = [item(Buffer.from('1f50e04fd020ea3a6910a2d808002b30309d', 'hex')), item(Buffer.concat([Buffer.from([0x2f]), Buffer.from(drive + '\\', 'latin1'), Buffer.alloc(19)]))];
+  for (let i = 1; i < parts.length; i++) {
+    const name = parts[i], isDir = i < parts.length - 1, st = stat(parts.slice(0, i + 1).join('\\'));
+    const head = Buffer.concat([Buffer.from([isDir ? 0x31 : 0x32, 0]), lnkU32(isDir || !st ? 0 : Math.min(st.size, 0xffffffff)), lnkFat(st && st.mtime), lnkU16(isDir ? 0x10 : 0x20)]);
+    let short = lnkAnsi(name); if (short.length % 2) short = Buffer.concat([short, Buffer.alloc(1)]);
+    const long = lnkWide(name), extAt = 2 + head.length + short.length;
+    const ext = Buffer.concat([lnkU16(22 + long.length), lnkU16(3), lnkU32(0xbeef0004), lnkFat(st && st.birthtime), lnkFat(st && st.atime), lnkU16(0x14), lnkU16(0), long, lnkU16(extAt)]);
+    ids.push(item(Buffer.concat([head, short, ext])));
+  }
+  const idList = Buffer.concat([lnkU16(ids.reduce((n, b) => n + b.length, 0) + 2), ...ids, lnkU16(0)]);
+  // the same, as a path (what Windows falls back on)
+  const VOL = Buffer.concat([lnkU32(17), lnkU32(3), lnkU32(0), lnkU32(0x10), Buffer.alloc(1)]); // fixed drive, no label
+  const lbp = lnkAnsi(target), suffix = Buffer.alloc(1), pad = (0x24 + VOL.length + lbp.length + 1) % 2 ? Buffer.alloc(1) : Buffer.alloc(0);
+  const lbpW = lnkWide(target), suffixW = lnkWide('');
+  const at = { vol: 0x24 }; at.lbp = at.vol + VOL.length; at.suf = at.lbp + lbp.length; at.lbpW = at.suf + 1 + pad.length; at.sufW = at.lbpW + lbpW.length;
+  const infoLen = at.sufW + suffixW.length;
+  const linkInfo = Buffer.concat([lnkU32(infoLen), lnkU32(0x24), lnkU32(1), lnkU32(at.vol), lnkU32(at.lbp), lnkU32(0), lnkU32(at.suf), lnkU32(at.lbpW), lnkU32(at.sufW), VOL, lbp, suffix, pad, lbpW, suffixW]);
+  const str = s => Buffer.concat([lnkU16(s.length), Buffer.from(s, 'utf16le')]);
+  // HasLinkTargetIDList, HasLinkInfo, HasName, HasWorkingDir, HasArguments, HasIconLocation, IsUnicode
+  const flags = 0x01 | 0x02 | (desc ? 0x04 : 0) | (workDir ? 0x10 : 0) | (args ? 0x20 : 0) | (icon ? 0x40 : 0) | 0x80;
+  const st = stat(target);
+  const header = Buffer.concat([
+    lnkU32(0x4c), Buffer.from('0114020000000000c000000000000046', 'hex'), lnkU32(flags), lnkU32(0x20),
+    lnkFileTime(st && st.birthtime), lnkFileTime(st && st.atime), lnkFileTime(st && st.mtime), lnkU32(st ? Math.min(st.size, 0xffffffff) : 0),
+    lnkU32(0), lnkU32(1), lnkU16(0), Buffer.alloc(10), // icon 0, show normal, no hotkey, reserved
+  ]);
+  return Buffer.concat([header, idList, linkInfo, ...[desc, workDir, args, icon].filter(Boolean).map(str), lnkU32(0)]);
+}
+// the user's Desktop, Start menu Programs and Startup folders (moved by OneDrive or a policy, perhaps)
+function shellFolders() {
+  const found = {}, ok = p => p && !p.includes('%') && fs.existsSync(p);
+  try {
+    const txt = require('child_process').execFileSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+    for (const m of txt.matchAll(/^\s+(Desktop|Programs|Startup)\s+REG_(?:EXPAND_)?SZ\s+(.+?)\s*$/gm)) found[m[1]] = m[2].replace(/%([^%]+)%/g, (x, v) => process.env[v] || x);
+  } catch {}
+  const roaming = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), menu = path.join(roaming, 'Microsoft', 'Windows', 'Start Menu', 'Programs');
+  return {
+    Desktop: ok(found.Desktop) ? found.Desktop : [process.env.OneDrive && path.join(process.env.OneDrive, 'Desktop')].find(ok) || path.join(os.homedir(), 'Desktop'),
+    'Start menu': ok(found.Programs) ? found.Programs : menu,
+    Startup: ok(found.Startup) ? found.Startup : path.join(menu, 'Startup'),
+  };
+}
+function makeShortcuts(startup) {
+  if (process.platform !== 'win32') { console.error('\n--shortcut makes Windows shortcuts: run it on the Windows PC.\n'); process.exit(1); }
+  const q = s => `"${s}"`, cfgDir = path.dirname(cfgPath), cfgFile = path.basename(cfgPath);
+  const tag = [DEMO && 'demo', cfgDir !== __dirname && path.basename(cfgDir), cfgFile !== 'config.json' && !(DEMO && cfgFile === 'config.example.json') && path.basename(cfgFile, '.json')].filter(Boolean).join(', ');
+  const name = `WPT Record Monitor${tag ? ` (${tag})` : ''}.lnk`;
+  const cmd = [q(process.execPath), q(path.join(__dirname, 'server.js')), DEMO && '--demo', q(cfgPath)].filter(Boolean).join(' ');
+  const shell = process.env.ComSpec || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
+  const desc = `Starts the WPT Record Monitor with ${cfgPath}${DEMO ? ' (demo)' : ''}`;
+  const stat = p => { try { return fs.statSync(p); } catch { return null; } };
+  let lnk;
+  try { lnk = shellLink({ target: shell, args: `/k "${cmd}"`, workDir: __dirname, desc, icon: process.execPath, stat }); }
+  catch (e) { console.error(`\nNo shortcut made: ${e.message}\n`); process.exit(1); }
+  const dirs = shellFolders(), made = [];
+  for (const where of ['Desktop', 'Start menu', ...(startup ? ['Startup'] : [])]) {
+    const file = path.join(dirs[where], name), had = fs.existsSync(file);
+    try { fs.mkdirSync(dirs[where], { recursive: true }); fs.writeFileSync(file, lnk); made.push(`  ${where.padEnd(11)} ${file}${had ? '  (updated)' : ''}`); }
+    catch (e) { made.push(`  ${where.padEnd(11)} NOT MADE: ${e.code || e.message} (${file})`); }
+  }
+  console.log([
+    '', `WPT Record Monitor ${V_SHORT}: shortcuts that open a command prompt running`, `  ${cmd}`, ...made, '',
+    startup ? 'The Startup one starts the monitor each time you sign in to Windows. To stop that, delete it.' : 'Add --startup to also start the monitor each time you sign in to Windows.',
+    'If you move the monitor\'s folder, or install a new Node.js somewhere else, make them again.', '',
+  ].join('\n'));
+  process.exit(made.some(l => l.includes('NOT MADE')) ? 1 : 0);
+}
+if (args.includes('--shortcut') || args.includes('--startup')) makeShortcuts(args.includes('--startup'));
+
 const CFG_DIR = path.dirname(cfgPath);
 const RUNTIME = path.join(CFG_DIR, 'runtime-state.json');
 const BACKUP = path.join(CFG_DIR, 'config.backup.json');
@@ -2872,3 +2970,4 @@ const shutdown = () => {
   setTimeout(() => process.exit(0), 200);
 };
 process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);
+process.on('SIGHUP', shutdown); // Windows: the server window closed with its X (Windows allows about 10 s)

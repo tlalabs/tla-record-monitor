@@ -479,6 +479,16 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > restarted); port in use (exit 2, not restarted); crashing at start-up (given up after 3).
 > Still to check on the show PC: the shortcut's two processes, Ctrl+C and the window's X with them,
 > and `taskkill /f` on the monitor's process mid-log (in `REAL_KIT_CHECKS.md`).
+>
+> **5.1 (done): the monitor page updates in place.** It rebuilt every tile four times a second, so an
+> alarm tile never flashed (its 1 s flash restarted before its second half), the Bypass button was
+> replaced under the pointer, and nothing could be selected. The tiles are now built once per device
+> list and only what changed is written; the banner and the pills the same. Measured as the review did
+> (demo mode, a deck stopped while armed, the tile's background every 100 ms for 3 s): before, one
+> colour; now two, as for the banner. Also tested in Chromium: the tile, its Bypass button and a REC
+> badge stay the same elements; selected text stays selected; Bypass and Restore with the pointer on
+> the tile; a rename and Record show on the same tile; a deck removed in Settings rebuilds the tiles;
+> the full regression.
 
 ---
 

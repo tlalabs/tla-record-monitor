@@ -69,6 +69,9 @@ Covers v3 items 1–6 (`NEXT_VERSION.md`) and the checks still open from v2.
       network, open the Control page by the show PC's name (`http://<pc-name>:3000/control`) and again
       by its IP address. Both times, Arm / Disarm on the monitor page and a Rename on the Control page
       work, and the server window shows no `REFUSED a POST` line. If it does, copy the line here: ________
+- [ ] Monitor page on the screens it's shown on (review 5.1): stop one deck while armed (blank media).
+      Its tile flashes amber, as the banner does, and **Bypass** on it (hover the tile) works with one
+      click; **Restore** brings the alarm back. Then record on it again.
 - [ ] If anything else sends the monitor commands (Companion, a script): it still works. If not, it
       needs `Content-Type: application/json` (README, PIN section).
 

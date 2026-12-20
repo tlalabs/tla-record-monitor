@@ -250,7 +250,11 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   - crash handling (at the end): `crash()` on `uncaughtException` / `unhandledRejection` logs the
     stack, appends it to `monitor-crash.log` next to the config, notes the log (`edl.persist()`),
     rescues unsaved EDL text, flushes the capture and config, and exits 1 (never carries on).
-- `public/index.html`: monitor page. Rebuilt from the snapshot on every update.
+- `public/index.html`: monitor page. The tiles are built once per device list (`buildTiles()`, keyed by
+  the groups and device IDs) and updated in place (`updateTile()`); the banner and pills too. `setText()`
+  / `setHtml()` / `setCls()` / `setAttr()` write only what changed, so the alarm flash and REC pulse run
+  their full cycle, the Bypass button stays under the pointer and text can be selected (review 5.1).
+  Keep it that way: never rebuild on every update.
 - `public/control.html`: control page. The table is built once and updated in place, so typing in
   a field isn't wiped by the 4×/s updates. Keep that property for any new inputs.
 - `public/settings.html`: settings page. Edits live only on the page (`form`) until Save; the 4×/s

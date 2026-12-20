@@ -145,58 +145,96 @@ const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '
 
 let vtitles = {}, swLetter = 'V', swWord = 'vMix input';
 const vtitle = n => n != null ? (vtitles[n] || `${swWord} ${n}`) : '';
-function tileHtml(d, W, pgm) {
+// Write to the page only what changed. Replacing elements four times a second restarts the alarm
+// flash and the REC pulse before they get to their second half, swaps the Bypass button out from
+// under the pointer, and stops text being selected (review 5.1).
+const setText = (el, t) => { t = String(t); if (el.textContent !== t) el.textContent = t; };
+const setHtml = (el, h) => { if (el._html !== h) { el._html = h; el.innerHTML = h; } };
+const setCls = (el, c) => { if (el.className !== c) el.className = c; };
+const setAttr = (el, k, v) => { v = String(v); if (el.getAttribute(k) !== v) el.setAttribute(k, v); };
+// the tiles are built once per device list (IDs and groups), then updated in place
+let tilesKey = '', tiles = {};
+function buildTiles(groups) {
+  tiles = {};
+  const main = $('main'); main.textContent = '';
+  for (const [g, list] of Object.entries(groups)) {
+    const h = document.createElement('div'); h.className = 'group-h'; h.textContent = `${g} · ${list.length}`;
+    const grid = document.createElement('div'); grid.className = `grid ${g.toLowerCase()}`;
+    for (const d of list) {
+      const t = document.createElement('div');
+      t.dataset.id = d.id;
+      t.innerHTML = `<div class="top"><span class="name"><span class="nt"></span><span class="vin" hidden></span></span><span class="badge"></span></div>
+    <div class="src"></div>
+    <div class="tc"></div>
+    <div class="row"><span><span class="lbl">Remain</span> <span class="rem"></span></span><span class="note"></span></div>
+    <div class="detail"></div>
+    <div class="issues"></div>
+    <button class="bypass-btn"></button>`;
+      const q = sel => t.querySelector(sel);
+      tiles[d.id] = { root: t, nt: q('.nt'), vin: q('.vin'), badge: q('.badge'), src: q('.src'), tc: q('.tc'), rem: q('.rem'), note: q('.note'), detail: q('.detail'), issues: q('.issues'), btn: q('.bypass-btn') };
+      grid.appendChild(t);
+    }
+    main.append(h, grid);
+  }
+}
+function updateTile(d, W, pgm) {
+  const t = tiles[d.id]; if (!t) return;
   const onPgm = d.src != null && pgm.includes(d.src);
-  const cls = ['tile', d.level, d.recording && d.online ? 'rec' : '', !d.online ? 'offline' : '', onPgm ? 'pgm' : ''].join(' ');
+  setCls(t.root, ['tile', d.level, d.recording && d.online ? 'rec' : '', !d.online ? 'offline' : '', onPgm ? 'pgm' : ''].join(' '));
   const remCls = d.remainingSec == null ? '' : d.remainingSec / 60 < W.criticalRemainingMinutes ? 'crit' : d.remainingSec / 60 < W.lowRemainingMinutes ? 'low' : '';
-  const issues = d.bypassed ? 'BYPASSED' : d.issues.join(' · ');
   const sub = !d.online ? (d.error || 'no connection') : (d.detail || d.model || '');
-  return `<div class="${cls}" data-id="${esc(d.id)}">
-    <div class="top"><span class="name"><span class="nt" title="${esc(d.name)}">${esc(d.name)}</span>${d.src != null ? `<span class="vin" title="${esc(swWord)}">${swLetter}${d.src}</span>` : ''}</span><span class="badge">${esc(d.stateLabel)}</span></div>
-    <div class="src${d.label ? '' : ' from-vmix'}">${esc(d.label || vtitle(d.src))}</div>
-    <div class="tc">${esc(d.timecode || '--:--:--:--')}</div>
-    <div class="row"><span><span class="lbl">Remain</span> <span class="rem ${remCls}">${fmtRem(d.remainingSec)}</span></span><span>${esc(d.remainingNote)}</span></div>
-    <div class="detail">${esc(d.host)}${sub ? ' · ' + esc(sub) : ''}</div>
-    <div class="issues">${esc(issues)}</div>
-    <button class="bypass-btn" data-bypass="${esc(d.id)}" data-on="${d.bypassed ? 0 : 1}">${d.bypassed ? 'Restore' : 'Bypass'}</button>
-  </div>`;
+  setText(t.nt, d.name); setAttr(t.nt, 'title', d.name);
+  t.vin.hidden = d.src == null;
+  if (d.src != null) { setText(t.vin, `${swLetter}${d.src}`); setAttr(t.vin, 'title', swWord); }
+  setText(t.badge, d.stateLabel);
+  setCls(t.src, 'src' + (d.label ? '' : ' from-vmix')); setText(t.src, d.label || vtitle(d.src));
+  setText(t.tc, d.timecode || '--:--:--:--');
+  setCls(t.rem, `rem ${remCls}`); setText(t.rem, fmtRem(d.remainingSec));
+  setText(t.note, d.remainingNote || '');
+  setText(t.detail, `${d.host || ''}${sub ? ' · ' + sub : ''}`);
+  setText(t.issues, d.bypassed ? 'BYPASSED' : d.issues.join(' · '));
+  t.btn.dataset.bypass = d.id; t.btn.dataset.on = d.bypassed ? '0' : '1'; setText(t.btn, d.bypassed ? 'Restore' : 'Bypass');
 }
 
 function render(s) {
   state = s;
   document.title = (s.summary.alarms.length ? `⚠ ${s.summary.alarms.length} — ` : '') + s.title;
-  $('title').textContent = s.title;
-  if (s.version) $('ver').textContent = 'v' + s.version;
+  setText($('title'), s.title);
+  if (s.version) setText($('ver'), 'v' + s.version);
   $('demo').hidden = !s.demo;
-  const arm = $('arm'); arm.textContent = s.armed ? 'Armed' : 'Disarmed'; arm.classList.toggle('on', s.armed);
+  const arm = $('arm'); setText(arm, s.armed ? 'Armed' : 'Disarmed'); arm.classList.toggle('on', s.armed);
 
   const v = s.sw, pg = $('pgm');
   vtitles = Object.fromEntries((v.sources || []).map(i => [i.id, i.name]));
   swLetter = { vmix: 'V', tsl: 'T', atem: 'A' }[v.type] || ''; swWord = v.word || '';
   pg.hidden = !v.configured;
   if (v.configured) {
-    if (!v.online) { pg.className = 'pill bad'; pg.textContent = v.type === 'tsl' ? 'TSL: NO TALLY' : `${v.label} OFFLINE`; pg.title = v.error || ''; }
-    else { pg.className = 'pill pgm'; pg.innerHTML = `PGM <b>${esc(v.program.length ? v.program.join('+') : '—')}</b> ${esc(v.programTitle || '')}`; pg.title = ''; }
+    if (!v.online) { setCls(pg, 'pill bad'); setHtml(pg, esc(v.type === 'tsl' ? 'TSL: NO TALLY' : `${v.label} OFFLINE`)); setAttr(pg, 'title', v.error || ''); }
+    else { setCls(pg, 'pill pgm'); setHtml(pg, `PGM <b>${esc(v.program.length ? v.program.join('+') : '—')}</b> ${esc(v.programTitle || '')}`); setAttr(pg, 'title', ''); }
   }
   const e = $('edl'), bad = s.edl.saveError, lw = s.edl.line && s.edl.line.warn;
-  e.hidden = !s.edl.active && !bad; e.className = 'pill' + (bad || lw ? ' edl-bad' : s.edl.active ? ' edl-on' : '');
-  e.textContent = bad ? `EDL ${s.edl.count} NOT SAVING` : lw ? `EDL ${s.edl.count} · ${s.edl.line.what === 'decks' ? 'WAITING FOR DECKS' : 'CHECK LINE TC'}` : `EDL ${s.edl.count}`;
-  e.title = bad ? `Not saving: ${bad}` : lw ? `Line TC: ${lw}` : '';
+  e.hidden = !s.edl.active && !bad; setCls(e, 'pill' + (bad || lw ? ' edl-bad' : s.edl.active ? ' edl-on' : ''));
+  setText(e, bad ? `EDL ${s.edl.count} NOT SAVING` : lw ? `EDL ${s.edl.count} · ${s.edl.line.what === 'decks' ? 'WAITING FOR DECKS' : 'CHECK LINE TC'}` : `EDL ${s.edl.count}`);
+  setAttr(e, 'title', bad ? `Not saving: ${bad}` : lw ? `Line TC: ${lw}` : '');
 
   const b = $('banner'), sm = s.summary;
-  if (!s.armed) { b.className = 'idle'; b.innerHTML = `DISARMED <span class="sub">Not-recording alarms are muted · ${sm.recording}/${sm.active} recording</span>`; }
-  else if (sm.alarms.length) { b.className = 'alarm'; b.innerHTML = `${sm.alarms.length} DEVICE${sm.alarms.length > 1 ? 'S' : ''} IN ALARM <span class="sub">${sm.alarms.map(esc).join(' · ')}</span>`; }
-  else if (sm.warns.length) { b.className = 'warn'; b.innerHTML = `ALL ${sm.recording} RECORDING — CHECK <span class="sub">${sm.warns.map(esc).join(' · ')}</span>`; }
-  else { b.className = 'ok'; b.innerHTML = `ALL ${sm.recording} RECORDING <span class="sub">${sm.total - sm.active ? (sm.total - sm.active) + ' bypassed' : ''}</span>`; }
+  if (!s.armed) { setCls(b, 'idle'); setHtml(b, `DISARMED <span class="sub">Not-recording alarms are muted · ${sm.recording}/${sm.active} recording</span>`); }
+  else if (sm.alarms.length) { setCls(b, 'alarm'); setHtml(b, `${sm.alarms.length} DEVICE${sm.alarms.length > 1 ? 'S' : ''} IN ALARM <span class="sub">${sm.alarms.map(esc).join(' · ')}</span>`); }
+  else if (sm.warns.length) { setCls(b, 'warn'); setHtml(b, `ALL ${sm.recording} RECORDING — CHECK <span class="sub">${sm.warns.map(esc).join(' · ')}</span>`); }
+  else { setCls(b, 'ok'); setHtml(b, `ALL ${sm.recording} RECORDING <span class="sub">${sm.total - sm.active ? (sm.total - sm.active) + ' bypassed' : ''}</span>`); }
 
   const se = $('setErr');
-  se.hidden = !s.settingsError; se.title = s.settingsError ? `config.json: ${s.settingsError}. The changes are live, and are saved as soon as the file can be written.` : '';
+  se.hidden = !s.settingsError; setAttr(se, 'title', s.settingsError ? `config.json: ${s.settingsError}. The changes are live, and are saved as soon as the file can be written.` : '');
   const groups = {};
   s.devices.forEach(d => (groups[d.group || 'Devices'] ||= []).push(d));
-  if (!s.devices.length) { $('main').innerHTML = '<div class="group-h">No devices yet: add them on the <a href="/settings" style="color:inherit">Settings</a> page.</div>'; return; }
+  const key = JSON.stringify(Object.entries(groups).map(([g, list]) => [g, list.map(d => d.id)]));
+  if (key !== tilesKey) {
+    tilesKey = key;
+    if (!s.devices.length) { tiles = {}; $('main').innerHTML = '<div class="group-h">No devices yet: add them on the <a href="/settings" style="color:inherit">Settings</a> page.</div>'; }
+    else buildTiles(groups);
+  }
   const pgm = v.configured && v.online ? v.program : [];
-  $('main').innerHTML = Object.entries(groups).map(([g, list]) =>
-    `<div class="group-h">${esc(g)} · ${list.length}</div><div class="grid ${esc(g.toLowerCase())}">${list.map(d => tileHtml(d, s.warnings, pgm)).join('')}</div>`).join('');
+  for (const d of s.devices) updateTile(d, s.warnings, pgm);
 }
 
 function connect() {

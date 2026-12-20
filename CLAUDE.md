@@ -55,8 +55,10 @@ node tools/mock-devices.js --decks 16          16 mock HyperDecks (19901–19916
 node server.js tools/mock-config-16.json       the 16-deck mock config (use a copy: saves rewrite it)
 node tools/check-edl.js tools/mock-edl         check the newest show's .txt and .edl
 node server.js --shortcut [config]             Windows: desktop + Start menu shortcuts (cmd /k running
-                                               node.exe with full paths); --startup adds the Startup
-                                               folder. Exits without starting the server.
+                                               node.exe with full paths, --keep-running); --startup adds
+                                               the Startup folder. Exits without starting the server.
+node server.js --keep-running [config]         runs the monitor as a second node process and starts it
+                                               again after an unexpected exit (not after 0 or 2)
 ```
 
 In the mock-devices window, `fast 3000` + Enter makes the mock vMix cut 3,000 times, 80 ms
@@ -103,6 +105,11 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     `shellFolders()` reads the Desktop / Programs / Startup folders from `reg query` (falls back to
     the usual paths).
     `makeShortcuts()` runs before the config is read and exits. Windows only; not yet tried on Windows.
+  - `--keep-running`: `keepRunning()` (before the config is read; a top-level `return` ends the module
+    there) spawns the monitor again with `WPT_KEEP_RUNNING` set (how many starts) and restarts it 2 s
+    after any exit but 0 (clean: Ctrl+C, the window's X) and 2 (a problem to fix: no config, config
+    unreadable, port in use); it gives up after 3 exits in a row within 30 s of starting. Ctrl+C and the
+    X reach both processes on Windows; elsewhere it passes the signal on (review 2.5).
   - settings model: `DEFAULTS`, `DEVICE_TYPES`, `normalize()` (fills defaults, keeps unknown keys;
     `fillDriveIds()` gives each HyperDeck a `driveId`), `serialize()` (writes `configVersion: 3`),
     `validate()` (returns `[{path, msg}]`; drive IDs unique, templates fit at Load 9)
@@ -191,6 +198,16 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     "matches"; an out deck that can't be compared any more goes through `park()` (tile cleared, a line
     saying why, the last offset kept in `last` with the time it was last compared), and
     `summary(when)` writes the out and not-checked decks at the start and Stop of a log (review 1.1).
+    After a crash (review 2.5): `persist()` keeps `runtime.edlRun` in `runtime-state.json` while logging
+    (files, cut count, the last 15 events, `aliveAt`), at start, each cut, each box and every 2 s;
+    `stop()` clears it. `boot()` at start-up: back within `RESUME_MS` (5 min) and the .txt's cut count
+    matches, `resume()` carries on in the same files (`reopen()` reads each file back into its
+    `LogFile`; `n0` is the cuts before the restart, so `total()` is the count; `firstAbs` replaces
+    `events[0].abs`); the open event gets `restart` (an .edl comment) and runs on to the next cut, and
+    a `-- RESTART` line goes in first after the deck wait (`firstNote`). Otherwise `pending`: the
+    Control page asks (`info().resumable`; `/api/edl` actions `resume` and `close-old`), and
+    `closeOld()` ends the last cut at `aliveAt` with a `-- RESTART` and END line. `start()` closes a
+    pending one first.
   - `edlShows()` / `zipFiles()`: the EDL file list grouped by show, and its .zip download (deflate
     from Node's own zlib).
   - `Sim` / `SimVMix` / `SimTsl` / `SimAtem`: demo-mode simulators (demo drives are named from the
@@ -230,6 +247,9 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     (`Origin` ≠ `Host`, or `Sec-Fetch-Site` not `same-origin` / `none`), 415 if it isn't
     `application/json`; logged once a minute per kind (review 2.1). `page()` sends `nosniff`, and for
     Control and Settings `frame-ancestors 'self'` (the monitor page stays frameable).
+  - crash handling (at the end): `crash()` on `uncaughtException` / `unhandledRejection` logs the
+    stack, appends it to `monitor-crash.log` next to the config, notes the log (`edl.persist()`),
+    rescues unsaved EDL text, flushes the capture and config, and exits 1 (never carries on).
 - `public/index.html`: monitor page. Rebuilt from the snapshot on every update.
 - `public/control.html`: control page. The table is built once and updated in place, so typing in
   a field isn't wiped by the 4×/s updates. Keep that property for any new inputs.
@@ -241,10 +261,10 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   Since v3 it also holds deck names, source labels (`label`), switcher mapping (`vmixInput`,
   `tslSource`, `atemInput`: one each, so a deck keeps its mapping for every switcher) and show name.
 - `runtime-state.json` (created at run time): armed, bypass, clip prefixes, EDL reference deck and
-  offset, the load formatted last (`lastLoad`, `lastLoadAt`, `lastFs`), plus a copy of the labels so
+  offset, `edlRun` while logging (what a restart carries on from), the load formatted last (`lastLoad`, `lastLoadAt`, `lastFs`), plus a copy of the labels so
   v2.4 still shows them after a rollback.
 - Written next to the config at run time, all git-ignored: `config.backup.json`,
-  `config.outside-edit.json`, `config_unsaved.json`, `profiles/`, `edl-demo/`.
+  `config.outside-edit.json`, `config_unsaved.json`, `profiles/`, `edl-demo/`, `monitor-crash.log`.
 - `tools/`: mock devices and their configs (`mock-config.json` 3 decks, `mock-config-16.json` 16
   decks, `mock-config-tsl.json` and `mock-config-atem.json` the 3 decks on the mock TSL switcher
   and mock ATEM; mock output goes to `tools/mock-edl/`),

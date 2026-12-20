@@ -38,6 +38,16 @@ Covers v3 items 1–6 (`NEXT_VERSION.md`) and the checks still open from v2.
       again: the last log in the Control page's file list has its END line (open the .txt).
 - [ ] Ctrl+C in the shortcut's window stops the monitor, and the window stays open with the
       messages readable.
+- [ ] Crash restart (review 2.5), with blank media and no show: start the monitor from the desktop
+      shortcut. Its window shows a line *Started with --keep-running: if this monitor (process NNNN)
+      stops unexpectedly…*; note NNNN: ________. Task Manager → Details shows two `node.exe`.
+- [ ] Start logging, let a few cuts in, then in another command prompt `taskkill /f /pid NNNN`.
+      Within a few seconds the window says **THE MONITOR STOPPED UNEXPECTEDLY** and it's back; the
+      Control page shows logging on, in the same file, and the pages reconnect by themselves.
+- [ ] Stop logging. The .txt has a `-- RESTART` line, and `node tools\check-edl.js edl` says **all
+      checks passed** and lists the restart.
+- [ ] With the shortcut's window, Ctrl+C and (another time) the **X** still close the log with its END
+      line, and the monitor isn't started again.
 - [ ] Sign out of Windows and back in: the monitor starts on its own (the Startup shortcut). If you
       don't want that on show days, delete it: Windows key + R → `shell:startup` → delete
       *WPT Record Monitor*.

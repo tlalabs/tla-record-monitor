@@ -140,8 +140,9 @@ function hyperdeck(port, modern) {
 function tascam(port, password = 'DA-6400') {
   let mecha = '10', frames = 0, busy = false;
   net.createServer(s => {
+    s.on('error', () => {}); // (also on a second client turned away: it may reset the connection)
     if (busy) { s.end('Another User Already Connected\r\n'); return; }
-    busy = true; s.on('close', () => { busy = false; }); s.on('error', () => {});
+    busy = true; s.on('close', () => { busy = false; });
     s.write(Buffer.from([0xff, 0xfb, 0x01])); // a telnet negotiation, to check it's stripped
     let st = 'enter', buf = '';
     s.on('data', d => {

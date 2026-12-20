@@ -461,6 +461,24 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > regression, whose browser tests press the buttons on all three pages.
 > Still to check on the show PC: the pages from another screen on the show network, by the PC's name
 > and by its IP address (both must still work), in `REAL_KIT_CHECKS.md`.
+>
+> **2.5 (done): survive a crash, and say so.** An error nothing caught is written (with its stack) to
+> the server window and `monitor-crash.log`, unsaved EDL text is rescued, and the monitor exits with
+> code 1, never carrying on in an unknown state. `--keep-running` (now in the shortcuts) starts it
+> again 2 s after an unexpected exit, saying so; not after Ctrl+C or the window's X, nor for a
+> problem to fix first (exit 2: no config, port in use), and it gives up after 3 quick failures in a
+> row. While logging, `runtime-state.json` notes the log; back within 5 minutes, it carries on in
+> the same files: a `-- RESTART` line in the .txt with the time nothing was logged, and the shot on air
+> when it stopped runs on to the next cut in the .edl, with a comment. Back later, the Control page
+> asks: carry on, or close that log (its last cut ends when the monitor stopped). If the files don't
+> match the note, it won't carry on. The README says what a dead monitor does and doesn't mean.
+> Tested against the mocks, with the monitor on Node 18.15: killed hard mid-log under
+> `--keep-running` (back in about 2 s, same files, check-edl passes); an uncaught error (exit 1, the
+> log, carried on when started by hand); back after 10 minutes (the Control page's Carry on in a
+> browser; Close that log); files not matching; Start logging with one left open; Ctrl+C (exit 0, not
+> restarted); port in use (exit 2, not restarted); crashing at start-up (given up after 3).
+> Still to check on the show PC: the shortcut's two processes, Ctrl+C and the window's X with them,
+> and `taskkill /f` on the monitor's process mid-log (in `REAL_KIT_CHECKS.md`).
 
 ---
 

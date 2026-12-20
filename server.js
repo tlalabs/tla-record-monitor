@@ -39,7 +39,7 @@ if (process.platform === 'win32') try {
 } catch {}
 if (cfgArg && !fs.existsSync(cfgPath)) {
   console.error(`\nNo config file at ${cfgPath}\nCheck the file name, or start with just "node server.js" and set the devices up on the Settings page.\n`);
-  process.exit(1);
+  process.exit(2); // 2: a problem to fix first, so --keep-running doesn't start it again
 }
 
 // ---------- Windows shortcuts: node server.js --shortcut [config] (--startup: also start with Windows) ----------
@@ -122,7 +122,8 @@ function makeShortcuts(startup) {
   const q = s => `"${s}"`, cfgDir = path.dirname(cfgPath), cfgFile = path.basename(cfgPath);
   const tag = [DEMO && 'demo', cfgDir !== __dirname && path.basename(cfgDir), cfgFile !== 'config.json' && !(DEMO && cfgFile === 'config.example.json') && path.basename(cfgFile, '.json')].filter(Boolean).join(', ');
   const name = `WPT Record Monitor${tag ? ` (${tag})` : ''}.lnk`;
-  const cmd = [q(process.execPath), q(path.join(__dirname, 'server.js')), DEMO && '--demo', q(cfgPath)].filter(Boolean).join(' ');
+  // --keep-running: started again if it stops unexpectedly (review 2.5)
+  const cmd = [q(process.execPath), q(path.join(__dirname, 'server.js')), '--keep-running', DEMO && '--demo', q(cfgPath)].filter(Boolean).join(' ');
   const shell = process.env.ComSpec || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
   const desc = `Starts the WPT Record Monitor with ${cfgPath}${DEMO ? ' (demo)' : ''}`;
   const stat = p => { try { return fs.statSync(p); } catch { return null; } };
@@ -142,6 +143,37 @@ function makeShortcuts(startup) {
   process.exit(made.some(l => l.includes('NOT MADE')) ? 1 : 0);
 }
 if (args.includes('--shortcut') || args.includes('--startup')) makeShortcuts(args.includes('--startup'));
+
+// ---------- --keep-running: start the monitor again if it stops unexpectedly (review 2.5) ----------
+// This process only watches: the monitor runs as a second node process in the same window. Exit code 0 is
+// a clean stop (Ctrl+C, the window's X), 2 a problem to fix first (no config, port in use): both end here.
+// Anything else (a crash, taskkill /f) starts it again after 2 s, unless it keeps stopping straight away.
+function keepRunning() {
+  const { spawn } = require('child_process');
+  const say = s => console.log(`${new Date().toTimeString().slice(0, 8)} ${s}`);
+  const childArgs = [__filename, ...args.filter(a => a !== '--keep-running')];
+  let child = null, stopping = false, quick = 0, starts = 0;
+  const run = () => {
+    const t0 = Date.now(); starts++;
+    child = spawn(process.execPath, childArgs, { stdio: 'inherit', env: Object.assign({}, process.env, { WPT_KEEP_RUNNING: String(starts) }) });
+    child.on('error', e => { say(`The monitor couldn't be started: ${e.message}`); process.exit(1); });
+    child.on('exit', (code, sig) => {
+      if (stopping || code === 0) process.exit(0);
+      if (code === 2) { say('Not starting the monitor again: fix the problem above, then start it again.'); process.exit(2); }
+      quick = Date.now() - t0 < 30000 ? quick + 1 : 0;
+      const why = sig ? `ended by ${sig}` : `exit code ${code}`;
+      if (quick >= 3) { say(`THE MONITOR STOPPED AGAIN (${why}), the third time in a row within 30 s of starting: not starting it again. Read the messages above, then start it again.`); process.exit(1); }
+      say(`THE MONITOR STOPPED UNEXPECTEDLY (${why}). Starting it again in 2 s. The decks keep recording; an EDL log that was on carries on in the same files.`);
+      setTimeout(run, 2000);
+    });
+  };
+  // Ctrl+C and the window's X reach both processes on Windows: the monitor shuts down cleanly and this one
+  // waits for it. Elsewhere, pass the signal on.
+  const stop = sig => { stopping = true; if (process.platform !== 'win32' && child && child.exitCode === null) try { child.kill(sig); } catch {} };
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => stop(sig));
+  run();
+}
+if (args.includes('--keep-running') && !process.env.WPT_KEEP_RUNNING) return keepRunning();
 
 const CFG_DIR = path.dirname(cfgPath);
 const RUNTIME = path.join(CFG_DIR, 'runtime-state.json');
@@ -414,14 +446,14 @@ if (!SETUP) {
   cfgText = fs.readFileSync(cfgPath, 'utf8');
   try { cfgRaw = JSON.parse(cfgText); } catch (e) {
     console.error(`\n${cfgPath} can't be read: ${e.message}\n${fs.existsSync(BACKUP) ? 'The settings from before the last save are in config.backup.json: copy it over config.json to go back to them.\n' : ''}`);
-    process.exit(1);
+    process.exit(2);
   }
 }
 let cfg = normalize(cfgRaw);
 let cfgDisk = { v3: cfgRaw.configVersion === 3, hash: SETUP ? null : sha(cfgText) }; // what config.json on disk holds
 let diskNames = Object.fromEntries((Array.isArray(cfgRaw.devices) ? cfgRaw.devices : []).filter(isObj).map(d => [d.id, d.name]));
 
-let runtime = { armed: cfg.startArmed !== false, bypass: {}, prefix: {}, edlRef: '', edlOffset: 0, lastLoad: null, lastLoadAt: null, lastFs: '' };
+let runtime = { armed: cfg.startArmed !== false, bypass: {}, prefix: {}, edlRef: '', edlOffset: 0, lastLoad: null, lastLoadAt: null, lastFs: '', edlRun: null };
 let savedRt = {};
 try { savedRt = JSON.parse(fs.readFileSync(RUNTIME, 'utf8')); } catch {}
 if (!isObj(savedRt)) savedRt = {};
@@ -444,6 +476,7 @@ function saveRuntime() {
   if (DEMO) return; // demo mode writes nothing to disk
   const out = { armed: runtime.armed, bypass: runtime.bypass, prefix: runtime.prefix, edlRef: runtime.edlRef, edlOffset: runtime.edlOffset,
     lastLoad: runtime.lastLoad, lastLoadAt: runtime.lastLoadAt, lastFs: runtime.lastFs,
+    ...(runtime.edlRun ? { edlRun: runtime.edlRun } : {}), // EDL logging is on, to these files (review 2.5)
     labels: Object.fromEntries(cfg.devices.filter(d => d.label).map(d => [d.id, d.label])) };
   if (!cfgDisk.v3 || pendingFold) Object.assign(out, { // config.json doesn't hold these yet
     showName: cfg.showName,
@@ -457,6 +490,7 @@ function saveRuntime() {
 // live copies of the settings the drivers read (updated by a Settings save)
 const W = {}, T = {};
 let EDL_CFG, EDL_DIR, SPLIT, REC_START, NOM;
+const RESUME_MS = 5 * 60 * 1000; // a log left open by a crash carries on by itself if the monitor is back within this (review 2.5)
 const LINE_WAIT_MS = 5000; // logging waits this long for the chosen line TC deck to report, then uses the PC clock
 const okNum = (v, lo, hi, def) => typeof v === 'number' && isFinite(v) && v >= lo && v <= hi ? v : def;
 function applyGlobals() {
@@ -1617,9 +1651,15 @@ const isoOk = d => d.state === 'rec' || d.state === 'count';
 const primeDeck = ev => ev.decks.find(isoOk); // the deck that gives the event its reel and source TC
 const nameList = a => a.length > 3 ? `${a.slice(0, 3).join(', ')} and ${a.length - 3} more` : a.join(', ');
 const hms = ms => new Date(ms).toTimeString().slice(0, 8);
+const ago = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`; };
 const edl = {
   active: false, events: [], name: '', startedAt: 0, txt: null, cmx: [], open: [], df: false, days: 0, kind: 'vmix', swMoved: false,
   waitUntil: 0, held: [], seenRef: '', lineKey: '', countFrom: null, waited: 0, waitIso: [], isoGone: {},
+  // n0: cuts logged before the monitor restarted (events holds only the last few of those, then the new ones);
+  // firstAbs: the first cut's place on the timeline; firstStart: when this log started; pending: a log left
+  // open when the monitor stopped, not carried on yet (asked on the Control page)
+  n0: 0, firstAbs: 0, firstStart: 0, pending: null,
+  total() { return this.n0 + this.events.length; },
   // the decks recording a switcher source (by the active switcher's mapping field)
   deckFor(id) { const f = srcField(); return f ? devices.filter(d => d.c[f] != null && +d.c[f] === +id) : []; },
   refDeck() { return devices.find(d => d.c.id === runtime.edlRef && d.s.online && d._tc && d._tcFresh); },
@@ -1705,6 +1745,7 @@ const edl = {
     this.waited = this.refDeck() ? now - this.startedAt : 0;
     this.waitUntil = 0;
     const held = this.held; this.held = [];
+    if (this.firstNote) { const f = this.firstNote; this.firstNote = null; f(); }
     this.lineCheck(this.startedAt);
     if (this.waitIso.length) try {
       this.isoLine(this.startedAt, `logging waited ${((now - this.startedAt) / 1000).toFixed(1)} s for ${nameList(this.waitIso)} to connect` +
@@ -1770,17 +1811,130 @@ const edl = {
     }
   },
   newFile(name) { const f = new LogFile(path.join(EDL_DIR, name)); this.open.push(f); return f; },
+  // the line TC deck's timecode isn't in yet (the server has just started, or the deck is reconnecting),
+  // or decks are still connecting after the server started: cuts wait for them (up to LINE_WAIT_MS)
+  waitStart() {
+    const waitFor = this.waitingFor();
+    this.waitIso = waitFor.filter(x => !x.line).map(x => x.d.c.name);
+    if (waitFor.length) {
+      this.waitUntil = this.startedAt + LINE_WAIT_MS;
+      this._wait = setInterval(() => this.release(), 100);
+      log(`EDL: waiting up to ${LINE_WAIT_MS / 1000} s for ${waitFor.map(x => x.line ? `${x.d.c.name}'s timecode (line TC)` : x.d.c.name).join(', ')} before logging the first cut`);
+    }
+  },
+  // ---- carrying on after a crash (review 2.5) ----
+  // While logging, runtime-state.json says so (edlRun): the files, the cut count, the last few cuts and the
+  // last moment the monitor was known to be running (each cut, and every 2 s). A clean Stop or Ctrl+C clears it.
+  persist() {
+    if (DEMO || !this.active) return;
+    try {
+      runtime.edlRun = { name: this.name, kind: this.kind, startedAt: this.firstStart, df: this.df, days: this.days, firstAbs: this.firstAbs,
+        count: this.total(), parts: this.cmx.length, aliveAt: Date.now(), recent: this.events.slice(-15) };
+      saveRuntime();
+    } catch (e) { log(`EDL: couldn't note the log in runtime-state.json: ${e.message}`); }
+  },
+  // an existing log file, to write on at its end
+  reopen(name) {
+    const file = path.join(EDL_DIR, name);
+    if (!fs.existsSync(file)) return null;
+    const f = new LogFile(file), text = fs.readFileSync(file, 'utf8');
+    f.text = text; f.savedChars = text.length; f.savedBytes = fs.statSync(file).size;
+    this.open.push(f);
+    if (text && !text.endsWith('\n')) f.add('\r\n'); // a line cut short when the monitor stopped
+    return f;
+  },
+  // at start-up: was a log left open? Back within RESUME_MS: carry on in the same files. Later (or if the files
+  // don't match the note): the Control page asks.
+  boot() {
+    const run = runtime.edlRun;
+    if (DEMO || !isObj(run) || !run.name) return;
+    let problem = '';
+    try {
+      const txt = path.join(EDL_DIR, run.name + '.txt'), n = fs.existsSync(txt) ? cutCount(txt) : -1;
+      if (n < 0) problem = `${run.name}.txt isn't in the EDL folder any more`;
+      else if (n !== run.count) problem = `${run.name}.txt has ${n} cuts where the monitor last noted ${run.count}, so it can't safely carry on in the same files`;
+      else if (!Array.isArray(run.recent) || (run.count && !run.recent.length)) problem = 'the note of it in runtime-state.json is incomplete';
+    } catch (e) { problem = `its files couldn't be read (${e.code || e.message})`; }
+    this.pending = { run, problem };
+    const age = Date.now() - (+run.aliveAt || 0);
+    if (!problem && age >= 0 && age <= RESUME_MS) return this.resume('restarted, and back within 5 minutes, so it carried on by itself');
+    log(`EDL: logging was on when the monitor stopped at ${hms(+run.aliveAt || 0)} (${run.name}), ${problem || `${ago(age)} ago`}. The Control page asks what to do with that log.`);
+  },
+  // carry on in the files of the log left open
+  resume(how) {
+    const p = this.pending, run = p && p.run;
+    if (this.active || !run || p.problem) return false;
+    applyEdlSettings();
+    if (!fs.existsSync(path.join(EDL_DIR, run.name + '.txt'))) { p.problem = `${run.name}.txt isn't in the EDL folder (${EDL_DIR})`; return false; }
+    this.pending = null;
+    const now = Date.now(), stopped = Math.min(+run.aliveAt || now, now);
+    Object.assign(this, { name: run.name, kind: run.kind in COL ? run.kind : 'vmix', df: !!run.df, days: +run.days || 0, firstAbs: +run.firstAbs || 0,
+      events: run.recent.slice(), cmx: [], swMoved: false, firstStart: +run.startedAt || now });
+    this.n0 = run.count - this.events.length;
+    this.open = this.open.filter(f => f.unsaved);
+    this.txt = this.reopen(run.name + '.txt');
+    for (let k = 1; k <= (+run.parts || 0); k++) { const f = this.reopen(`${run.name}${SPLIT ? '_part' + pad(k, 2) : ''}.edl`); if (f) this.cmx[k - 1] = f; }
+    const last = this.events[this.events.length - 1];
+    if (last) last.restart = { from: Math.max(stopped, last.at), to: now }; // its .edl event says so when the next cut ends it
+    this.active = true; this.startedAt = now;
+    const ref = this.refDeck(), chosen = this.chosen();
+    this.seenRef = ref ? ref.c.id : ''; this.countFrom = null; this.waited = 0; this.held = []; this.isoGone = {};
+    this.lineKey = ref ? `deck:${ref.c.id}` : chosen ? `wait:${chosen.c.id}` : 'pc:';
+    const text = `The monitor stopped at ${hms(stopped)} (when it was last known to be running${last ? `, with cut ${pad(last.n, 4)} on air` : ''}) and logs again from ${hms(now)}: ${ago(now - stopped)} with nothing logged. It was ${how}.` +
+      (last ? ` In the .edl, cut ${pad(last.n, 4)} runs on to the next cut, with a comment saying so: check that stretch against the line cut.` : '');
+    log(`EDL: carrying on in ${run.name}.txt: ${text}`);
+    this.waitStart();
+    const note = () => {
+      try {
+        const t = new Date(now), tod = `${t.toTimeString().slice(0, 8)}.${pad(t.getMilliseconds(), 3)}`, lineTc = this.stamp(now).lineTc;
+        this.txt.add(`-- RESTART\t${tod}\t${lineTc}\t${text}\r\n`);
+        for (const s of tcCheck.summary('as logging carries on')) this.txt.add(`-- TC CHECK\t${tod}\t${lineTc}\t${s}\r\n`);
+      } catch (e) { log(`EDL: error noting the restart: ${e.message}`); }
+    };
+    if (this.waitUntil) this.firstNote = note; else note(); // after the wait for the decks, before anything else
+    this.persist();
+    if (sw && sw.pic) this.onPicture(sw.pic, now, true);
+    return true;
+  },
+  // close the log left open without carrying on: its last cut ends when the monitor was last known to be running
+  closeOld(why) {
+    const p = this.pending; this.pending = null;
+    if (!p || this.active) return;
+    const run = p.run;
+    runtime.edlRun = null; saveRuntime();
+    try {
+      applyEdlSettings();
+      this.open = this.open.filter(f => f.unsaved);
+      const txt = this.reopen(run.name + '.txt');
+      if (!txt) { log(`EDL: ${run.name}.txt isn't there to close`); return; }
+      const at = +run.aliveAt || Date.now(), t = new Date(at), tod = `${t.toTimeString().slice(0, 8)}.${pad(t.getMilliseconds(), 3)}`;
+      Object.assign(this, { name: run.name, events: [], cmx: [], n0: +run.count || 0 });
+      if (!p.problem && Array.isArray(run.recent) && run.recent.length) {
+        Object.assign(this, { kind: run.kind in COL ? run.kind : 'vmix', df: !!run.df, days: +run.days || 0, firstAbs: +run.firstAbs || 0, events: run.recent.slice() });
+        this.n0 = run.count - this.events.length;
+        for (let k = 1; k <= (+run.parts || 0); k++) { const f = this.reopen(`${run.name}${SPLIT ? '_part' + pad(k, 2) : ''}.edl`); if (f) this.cmx[k - 1] = f; }
+        const last = this.events[this.events.length - 1], DAY = dayFrames(this.df);
+        const endAbs = last.abs + Math.max(1, Math.round(Math.max(0, at - last.at) / 1000 * EDL_CFG.fps));
+        this.writeEvent(last, endAbs);
+        const endTc = framesToTc(((endAbs - this.days * DAY) % DAY + DAY) % DAY, this.df);
+        txt.add(`-- RESTART\t${tod}\t${endTc}\tThe monitor stopped at ${hms(at)} (when it was last known to be running, with cut ${pad(last.n, 4)} on air), and this log was closed without carrying on (${why}). Cut ${pad(last.n, 4)} ends there in the .edl.\r\n\r\nEND\t${hms(at)}\t${endTc}\r\n`);
+      } else txt.add(`-- RESTART\t${tod}\t--:--:--:--\tThe monitor stopped at ${hms(at)}, and this log was closed without carrying on (${why}${p.problem ? ': ' + p.problem : ''}).${run.count ? ' Its last cut has no out point, so it isn\'t in the .edl.' : ''}\r\n`);
+      log(`EDL: closed ${run.name} without carrying on (${why})`);
+      this.events = []; this.n0 = +run.count || 0;
+    } catch (e) { log(`EDL: error closing ${run.name}: ${e.message}`); }
+  },
   start() {
     if (this.active) return;
+    if (this.pending) this.closeOld('a new log was started instead');
     applyEdlSettings();
     const t = new Date();
     const stem = `${safeName(cfg.showName) || 'SHOW'}_${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}_${pad(t.getHours())}${pad(t.getMinutes())}${pad(t.getSeconds())}`;
     let name = stem;
     for (let i = 2; fs.existsSync(path.join(EDL_DIR, name + '.txt')); i++) name = `${stem}-${i}`; // never overwrite a log
-    this.name = name; this.events = []; this.cmx = []; this.days = 0; this.df = false; this.swMoved = false;
+    this.name = name; this.events = []; this.cmx = []; this.days = 0; this.df = false; this.swMoved = false; this.n0 = 0; this.firstAbs = 0; this.firstNote = null;
     this.kind = cfg.switcher.type in COL ? cfg.switcher.type : 'vmix';
     const f = srcField();
-    this.active = true; this.startedAt = Date.now();
+    this.active = true; this.startedAt = this.firstStart = Date.now();
     this.open = this.open.filter(f => f.unsaved); // an earlier log that still couldn't be saved keeps retrying
     this.txt = this.newFile(name + '.txt');
     const ref = this.refDeck(), chosen = this.chosen();
@@ -1803,15 +1957,8 @@ const edl = {
     try {
       for (const text of tcCheck.summary('as logging starts')) this.txt.add(`-- TC CHECK\t${t.toTimeString().slice(0, 8)}.${pad(t.getMilliseconds(), 3)}\t${this.stamp(this.startedAt).lineTc}\t${text}\r\n`);
     } catch (e) { log(`EDL: error noting the timecode check: ${e.message}`); }
-    // the line TC deck's timecode isn't in yet (the server has just started, or the deck is reconnecting),
-    // or decks are still connecting after the server started
-    const waitFor = this.waitingFor();
-    this.waitIso = waitFor.filter(x => !x.line).map(x => x.d.c.name);
-    if (waitFor.length) {
-      this.waitUntil = this.startedAt + LINE_WAIT_MS;
-      this._wait = setInterval(() => this.release(), 100);
-      log(`EDL: waiting up to ${LINE_WAIT_MS / 1000} s for ${waitFor.map(x => x.line ? `${x.d.c.name}'s timecode (line TC)` : x.d.c.name).join(', ')} before logging the first cut`);
-    }
+    this.waitStart();
+    this.persist();
     if (sw && sw.pic) this.onPicture(sw.pic, this.startedAt, true);
   },
   stop() {
@@ -1830,7 +1977,8 @@ const edl = {
     if (last) this.writeEvent(last, this.place(lineTc).abs);
     this.txt.add(`\r\nEND\t${new Date(now).toTimeString().slice(0, 8)}\t${lineTc}\r\n`);
     const unsaved = this.open.filter(f => f.unsaved).map(f => f.name);
-    log(`EDL: stopped (${this.events.length} events)${unsaved.length ? `. NOT SAVED YET: ${unsaved.join(', ')}; still retrying` : ''}`);
+    runtime.edlRun = null; saveRuntime(); // closed: nothing to carry on after a restart
+    log(`EDL: stopped (${this.total()} events)${unsaved.length ? `. NOT SAVED YET: ${unsaved.join(', ')}; still retrying` : ''}`);
   },
   flushAll() { for (const f of this.open) f.flush(); },
   // at shutdown, anything still unsaved goes into a _recovered copy, so nothing is lost
@@ -1850,7 +1998,7 @@ const edl = {
     if (prev && abs < prev.abs && prev.abs - abs <= NOM) abs = prev.abs; // a frame of jitter backwards: hold still
     return { abs, midnight };
   },
-  recPos(abs) { return REC_START ? tcToFrames(REC_START, this.df) + abs - this.events[0].abs : abs; },
+  recPos(abs) { return REC_START ? tcToFrames(REC_START, this.df) + abs - this.firstAbs : abs; },
   part(n) { return SPLIT ? Math.ceil(n / 999) : 1; },
   cmxFor(n) {
     const k = this.part(n);
@@ -1881,11 +2029,12 @@ const edl = {
     }
     this.swMoved = false;
     const st = this.stamp(at), { lineTc } = st;
-    if (!this.events.length) this.df = isDf(lineTc);
+    if (!this.total()) this.df = isDf(lineTc);
     const { abs, midnight } = this.place(lineTc);
+    if (!this.total()) this.firstAbs = abs;
     const cams = pic.ids.filter(id => decks.some(d => d.src === id));
     const ev = {
-      n: this.events.length + 1, at, abs, kind: sw ? sw.kind : this.kind, ids: pic.ids.slice(), names: pic.names.slice(),
+      n: this.total() + 1, at, abs, kind: sw ? sw.kind : this.kind, ids: pic.ids.slice(), names: pic.names.slice(),
       input: pic.ids.join('+'), title: pic.names.join(' + '), lineTc, decks, multi: cams.length > 1, mark: this.lineMark(st),
     };
     this.events.push(ev);
@@ -1902,6 +2051,7 @@ const edl = {
     this.cmxFor(ev.n);                    // the .edl (or a new part) exists from its first cut
     if (!initial) log(`EDL ${pad(ev.n, 4)}: ${SW_TYPES[ev.kind]} ${ev.input} ${ev.title} → ${deckTxt}`);
     if (midnight) log(`EDL: passed midnight; record timecode carries on as ${framesToTcLong(this.recPos(abs), this.df)}`);
+    this.persist(); // so a restart carries on from this cut
   },
   // the open event turned out to be a box (TSL: two cameras still on air after the longest dissolve):
   // it becomes one multi-camera event from the same moment, with the first camera on air as the reel
@@ -1921,10 +2071,11 @@ const edl = {
     for (const x of decks) { const note = this.isoNote(x, ev.at); if (note) this.isoLine(Date.now(), note); }
     this.txt.add(`-- BOX (cut ${pad(ev.n, 4)}) ISO TC ${(p && p.tc) || '--:--:--:--'}: ${ev.input} ${ev.title} → ${deckTxt}. In the .edl, cut ${pad(ev.n, 4)} is one event on ${p ? reelOf(p.name) : 'AX'}'s reel\r\n`);
     log(`EDL ${pad(ev.n, 4)}: is a box: ${SW_TYPES[ev.kind]} ${ev.input} ${ev.title} → ${deckTxt}`);
+    this.persist();
   },
   // a line in the .txt only (ATEM key comments: "DSK 1 on: Lower Third"); not a cut, not in the .edl
   note(text, at = Date.now()) {
-    if (!this.active || this.hold(() => this.note(text, at)) || !this.events.length) return;
+    if (!this.active || this.hold(() => this.note(text, at)) || !this.total()) return;
     try {
       const t = new Date(at);
       this.txt.add(`-- KEY\t${t.toTimeString().slice(0, 8)}.${pad(t.getMilliseconds(), 3)}\t${this.stamp(at).lineTc}\t${text}\r\n`);
@@ -1960,12 +2111,14 @@ const edl = {
       lines.push(p ? `* COMMENT: ALSO ON AIR: ${others.map(d => `${d.name}${d.tc ? ' ' + d.tc : ''}${tag(d)}`).join(', ')}` : `* COMMENT: NO ISO: ${noIso}`);
     } else lines.push(`* COMMENT: ${cut}${e.ids && e.ids.length > 1 ? e.ids.map((id, i) => src(id, e.names[i])).join(' + ') : src(e.input, e.title)}${p ? '' : e.decks.length ? ` (no ISO: ${noIso})` : ' (no ISO recording)'}${p && others.length ? ' — also on ' + others.map(d => d.name + tag(d)).join(', ') : ''}`);
     if (p && p.state === 'count') lines.push(`* COMMENT: ISO TC COUNTED ON: ${p.name} wasn't reporting, so its timecode is counted on from its last reading`);
+    if (e.restart) lines.push(`* COMMENT: MONITOR RESTARTED: nothing was logged from ${hms(e.restart.from)} to ${hms(e.restart.to)}, so this shot may have been cut away from in that time`);
     this.cmxFor(e.n).add([...lines, '', ''].join('\r\n'));
   },
   info() {
     const bad = this.open.find(f => f.error), cur = this.cmx[this.cmx.length - 1];
     return {
-      active: this.active, name: this.name, startedAt: this.startedAt, count: this.events.length,
+      active: this.active, name: this.name, startedAt: this.firstStart || this.startedAt, count: this.total(),
+      resumable: this.pending ? { name: this.pending.run.name, stoppedAt: this.pending.run.aliveAt, count: this.pending.run.count, canResume: !this.pending.problem, why: this.pending.problem || '' } : null,
       edlFile: cur ? cur.name : this.name ? `${this.name}${SPLIT ? '_part01' : ''}.edl` : '',
       saveError: bad ? `${bad.name}: ${bad.error}` : '',
       line: this.lineInfo(),
@@ -1975,6 +2128,7 @@ const edl = {
   },
 };
 setInterval(() => edl.flushAll(), 3000);
+setInterval(() => { if (edl.active) edl.persist(); }, 2000); // when the monitor was last known to be running, for a restart
 // ---------- timecode check (item 6) ----------
 // The decks are fed the same timecode (a generator looped through them), so every HyperDeck that's
 // recording should read what the line TC deck reads. More than TC_CHECK_FRAMES apart, twice running,
@@ -2084,7 +2238,7 @@ function edlShows() {
     s.files.sort((a, b) => (a.kind === 'txt' ? 0 : 1) - (b.kind === 'txt' ? 0 : 1) || (a.part || 0) - (b.part || 0) || a.recovered - b.recovered);
     const txt = s.files.find(f => f.kind === 'txt' && !f.recovered);
     s.active = edl.active && s.base === edl.name;
-    try { s.cuts = s.base === edl.name ? edl.events.length : txt ? cutCount(path.join(EDL_DIR, txt.name)) : null; } catch {}
+    try { s.cuts = s.base === edl.name ? edl.total() : txt ? cutCount(path.join(EDL_DIR, txt.name)) : null; } catch {}
   }
   return [...shows.values()].sort((a, b) => b.mtime - a.mtime);
 }
@@ -2275,6 +2429,7 @@ let sw = makeSwitcher();
 }
 devices.forEach(d => d.start());
 if (sw) sw.start();
+edl.boot(); // a log left open when the monitor stopped: carry on in it, or ask
 const LISTEN_PORT = okNum(cfg.httpPort, 1, 65535, 3000);
 
 // ---------- settings: saving config.json ----------
@@ -2530,7 +2685,7 @@ function saveSettings(b) {
   saveRuntime();
   log(`Settings saved${plan.lines.length ? ': ' + plan.lines.join('; ') : ''}`);
   return [200, { ok: true, saved, saveError: cfgSave.error, lines: plan.lines, restart: plan.restart, settings: clientView(cfg),
-    edl: edl.active ? `The EDL kept logging (${edl.events.length} cut${edl.events.length === 1 ? '' : 's'}).` : '' }];
+    edl: edl.active ? `The EDL kept logging (${edl.total()} cut${edl.total() === 1 ? '' : 's'}).` : '' }];
 }
 
 // ---------- settings: Test button (read-only: never record, stop or format) ----------
@@ -3132,6 +3287,8 @@ const server = http.createServer(async (req, res) => {
         saveRuntime();
         if (b.action === 'start') edl.start();
         if (b.action === 'stop') edl.stop();
+        if (b.action === 'resume' && !edl.resume('carried on from the Control page')) return json(res, 409, Object.assign(edl.info(), { error: edl.active ? 'Logging is already on' : 'There is no log to carry on' }));
+        if (b.action === 'close-old') edl.closeOld('closed from the Control page');
         return json(res, 200, edl.info());
       }
       if (url === '/api/cmd') {
@@ -3173,9 +3330,10 @@ const server = http.createServer(async (req, res) => {
   else if (!DEMO && !cfgDisk.v3) log('Settings: config.json is in the v2.4 layout. The next settings save rewrites it in the new layout (the current one is kept as config.backup.json).');
   if (SPLIT || REC_START) log(`EDL: ${[SPLIT && 'split into 999-event parts', REC_START && `timeline starts at ${REC_START}`].filter(Boolean).join(', ')}`);
   if (cfg.pin) log('Settings: the Settings page and Format are behind a PIN');
+  if (process.env.WPT_KEEP_RUNNING) log(`Started with --keep-running: if this monitor (process ${process.pid}) stops unexpectedly, it's started again${+process.env.WPT_KEEP_RUNNING > 1 ? ` (started again: ${+process.env.WPT_KEEP_RUNNING - 1} time${+process.env.WPT_KEEP_RUNNING > 2 ? 's' : ''} so far)` : ''}`);
 });
 server.on('error', e => {
-  if (e.code === 'EADDRINUSE') { console.error(`\nPort ${LISTEN_PORT} is already in use — the monitor is probably already running in another window. Close that one first.\n`); process.exit(1); }
+  if (e.code === 'EADDRINUSE') { console.error(`\nPort ${LISTEN_PORT} is already in use — the monitor is probably already running in another window. Close that one first.\n`); process.exit(2); }
   throw e;
 });
 
@@ -3195,3 +3353,26 @@ const shutdown = () => {
 };
 process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);
 process.on('SIGHUP', shutdown); // Windows: the server window closed with its X (Windows allows about 10 s)
+
+// An error nothing else caught (review 2.5): never carry on in an unknown state. Say what happened, keep
+// the EDL (what's unsaved goes to _recovered copies; runtime-state.json says logging was on, so the next
+// start carries on in the same files), and exit with code 1, so --keep-running starts the monitor again.
+let crashing = false;
+function crash(kind, e) {
+  if (crashing) process.exit(1); // a second error while handling the first
+  crashing = true;
+  const text = (e && e.stack) || String(e);
+  try { log(`THE MONITOR HIT AN ERROR IT CAN'T CARRY ON FROM (${kind}):\n${text}`); } catch {}
+  if (!DEMO) try { fs.appendFileSync(path.join(CFG_DIR, 'monitor-crash.log'), `${new Date().toString()}  WPT Record Monitor ${VERSION}, ${kind}${edl.active ? `, while logging to ${edl.name}` : ''}\n${text}\n\n`); } catch {}
+  try { edl.persist(); } catch {}
+  try { edl.rescue(); } catch {}
+  try { capture.flushSync(); } catch {}
+  try { flushConfig(); } catch {}
+  try {
+    log(process.env.WPT_KEEP_RUNNING ? 'The error is in monitor-crash.log next to the config. Starting the monitor again…'
+      : `The monitor has stopped (the error is in monitor-crash.log next to the config). The decks keep recording. Start it again${edl.active ? ': the EDL log carries on in the same files if that is within 5 minutes' : ''}.`);
+  } catch {}
+  process.exit(1);
+}
+process.on('uncaughtException', e => crash('uncaught exception', e));
+process.on('unhandledRejection', e => crash('unhandled promise rejection', e));

@@ -201,6 +201,7 @@
         <span>Line TC from</span><select id="edlRef"></select>
         <span>Offset (frames)</span><input id="edlOffset" type="number" min="-300" max="300" step="1" style="width:90px">
       </div>
+      <div class="savebad" id="edlResume" hidden><div id="edlResumeText"></div><div style="margin-top:8px"><button id="bResume">Carry on in the same files</button> <button id="bCloseOld">Close that log</button></div></div>
       <button class="bigbtn" id="edlBtn">Start logging</button>
       <div class="edl-file" id="edlFile"></div>
       <div class="savebad" id="edlSave" hidden></div>
@@ -680,7 +681,18 @@ $('edlBtn').onclick = async () => {
     await post('/api/edl', { action: 'start' }); setTimeout(loadFiles, 500);
   }
 };
-let refKey = '';
+// a log left open when the monitor stopped (a crash, or the PC switched off), not carried on by itself
+$('bResume').onclick = async () => {
+  const r = S.edl.resumable; if (!r) return;
+  const res = await post('/api/edl', { action: 'resume' });
+  logLine(res.error ? `Couldn't carry on: ${esc(res.error)}` : `EDL carried on in ${esc(r.name)}.txt`, res.error ? 'bad' : 'ok'); loadFiles();
+};
+$('bCloseOld').onclick = async () => {
+  const r = S.edl.resumable; if (!r) return;
+  if (!confirm(`Close ${r.name} without carrying on? Its last cut ends when the monitor stopped. Start logging afterwards writes new files.`)) return;
+  await post('/api/edl', { action: 'close-old' }); logLine(`EDL closed: ${esc(r.name)}`, 'ok'); loadFiles();
+};
+let refKey = '', resumeKey = '';
 function renderEdl() {
   const v = S.sw, e = S.edl;
   $('swLabel').textContent = v.label || 'Switcher';
@@ -698,6 +710,18 @@ function renderEdl() {
     $('edlRef').value = S.edlRef || ''; refKey = rk;
   }
   if (!focused($('edlOffset'))) $('edlOffset').value = S.edlOffset || 0;
+  const rs = e.resumable, rk2 = rs ? JSON.stringify(rs) + Math.floor((Date.now() - rs.stoppedAt) / 60000) : '';
+  $('edlResume').hidden = !rs;
+  if (rk2 !== resumeKey) {
+    resumeKey = rk2;
+    if (rs) {
+      const mins = Math.max(0, Math.round((Date.now() - rs.stoppedAt) / 60000));
+      $('edlResumeText').innerHTML = `<b>EDL LEFT OPEN</b> — logging was on when the monitor stopped at ${esc(new Date(rs.stoppedAt).toLocaleTimeString([], { hour12: false }))} (${mins ? mins + ' min ago' : 'just now'}): ${esc(rs.name)}, ${rs.count} cut${rs.count === 1 ? '' : 's'}. ` +
+        (rs.canResume ? 'Carry on in the same files (the time it was stopped is marked in the .txt and the .edl), or close that log. Start logging also closes it and starts new files.'
+          : `It can't carry on in the same files: ${esc(rs.why)}. Close it, then start logging again.`);
+      $('bResume').hidden = !rs.canResume;
+    }
+  }
   const b = $('edlBtn');
   b.textContent = e.active ? `■ Stop logging  (${e.count} cut${e.count === 1 ? '' : 's'})` : '● Start logging';
   b.className = 'bigbtn ' + (e.active ? 'stop' : 'rec');

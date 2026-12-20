@@ -49,7 +49,7 @@ console.log(`Show: ${base}  (${path.resolve(dir)})`);
 // ---------- .txt log ----------
 const txtPath = path.join(dir, base + '.txt');
 const cuts = [];
-let midnightMarks = 0, partMarks = 0, endTc = null, isoLines = 0;
+let midnightMarks = 0, partMarks = 0, endTc = null, isoLines = 0, restarts = 0;
 const lineMarks = { 'counted on': 0, held: 0, 'from PC clock': 0 }; // cuts whose line TC deck wasn't reporting
 const boxes = new Map(); // cut number → ISO TC, from "-- BOX (cut 0012) ISO TC 01:00:00:10: …" lines
 if (!fs.existsSync(txtPath)) problem(`no .txt log (${base}.txt)`);
@@ -64,6 +64,7 @@ else {
     const lm = /^\d+$/.test(c[0]) && (c[6] || '').match(/\[line TC (counted on|held|from PC clock): /);
     if (lm) lineMarks[lm[1]]++;
     if (c[0] === '-- ISO TC') isoLines++;
+    if (c[0] === '-- RESTART') restarts++;
     if (/^\d+$/.test(c[0])) cuts.push({ n: +c[0], raw: c[0], lineTc: c[2], isoTc: c[3], input: c[4] && c[4].trim(), box: /^BOX: /.test(c[6] || ''), noIso: /^— no ISO —/.test(c[6] || ''),
       counted: /\(OFFLINE: TC counted on\)/.test(c[6] || ''), gapTag: /\((NOT RECORDING|OFFLINE|NO TIMECODE)\)/.test(c[6] || '') });
   }
@@ -75,6 +76,7 @@ else {
   if (nLine) console.log(`.txt  ${nLine} cut${nLine === 1 ? '' : 's'} stamped while the line TC deck wasn't reporting (${Object.entries(lineMarks).filter(([, n]) => n).map(([k, n]) => `${k}: ${n}`).join(', ')}): see the "-- LINE TC" lines`);
   const nCount = cuts.filter(c => c.counted).length;
   if (nCount || isoLines) console.log(`.txt  ${nCount} cut${nCount === 1 ? '' : 's'} to an ISO deck counted on while it wasn't reporting, ${isoLines} "-- ISO TC" line${isoLines === 1 ? '' : 's'}: see them for whether each matched when it was back`);
+  if (restarts) console.log(`.txt  ${restarts} "-- RESTART" line${restarts === 1 ? '' : 's'}: the monitor stopped while logging and this log carried on (or was closed) after it; see them for the time with nothing logged`);
   const v24 = cuts.length && cuts[0].raw.length < 4;
   console.log(`.txt  ${cuts.length} cuts, numbered ${cuts.length ? cuts[0].raw + '-' + cuts[cuts.length - 1].raw : '-'}${v24 ? ' (3-digit numbers: a v2.4 log)' : ''}, END line: ${endTc ? 'yes' : 'NO (still logging, or the server stopped without closing it)'}`);
 }

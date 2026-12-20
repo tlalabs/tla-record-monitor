@@ -29,6 +29,8 @@ node server.js            real devices
 node server.js --demo     simulated devices and switcher, to try everything safely
 node server.js --debug    real devices, printing raw TASCAM / switcher traffic, and saving
                           the switcher's tally to the captures folder
+node server.js --keep-running   real devices; started again if it stops unexpectedly (what the
+                          shortcuts run: see below)
 ```
 
 Keep that window open while you work. Ctrl+C stops it cleanly (it closes any open EDL and
@@ -44,9 +46,10 @@ node server.js --shortcut --startup   the same, plus one in the Startup folder: 
 node server.js --shortcut D:\Shows\Final\config.json   shortcuts for another config
 ```
 
-Each shortcut opens a command prompt running the monitor, exactly as if you'd typed the command:
-Ctrl+C stops it as before, and the window stays open afterwards so any message can still be read
-(close it, or type `exit`). A config in another folder or with another name gets its own shortcut,
+Each shortcut opens a command prompt running the monitor, exactly as if you'd typed the command
+with `--keep-running` (below): Ctrl+C stops it as before, and the window stays open afterwards so any
+message can still be read (close it, or type `exit`). Shortcuts made before version 3.0's crash
+handling don't have `--keep-running`: run `--shortcut` again to remake them. A config in another folder or with another name gets its own shortcut,
 named after it, for example *WPT Record Monitor (Final)*. Run the command again after moving the
 monitor's folder or installing a new Node.js. To remove a shortcut, delete it: the Startup one is in
 the folder that Windows key + R → `shell:startup` opens.
@@ -66,6 +69,24 @@ cmd /k ""C:\Program Files\nodejs\node.exe" "C:\WPT\wpt-record-monitor\server.js"
 ```
 
 Name it *WPT Record Monitor*. To start it at sign-in, copy it into the `shell:startup` folder.
+
+**If the monitor stops unexpectedly.** A dead monitor doesn't stop anything recording: the decks,
+the TASCAM and REAPER keep going on their own. What stops is the watching: the alarms go quiet, the
+pages say they've lost the server, and the EDL isn't logging cuts. The shortcuts (and
+`node server.js --keep-running`) start it again 2 seconds later, with a line in the window saying it
+stopped and why; Task Manager then shows two `node.exe`, one watching the other. If it stops three
+times in a row within 30 seconds of starting, it gives up and says so: read the messages above it.
+It isn't started again after Ctrl+C or the window's X, or when there's a problem to fix first (no
+config file, the port already in use). An error it can't carry on from is written, with the details
+for a developer, to `monitor-crash.log` next to `config.json`.
+
+If logging was on, it carries on by itself in the same .txt and .edl when the monitor is back within
+5 minutes. The .txt gets a `-- RESTART` line with the time nothing was logged, and in the .edl the shot
+that was on air when it stopped runs on to the first cut after it, with a comment saying so: check that
+stretch against the line cut. Back after longer (the PC was off, say), the Control page shows **EDL LEFT
+OPEN** and asks: **Carry on in the same files**, or **Close that log** (its last cut then ends when the
+monitor stopped). Start logging also closes it and starts new files. Started without
+`--keep-running`, start it again by hand: logging carries on in the same way.
 
 **First time, on a new PC:** with no `config.json` in the folder the server still starts, and
 every page opens the Settings page. Add the decks, the TASCAM and the switcher there, press **Save**, and

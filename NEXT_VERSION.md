@@ -501,6 +501,29 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > Tested: the version and build on the pages, Settings, the first line and the .txt header; build.json
 > read from an unzipped release on Node 18.15; the commit read from a checkout with loose and packed
 > refs; a build.json with nonsense in it ignored.
+>
+> **2.2 (done): a log on disk, with who did it.** Everything the server window shows also goes to
+> `logs\monitor_<date>.log` next to the config (a new file each day; each line with the date and the
+> time to the millisecond). Written in the background and never able to stop the monitor: if the
+> file can't be written (disk full, folder read-only) the lines wait in memory and it tries again
+> every 3 s, saying so once. Ctrl+C, the window's X and a crash write what's left first. Not in demo
+> mode. Each action says where it came from: `(from this PC)` or the other screen's address, for
+> commands (and each deck's result), Arm, Bypass and Restore, Start and Stop logging (with the cut
+> count), the line TC deck and offset, renames, labels, mapping, the show name, settings saves,
+> profiles and the PIN. Alarm changes go in once a second, devices that change together on one line
+> (`STATUS HD 02: ALARM, OFFLINE (was OK)`, then `STATUS HD 02: OK (was ALARM, OFFLINE)`); a warning
+> has to last two seconds (so the second after Record before the timecode moves isn't a line), and
+> nothing for the first 10 s after start. The Control page's new **Activity · all screens** list shows
+> the same actions and alarm changes, from every screen, newest first (`GET /api/log?n=100`, or
+> `?since=` for the newer ones). The TASCAM password never goes in: `--debug` now shows its login as
+> `••••`. The window also says when the monitor shuts down and why.
+> Tested against the mocks, on Node 18.15: a session (arm, record, Start logging, HD 02 dropped and
+> back, stop, Stop logging, format) and then bypass, rename, label, mapping, show name, offset and a
+> TASCAM record from a second address, and a settings save: the file tells it in order with the
+> addresses, and both addresses get the same Activity list; the password nowhere with `--debug`; a
+> log folder that can't be written (warned once, then caught up with nothing lost); Ctrl+C; demo mode
+> (no file). Still to check on the show PC: the file appears next to `config.json`, and an action from
+> another screen shows that screen's address (in `REAL_KIT_CHECKS.md`).
 
 ---
 

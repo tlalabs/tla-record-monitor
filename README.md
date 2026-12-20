@@ -276,6 +276,18 @@ Select devices with the checkboxes, or with All, None and one button for each gr
   isn't what most of them record. Like a clip name, it applies to the next clip.
 - Every command and its result are printed in the server window and on the page.
 
+**Activity · all screens** (at the bottom of the Control page) lists what anyone did, on any screen,
+newest first: commands and each deck's result, Arm, Bypass, Start and Stop logging, renames, labels,
+mapping, the show name and settings saves, each with **(from this PC)** or the address of the screen it
+came from, and alarm changes in amber (green when a device is back to OK), such as
+`STATUS HD 02: ALARM, OFFLINE (was OK)`. A warning shows once it has lasted two seconds.
+
+**The log file.** Everything the server window shows is also written to `logs\monitor_<date>.log` in
+the folder that holds `config.json` (a new file each day), with the date and the time to the
+millisecond on every line. After a show it's the record of who pressed what and when a deck dropped.
+If it can't be written (disk full), the monitor carries on, says so in its window, and catches up when
+it can. Passwords never go in it. Delete old ones whenever you like; demo mode writes none.
+
 ## Edit decision list
 
 1. On the Control page, set each **ISO deck's switcher source** (vMix input, TSL source or ATEM

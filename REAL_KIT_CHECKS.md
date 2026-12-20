@@ -53,6 +53,14 @@ Covers v3 items 1–6 and 8 (`NEXT_VERSION.md`) and the checks still open from v
       don't want that on show days, delete it: Windows key + R → `shell:startup` → delete
       *WPT Record Monitor*.
 
+- [ ] The log file (review 2.2): next to `config.json` there's a `logs` folder with
+      `monitor_<today>.log`. Open it in Notepad: the first line is the start line, with the version.
+- [ ] From another screen on the show network, open the Control page and press **Bypass** on a deck,
+      then **Restore**. On the show PC's Control page, **Activity · all screens** has both lines, with
+      that screen's IP address (not "this PC"), and so does the log file. Note the address: ________
+- [ ] With `--debug`, the TASCAM login shows as `TASCAM >> •••• (the password)`, and the password isn't
+      in the log file (search it in Notepad).
+
 ## 2. Devices connect (item 2, and v2)
 
 - [ ] Every HyperDeck shows online with its model and firmware; the TASCAM and REAPER are online.

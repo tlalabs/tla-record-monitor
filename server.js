@@ -175,7 +175,14 @@ if (args.includes('--shortcut') || args.includes('--startup')) makeShortcuts(arg
 // Anything else (a crash, taskkill /f) starts it again after 2 s, unless it keeps stopping straight away.
 function keepRunning() {
   const { spawn } = require('child_process');
-  const say = s => console.log(`${new Date().toTimeString().slice(0, 8)} ${s}`);
+  const say = s => {
+    const d = new Date(), p2 = n => String(n).padStart(2, '0'), day = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+    console.log(`${d.toTimeString().slice(0, 8)} ${s}`);
+    if (!DEMO) try { // the same log on disk as the monitor's (review 2.2)
+      const dir = path.join(path.dirname(cfgPath), 'logs'); fs.mkdirSync(dir, { recursive: true });
+      fs.appendFileSync(path.join(dir, `monitor_${day}.log`), `${day} ${d.toTimeString().slice(0, 8)}.${String(d.getMilliseconds()).padStart(3, '0')}  ${s}\r\n`);
+    } catch {}
+  };
   const childArgs = [__filename, ...args.filter(a => a !== '--keep-running')];
   let child = null, stopping = false, quick = 0, starts = 0;
   const run = () => {
@@ -205,7 +212,59 @@ const RUNTIME = path.join(CFG_DIR, 'runtime-state.json');
 const BACKUP = path.join(CFG_DIR, 'config.backup.json');
 const PROFILES = path.join(CFG_DIR, 'profiles');
 
-const log = (...a) => console.log(new Date().toTimeString().slice(0, 8), ...a);
+const log = (...a) => {
+  const t = Date.now();
+  console.log(new Date(t).toTimeString().slice(0, 8), ...a);
+  try { diskLog.add(t, require('util').format(...a)); } catch {}
+};
+// ---------- the log on disk (review 2.2) ----------
+// Every log() line also goes to logs/monitor_<yyyy-mm-dd>.log next to the config (not in demo mode), so
+// after a show there's a record of who pressed what and when a deck dropped. Written in the background,
+// one append at a time, and it never throws (log() is called from the cut path): a failed write keeps
+// the lines in memory (the newest 20,000) and tries again every 3 s. No line may carry a password:
+// --debug shows the TASCAM login as •••• (Tascam.login()).
+const logDay = t => { const d = new Date(t); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const logStamp = t => { const d = new Date(t); return `${logDay(t)} ${d.toTimeString().slice(0, 8)}.${pad(d.getMilliseconds(), 3)}`; };
+const LOG_DIR = path.join(CFG_DIR, 'logs');
+const diskLog = {
+  q: [], busy: false, failing: '',
+  file: t => path.join(LOG_DIR, `monitor_${logDay(t)}.log`),
+  add(t, text) {
+    if (DEMO) return;
+    if (this.q.length >= 20000) this.q.shift();
+    this.q.push([t, String(text).replace(/\r?\n/g, '\r\n    ')]);
+    if (!this.busy) { this.busy = true; setImmediate(() => this.flush()); }
+  },
+  // the oldest lines of one day, up to 2000 at a time
+  batch() {
+    const day = logDay(this.q[0][0]);
+    let n = 0, text = '';
+    while (n < this.q.length && n < 2000 && logDay(this.q[n][0]) === day) { text += `${logStamp(this.q[n][0])}  ${this.q[n][1]}\r\n`; n++; }
+    return { n, text, file: this.file(this.q[0][0]) };
+  },
+  flush() {
+    try {
+      if (!this.q.length) { this.busy = false; return; }
+      const { n, text, file } = this.batch();
+      fs.mkdir(LOG_DIR, { recursive: true }, () => fs.appendFile(file, text, e => {
+        try {
+          if (e) {
+            if (this.failing !== e.code) { this.failing = e.code; console.log(`${new Date().toTimeString().slice(0, 8)} Log file: can't write ${file} (${e.code || e.message}); trying again every 3 s`); }
+            setTimeout(() => this.flush(), 3000); return;
+          }
+          if (this.failing) { this.failing = ''; console.log(`${new Date().toTimeString().slice(0, 8)} Log file: writing again, nothing lost`); }
+          this.q.splice(0, n);
+          if (this.q.length) setImmediate(() => this.flush()); else this.busy = false;
+        } catch { this.busy = false; }
+      }));
+    } catch { this.busy = false; }
+  },
+  flushSync() { // at shutdown and in a crash
+    if (!this.q.length) return;
+    try { fs.mkdirSync(LOG_DIR, { recursive: true }); } catch {}
+    while (this.q.length) { const { n, text, file } = this.batch(); try { fs.appendFileSync(file, text); } catch {} this.q.splice(0, n); }
+  },
+};
 const pad = (n, w = 2) => String(n).padStart(w, '0');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const secToTc = (s, fps) => {
@@ -1024,7 +1083,8 @@ class Tascam extends TcpDevice {
       else if (/password/i.test(this.buf) && !this.sentPw) {
         this.sentPw = true; this.buf = '';
         this.set({ error: 'logging in…' });
-        this.write((this.c.password ?? 'DA-6400') + '\r\n');
+        this.dbg('>>', '•••• (the password)'); // never the password itself: --debug lines go to the log file too
+        TcpDevice.prototype.write.call(this, (this.c.password ?? 'DA-6400') + '\r\n');
         return;
       } else if (/^0[0-9A-F]{2}/m.test(this.buf)) this.startPolling();
       else return;
@@ -2813,7 +2873,7 @@ function mergeSettings(cur, base, next, resolve) {
   }
   return { merged: unflatSettings(out), conflicts };
 }
-function saveSettings(b) {
+function saveSettings(b, from = '') {
   if (!isObj(b.base) || !isObj(b.next)) return [400, { error: 'bad request' }];
   // devices are matched by ID, so two with the same ID can't be saved (they'd merge into one)
   const seen = new Set(), dups = (Array.isArray(b.next.devices) ? b.next.devices : []).filter(d => isObj(d) && (seen.has(d.id) || !seen.add(d.id)));
@@ -2833,7 +2893,7 @@ function saveSettings(b) {
   applySettings(next);
   const saved = writeConfig(true);
   saveRuntime();
-  log(`Settings saved${plan.lines.length ? ': ' + plan.lines.join('; ') : ''}`);
+  act(`Settings saved${plan.lines.length ? ': ' + plan.lines.join('; ') : ''}`, from);
   return [200, { ok: true, saved, saveError: cfgSave.error, lines: plan.lines, restart: plan.restart, settings: clientView(cfg),
     edl: edl.active ? `The EDL kept logging (${edl.total()} cut${edl.total() === 1 ? '' : 's'}).` : '' }];
 }
@@ -3130,6 +3190,51 @@ async function tryUnlock(req, res, pin) {
   return [200, { ok: true }];
 }
 
+// ---------- what happened, for every screen (review 2.2) ----------
+// Actions (commands, arm, bypass, EDL, renames, mapping, settings) with the address they came from, and
+// alarm changes, kept in memory (the last 500) for GET /api/log and the Control page's Activity list.
+// Each is a log() line as well, so it's in the log file too.
+const activity = {
+  seq: 0, list: [],
+  add(kind, text) { this.list.push({ seq: ++this.seq, t: Date.now(), kind, text }); if (this.list.length > 500) this.list.shift(); },
+};
+// who sent a request: "this PC" for the monitor's own machine, otherwise its address
+const who = req => { const a = String((req && req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, ''); return a === '127.0.0.1' || a === '::1' ? 'this PC' : a || 'unknown'; };
+const act = (text, from) => { const line = from ? `${text} (from ${from})` : text; log(line); activity.add('action', line); };
+// Alarm changes: once a second, each device's level and issues against the last state logged. A warning
+// counts once it's been seen two seconds running (so the second a deck takes to show its timecode moving
+// after Record isn't a line of its own); an alarm, or a device back to OK, is logged at once. Devices that
+// change the same way in the same second share a line ("STATUS HD 01, HD 02: ALARM, OFFLINE (was OK)").
+// Not in the first 10 s after start.
+const LEVEL_WORD = { ok: 'OK', idle: 'STOPPED', warn: 'WARNING', alarm: 'ALARM', bypass: 'BYPASSED' };
+const alarmLog = {
+  last: new Map(), startAt: Date.now(),
+  // a timecode check's offset moves a frame or two from second to second: one state, not many
+  key: s => s.level === 'bypass' ? 'bypass' : `${s.level}|${s.issues.map(i => i.replace(/^TC .+ vs /, 'TC OUT vs ')).join('|')}`,
+  desc: s => s.level === 'bypass' ? 'BYPASSED' : `${LEVEL_WORD[s.level] || s.level.toUpperCase()}${s.issues.length ? ', ' + s.issues.join(' · ') : ''}`,
+  run() {
+    const groups = new Map(), early = Date.now() - this.startAt < 10000;
+    for (const d of devices) {
+      try {
+        const s = d.snapshot(), k = this.key(s), was = this.last.get(d.c.id);
+        if (early || !was) { this.last.set(d.c.id, { k, desc: this.desc(s) }); continue; }
+        if (was.k === k) { was.pend = null; continue; }
+        if (s.level === 'warn' && was.pend !== k) { was.pend = k; continue; } // a warning seen once: wait for the next second
+        this.last.set(d.c.id, { k, desc: this.desc(s) });
+        const g = `${was.k}>${k}`;
+        if (!groups.has(g)) groups.set(g, { names: [], now: this.desc(s), was: was.desc });
+        groups.get(g).names.push(d.c.name);
+      } catch (e) { log(`status log: ${d.c.name}: ${e.message}`); }
+    }
+    for (const id of [...this.last.keys()]) if (!devices.some(d => d.c.id === id)) this.last.delete(id);
+    for (const g of groups.values()) {
+      const line = `STATUS ${g.names.join(', ')}: ${g.now} (was ${g.was})`;
+      log(line); activity.add('alarm', line);
+    }
+  },
+};
+setInterval(() => alarmLog.run(), 1000);
+
 const snapshot = () => {
   const list = devices.map(d => d.snapshot());
   const active = list.filter(d => d.level !== 'bypass');
@@ -3192,18 +3297,18 @@ const refusedLogged = new Map(); // what + where → when last logged, so a page
 const redirect = (res, to) => { res.writeHead(302, { Location: to }); res.end(); };
 const cleanText = (v, max) => String(v ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, max);
 
-async function runCommand(b) {
+async function runCommand(b, from = '') {
   const ACTIONS = ['record', 'stop', 'prefix', 'format', 'codec'];
   if (!ACTIONS.includes(b.action)) throw new Error('unknown action');
   if (b.action === 'codec' && !codecAllowed(b.codec)) throw new Error('not a codec this monitor knows');
   if (b.action === 'format' && b.confirm !== 'FORMAT') throw new Error('format needs confirmation');
   if (b.action === 'format' && cfg.allowFormat === false) throw new Error('formatting is turned off in Settings (Allow format)');
   const targets = (b.targets || []).map(t => ({ t, d: devices.find(x => x.c.id === t.id) })).filter(x => x.d);
-  log(`COMMAND ${b.action.toUpperCase()} → ${targets.map(x => x.d.c.name).join(', ')}`);
+  act(`COMMAND ${b.action.toUpperCase()}${b.action === 'codec' ? ' ' + codecLabel(b.codec) : ''} → ${targets.map(x => x.d.c.name).join(', ') || 'nothing'}`, from);
   const results = await Promise.all(targets.map(({ t, d }) => {
     d.busy = (d.busy || 0) + 1; // a Settings save won't reconnect or remove a device mid-command
     return d.do(Object.assign({}, b, t)).then(msg => ({ id: d.c.id, name: d.c.name, ok: true, msg }), e => ({ id: d.c.id, name: d.c.name, ok: false, msg: e.message, formatted: !!e.formatted }))
-      .then(r => { d.busy--; log(`  ${r.name}: ${r.ok ? 'OK' : 'FAILED'} — ${r.msg}`); return r; });
+      .then(r => { d.busy--; const line = `  ${r.name}: ${r.ok ? 'OK' : 'FAILED'} — ${r.msg}`; log(line); activity.add('action', line.trim()); return r; });
   }));
   if (b.action === 'codec') codecCheck.run(); // the tiles show the new codecs checked now, not up to a second later
   return results;
@@ -3260,7 +3365,7 @@ function formatPlan(b) {
   }
   return { filesystem: fsType, load, drives, problems, warnings, unknown: drives.filter(x => x.cur && !x.curLoad).map(x => ({ what: x.what, cur: x.cur })) };
 }
-async function formatRoute(req, res, b) {
+async function formatRoute(req, res, b, from = '') {
   if (!unlocked(req)) return json(res, 401, { error: 'Format needs the PIN', pin: true });
   if (b.confirm !== 'FORMAT') return json(res, 400, { error: 'format needs confirmation' });
   if (cfg.allowFormat === false) return json(res, 400, { error: 'formatting is turned off in Settings (Allow format)' });
@@ -3268,10 +3373,10 @@ async function formatRoute(req, res, b) {
   if (plan.problems.length) return json(res, 400, { error: `Not formatted: ${plan.problems.join('; ')}` });
   const ack = new Set(Array.isArray(b.ack) ? b.ack : []);
   if (plan.warnings.some(w => !ack.has(w.key))) {
-    log(`COMMAND FORMAT refused: the load check changed or wasn't acknowledged (${plan.warnings.map(w => w.key.split(':')[0]).join(', ')})`);
+    act(`COMMAND FORMAT refused: the load check changed or wasn't acknowledged (${plan.warnings.map(w => w.key.split(':')[0]).join(', ')})`, from);
     return json(res, 409, { error: 'Not formatted: the load check found something to look at first', check: plan });
   }
-  const results = await runCommand(b);
+  const results = await runCommand(b, from);
   if (plan.drives.length && results.some(r => (r.ok || r.formatted) && plan.drives.some(x => x.id === r.id))) {
     runtime.lastLoad = plan.load; runtime.lastLoadAt = Date.now(); runtime.lastFs = plan.filesystem; saveRuntime();
     log(`Format: Load ${plan.load} (${plan.filesystem}) is now the load formatted last`);
@@ -3322,10 +3427,10 @@ async function settingsRoute(req, res, url, q, b) {
   if (!url.startsWith('/api/settings') && !url.startsWith('/api/profiles') && url !== '/api/pin') return null;
   if (!unlocked(req)) return [401, { error: 'Settings are locked: enter the PIN', pin: true }];
   if (url === '/api/settings' && !post) return [200, settingsInfo()];
-  if (url === '/api/settings' && post) return saveSettings(b);
+  if (url === '/api/settings' && post) return saveSettings(b, who(req));
   if (url === '/api/settings/test' && post) {
     const r = await testTarget(b), c = b.vmix || b.tsl || b.atem || b.device || {};
-    log(`TEST ${c.name || (b.vmix ? 'vMix' : b.tsl ? 'TSL' : b.atem ? 'ATEM' : c.type)} ${b.tsl ? 'port ' + c.port : c.host + (c.port ? ':' + c.port : '')}: ${r.ok === true ? 'OK' : r.ok ? 'CHECK' : 'FAILED'}: ${r.text}`);
+    log(`TEST (from ${who(req)}) ${c.name || (b.vmix ? 'vMix' : b.tsl ? 'TSL' : b.atem ? 'ATEM' : c.type)} ${b.tsl ? 'port ' + c.port : c.host + (c.port ? ':' + c.port : '')}: ${r.ok === true ? 'OK' : r.ok ? 'CHECK' : 'FAILED'}: ${r.text}`);
     return [200, r];
   }
   if (url === '/api/settings/import' && post) return settingsFromText(String(b.text || ''));
@@ -3352,7 +3457,7 @@ async function settingsRoute(req, res, url, q, b) {
     if (fs.existsSync(f) && !b.overwrite) return [409, { exists: true, name }];
     fs.mkdirSync(PROFILES, { recursive: true });
     writeAtomic(f, profileText(c));
-    log(`Settings: profile "${name}" saved`);
+    act(`Settings: profile "${name}" saved`, who(req));
     return [200, { ok: true, name, profiles: listProfiles() }];
   }
   if (url === '/api/profiles/delete' && post) {
@@ -3360,14 +3465,14 @@ async function settingsRoute(req, res, url, q, b) {
     const f = profileFile(b.name || '');
     if (!safeName(b.name || '', 40) || !fs.existsSync(f)) return [404, { error: 'No such profile' }];
     fs.unlinkSync(f);
-    log(`Settings: profile "${safeName(b.name, 40)}" deleted`);
+    act(`Settings: profile "${safeName(b.name, 40)}" deleted`, who(req));
     return [200, { ok: true, profiles: listProfiles() }];
   }
   if (url === '/api/pin' && post) {
     const pin = String(b.pin ?? '');
     if (pin && !/^\d{4,8}$/.test(pin)) return [400, { error: 'The PIN must be 4 to 8 digits' }];
-    if (pin) { cfg.pin = await hashPin(pin); pinSessions.clear(); newPinSession(res); log('Settings: PIN set'); }
-    else { delete cfg.pin; pinSessions.clear(); log('Settings: PIN turned off'); }
+    if (pin) { cfg.pin = await hashPin(pin); pinSessions.clear(); newPinSession(res); act('Settings: PIN set', who(req)); }
+    else { delete cfg.pin; pinSessions.clear(); act('Settings: PIN turned off', who(req)); }
     const saved = writeConfig(false); saveRuntime();
     return [200, { ok: true, pinSet: !!cfg.pin, saved, saveError: cfgSave.error }];
   }
@@ -3385,6 +3490,11 @@ const server = http.createServer(async (req, res) => {
       clients.add(res); req.on('close', () => clients.delete(res)); return;
     }
     if (url === '/api/state') return json(res, 200, snapshot());
+    if (url === '/api/log') { // the recent actions and alarm changes (review 2.2): ?n=100, or ?since=<seq> for the newer ones
+      const since = +u.searchParams.get('since') || 0, n = Math.max(1, Math.min(500, +u.searchParams.get('n') || 100));
+      const lines = since ? activity.list.filter(x => x.seq > since) : activity.list.slice(-n);
+      return json(res, 200, { seq: activity.seq, lines });
+    }
     if (req.method === 'POST') {
       const no = postRefused(req);
       if (no) {
@@ -3402,27 +3512,37 @@ const server = http.createServer(async (req, res) => {
     if (sr === 'sent') return;
     if (sr) return json(res, sr[0], sr[1]);
     if (req.method === 'POST') {
-      if (url === '/api/arm') { runtime.armed = !!b.armed; saveRuntime(); log(`show ${runtime.armed ? 'ARMED' : 'DISARMED'}`); return json(res, 200, {}); }
-      if (url === '/api/bypass') { if (b.id) { if (b.bypass) runtime.bypass[b.id] = true; else delete runtime.bypass[b.id]; saveRuntime(); } return json(res, 200, {}); }
+      const from = who(req);
+      if (url === '/api/arm') { const was = runtime.armed; runtime.armed = !!b.armed; saveRuntime(); act(`show ${runtime.armed ? 'ARMED' : 'DISARMED'}${was === runtime.armed ? ' (it already was)' : ''}`, from); return json(res, 200, {}); }
+      if (url === '/api/bypass') {
+        const d = devices.find(x => x.c.id === b.id);
+        if (b.id) {
+          const was = !!runtime.bypass[b.id];
+          if (b.bypass) runtime.bypass[b.id] = true; else delete runtime.bypass[b.id];
+          saveRuntime();
+          if (was !== !!b.bypass) act(`${d ? d.c.name : b.id} ${b.bypass ? 'BYPASSED: ignored by all alarms until restored' : 'restored: alarms on again'}`, from);
+        }
+        return json(res, 200, {});
+      }
       // names, labels, mapping and show name are settings too: the Control page edits them in place
       if (url === '/api/rename') {
         const d = devices.find(x => x.c.id === b.id);
         if (!d) return json(res, 404, { error: 'no such device' });
         const name = cleanText(b.name, 24);
         if (!name) return json(res, 400, { error: 'a device needs a name', name: d.c.name });
-        if (name !== d.c.name) { log(`${d.c.id} renamed from "${d.c.name}" to "${name}"`); d.c.name = name; d.set({ name }); saveShowData(); }
+        if (name !== d.c.name) { act(`${d.c.id} renamed from "${d.c.name}" to "${name}"`, from); d.c.name = name; d.set({ name }); saveShowData(); }
         return json(res, 200, { name });
       }
       if (url === '/api/label') {
         const d = devices.find(x => x.c.id === b.id);
         if (!d) return json(res, 404, { error: 'no such device' });
         const label = cleanText(b.label, 32).toUpperCase();
-        if (label !== (d.c.label || '')) { d.c.label = label; saveShowData(); log(`${b.id} source label "${label}"`); }
+        if (label !== (d.c.label || '')) { d.c.label = label; saveShowData(); act(`${d.c.name} source label ${label ? `"${label}"` : 'cleared'}`, from); }
         return json(res, 200, { label });
       }
       if (url === '/api/show') {
         const name = cleanText(b.showName, 40);
-        if (name !== cfg.showName) { cfg.showName = name; saveShowData(); }
+        if (name !== cfg.showName) { act(`show name "${name}" (was "${cfg.showName}")`, from); cfg.showName = name; saveShowData(); }
         return json(res, 200, {});
       }
       if (url === '/api/map') { // a deck's source on the active switcher ({ input: null } = none)
@@ -3432,22 +3552,30 @@ const server = http.createServer(async (req, res) => {
         if (b.type && b.type !== t) return json(res, 409, { error: `The switcher is now ${SW_TYPES[t]}: reload the page` });
         const [lo, hi] = SRC_RANGE[f], n = b.input === null || b.input === '' || b.input === undefined ? NaN : +b.input;
         const v = Number.isInteger(n) && n >= lo && n <= hi ? n : null; // vMix: 0 is none, as before
-        if (v !== d.c[f]) { d.c[f] = v; saveShowData(); log(`${b.id} mapped to ${v != null ? SRC_WORD[t] + ' ' + v : 'no ' + SRC_WORD[t]}`); }
+        if (v !== d.c[f]) { d.c[f] = v; saveShowData(); act(`${d.c.name} mapped to ${v != null ? SRC_WORD[t] + ' ' + v : 'no ' + SRC_WORD[t]}`, from); }
         return json(res, 200, {});
       }
       if (url === '/api/edl') {
-        if ('ref' in b) runtime.edlRef = String(b.ref || '');
-        if ('offset' in b) runtime.edlOffset = Math.max(-300, Math.min(300, parseInt(b.offset, 10) || 0));
+        if ('ref' in b && String(b.ref || '') !== runtime.edlRef) {
+          runtime.edlRef = String(b.ref || ''); const r = devices.find(x => x.c.id === runtime.edlRef);
+          act(`EDL: line TC from ${r ? r.c.name : 'the computer clock'}`, from);
+        }
+        if ('offset' in b) {
+          const o = Math.max(-300, Math.min(300, parseInt(b.offset, 10) || 0));
+          if (o !== runtime.edlOffset) act(`EDL: line TC offset ${o} frames (was ${runtime.edlOffset})`, from);
+          runtime.edlOffset = o;
+        }
         saveRuntime();
-        if (b.action === 'start') edl.start();
-        if (b.action === 'stop') edl.stop();
+        if (b.action === 'start') { act(`EDL: Start logging${edl.active ? ' (it already was)' : ''}`, from); edl.start(); }
+        if (b.action === 'stop') { act(`EDL: Stop logging${edl.active ? ` (${edl.total()} cuts)` : ' (it wasn\'t logging)'}`, from); edl.stop(); }
+        if (b.action === 'resume' || b.action === 'close-old') act(`EDL: ${b.action === 'resume' ? 'carry on in the log left open' : 'close the log left open'}`, from);
         if (b.action === 'resume' && !edl.resume('carried on from the Control page')) return json(res, 409, Object.assign(edl.info(), { error: edl.active ? 'Logging is already on' : 'There is no log to carry on' }));
         if (b.action === 'close-old') edl.closeOld('closed from the Control page');
         return json(res, 200, edl.info());
       }
       if (url === '/api/cmd') {
-        if (b.action === 'format') return await formatRoute(req, res, b); // await: an error is answered, not a crash
-        return json(res, 200, { results: await runCommand(b) });
+        if (b.action === 'format') return await formatRoute(req, res, b, from); // await: an error is answered, not a crash
+        return json(res, 200, { results: await runCommand(b, from) });
       }
       if (url === '/api/format/check') return json(res, 200, formatPlan(b));
     }
@@ -3492,7 +3620,8 @@ server.on('error', e => {
 });
 
 // close sessions cleanly on Ctrl+C: finish the EDL, free the TASCAM's telnet slot, and save any settings still unsaved
-const shutdown = () => {
+const shutdown = sig => {
+  log(`Shutting down (${sig === 'SIGHUP' ? 'the window was closed' : sig === 'SIGINT' ? 'Ctrl+C' : sig || 'asked to stop'})`);
   try { edl.stop(); } catch {}
   try { edl.rescue(); } catch {}
   try {
@@ -3503,7 +3632,7 @@ const shutdown = () => {
   } catch {}
   devices.forEach(d => d.stop && d.stop()); if (sw) sw.stop();
   capture.flushSync();
-  setTimeout(() => process.exit(0), 200);
+  setTimeout(() => { diskLog.flushSync(); process.exit(0); }, 200);
 };
 process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);
 process.on('SIGHUP', shutdown); // Windows: the server window closed with its X (Windows allows about 10 s)
@@ -3526,6 +3655,7 @@ function crash(kind, e) {
     log(process.env.WPT_KEEP_RUNNING ? 'The error is in monitor-crash.log next to the config. Starting the monitor again…'
       : `The monitor has stopped (the error is in monitor-crash.log next to the config). The decks keep recording. Start it again${edl.active ? ': the EDL log carries on in the same files if that is within 5 minutes' : ''}.`);
   } catch {}
+  diskLog.flushSync();
   process.exit(1);
 }
 process.on('uncaughtException', e => crash('uncaught exception', e));

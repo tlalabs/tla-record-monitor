@@ -273,6 +273,15 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   - crash handling (at the end): `crash()` on `uncaughtException` / `unhandledRejection` logs the
     stack, appends it to `monitor-crash.log` next to the config, notes the log (`edl.persist()`),
     rescues unsaved EDL text, flushes the capture and config, and exits 1 (never carries on).
+  - the log on disk (review 2.2): `log()` (near the top) also hands each line to `diskLog`, which
+    appends to `logs/monitor_<yyyy-mm-dd>.log` next to the config in the background (never throws; on a
+    failed write the lines wait, newest 20,000, and it retries every 3 s; `flushSync()` at shutdown and in
+    a crash; nothing in demo mode). No log line may carry a password (the TASCAM login is masked in
+    `--debug`). `act(text, from)` is an action: logged with `(from this PC)` or the caller's address
+    (`who(req)`) and kept in `activity` (the last 500) with the alarm changes from `alarmLog` (once a
+    second, grouped; a warning must last two samples; not in the first 10 s). `GET /api/log?n=` /
+    `?since=<seq>` serves it to the Control page's Activity list. Every route that changes something
+    passes `from` (runCommand, formatRoute, saveSettings and the POST routes).
 - `public/index.html`: monitor page. The tiles are built once per device list (`buildTiles()`, keyed by
   the groups and device IDs) and updated in place (`updateTile()`); the banner and pills too. `setText()`
   / `setHtml()` / `setCls()` / `setAttr()` write only what changed, so the alarm flash and REC pulse run
@@ -281,7 +290,8 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
 - Both pages show the HyperDeck codec: the tile's source-label line (right), the Control page's Codec
   column and **Codec…** dialog (skips recording and offline decks, then a confirm naming decks and codec).
 - `public/control.html`: control page. The table is built once and updated in place, so typing in
-  a field isn't wiped by the 4×/s updates. Keep that property for any new inputs.
+  a field isn't wiped by the 4×/s updates. Keep that property for any new inputs. The Activity list
+  (bottom) polls `/api/log?since=` every 2 s and only adds lines.
 - `public/settings.html`: settings page. Edits live only on the page (`form`) until Save; the 4×/s
   updates only touch status cells, and the 10 s refresh skips while anything is unsaved or focused.
 - `REAL_KIT_CHECKS.md`: the between-shows checklist for the real kit (items 1–6, 8 and the v2 checks).
@@ -293,7 +303,8 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   offset, `edlRun` while logging (what a restart carries on from), the load formatted last (`lastLoad`, `lastLoadAt`, `lastFs`), plus a copy of the labels so
   v2.4 still shows them after a rollback.
 - Written next to the config at run time, all git-ignored: `config.backup.json`,
-  `config.outside-edit.json`, `config_unsaved.json`, `profiles/`, `edl-demo/`, `monitor-crash.log`.
+  `config.outside-edit.json`, `config_unsaved.json`, `profiles/`, `edl-demo/`, `monitor-crash.log`,
+  `logs/`.
 - `tools/`: mock devices and their configs (`mock-config.json` 3 decks, `mock-config-16.json` 16
   decks, `mock-config-tsl.json` and `mock-config-atem.json` the 3 decks on the mock TSL switcher
   and mock ATEM; mock output goes to `tools/mock-edl/`),

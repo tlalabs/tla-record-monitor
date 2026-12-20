@@ -75,6 +75,10 @@
   .log div { padding: 2px 0; }
   .log .ok { color: #6fe0a2; } .log .bad { color: var(--danger); }
   .log:empty { display: none; }
+  .activity { grid-column: 1 / -1; }
+  .act { max-height: 220px; overflow: auto; padding: 8px 14px; font: 12px var(--mono); color: var(--muted); }
+  .act div { padding: 2px 0; white-space: pre-wrap; } .act .alarm { color: #ffb547; } .act .back { color: #6fe0a2; } .act .fail { color: var(--danger); }
+  .act:empty::after { content: 'Nothing yet: commands, EDL starts and stops, settings saves and alarm changes from every screen appear here.'; }
 
   .edl-body { padding: 12px 14px; display: grid; gap: 12px; }
   .kv { display: grid; grid-template-columns: 130px 1fr; gap: 8px 10px; align-items: center; font-size: 13px; }
@@ -214,6 +218,11 @@
     </div>
     <div class="cuts"><table><tbody id="cuts"></tbody></table></div>
     <div class="files" id="files"></div>
+  </section>
+
+  <section class="activity">
+    <h2>Activity · all screens <span class="hint" style="margin:0;letter-spacing:0;text-transform:none;font-weight:400">newest first; also in logs\monitor_&lt;date&gt;.log next to the config</span></h2>
+    <div class="act" id="act"></div>
   </section>
 </main>
 
@@ -855,6 +864,24 @@ function driveSummary() {
 const es = new EventSource('/events');
 es.onmessage = e => render(JSON.parse(e.data));
 loadFiles(); setInterval(loadFiles, 10000);
+// Activity (review 2.2): what every screen did, and alarm changes, from the server (GET /api/log)
+let actSeq = 0;
+async function loadActivity() {
+  try {
+    const r = await fetch('/api/log?' + (actSeq ? 'since=' + actSeq : 'n=100')).then(x => x.json());
+    if (r.seq < actSeq) { actSeq = 0; $('act').textContent = ''; return loadActivity(); } // the monitor restarted
+    const box = $('act');
+    for (const x of r.lines) {
+      const div = document.createElement('div');
+      div.className = x.kind === 'alarm' ? (/^STATUS [^:]*: OK /.test(x.text) ? 'back' : 'alarm') : / FAILED|refused/.test(x.text) ? 'fail' : '';
+      div.textContent = `${new Date(x.t).toLocaleTimeString([], { hour12: false })}  ${x.text}`;
+      box.prepend(div);
+    }
+    while (box.childElementCount > 300) box.lastElementChild.remove();
+    actSeq = r.seq;
+  } catch {}
+}
+loadActivity(); setInterval(loadActivity, 2000);
 </script>
 </body>
 </html>

@@ -16,6 +16,7 @@ edl-demo/
 tools/mock-edl/
 tools/runtime-state.json
 *.log
+logs/
 
 node_modules/
 # written into the release zip (which build it is): never committed

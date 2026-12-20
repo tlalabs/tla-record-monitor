@@ -72,7 +72,11 @@ deck keep only 10 characters of the names it formats (read-back test; `MOCKCUT 0
 `deck 1 drop` + Enter takes mock deck 1 off the network (it keeps recording) until `deck 1 up`; a test
 script sends `MOCKDROP 8000` to the deck's port instead (back after 8 s). That's the line TC dropout test
 (and the ISO one: `MOCKDROP 8000 STOP` also stops it recording while it's gone). `MOCKTC 12:00:00:00` to a
-deck's port jumps its timecode there (the timecode check).
+deck's port jumps its timecode there (the timecode check). Each mock HyperDeck records `QuickTimeProResHQ`
+and answers `configuration`; it takes `configuration: file format: …` for the protocol's every-model
+codecs (`150 invalid state` while recording, `151 invalid codec` for H.265, DNxHR or anything else).
+`MOCKCODEC QuickTimeProResLT` to its port changes it as the front panel would (the codec check), and
+`MOCKRESET 3000` makes a codec change answer `213 deck rebooting` and drop off for 3 s (`MOCKRESET 0`).
 
 Besides the decks in `mock-config.json` (HyperDecks 19901 current firmware, 19902 older firmware,
 TASCAM 19923, vMix 18099), the mocks run spares for Settings tests: HyperDeck 19903, a second TASCAM
@@ -132,6 +136,14 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     USB drive reported as both "slot 3" and an external device is counted once. Format refuses a
     volume name that doesn't fit (`nameProblem()`; never cut short), then reads each name back
     from the deck and throws with `formatted: true` if the deck reports a different one.
+    `ask(line, kind)` queues a poll and waits for its answer (rejects if it never comes): Format and
+    Codec use it to read the transport state from the deck there and then.
+    Codec (item 8): `configuration` (a `211` block) is read at connect and on the slow poll; its
+    `file format` is `s.codec` (`CODECS` / `codecLabel()`; `configSupported` false after a 1xx, then no
+    codec). The `codec` action: `codecAllowed()` (one of `CODECS`, or a value a deck reports now; it goes
+    into a protocol line), refused while recording (live check), `configuration: file format: …`, read
+    back, throws if the deck reports another. `213 deck rebooting` (the protocol: a codec change may
+    restart the deck) is a success for user commands: `codecWanted` is checked when it's back.
   - `Tascam`: DA-6400 TELNET on TCP 23. Login: send Enter → "Enter Password" → password →
     "Login Successful". Commands are `0` + hex code + LF CR, at least 20 ms apart. Telnet IAC
     negotiation is stripped and refused.
@@ -190,6 +202,11 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     gap (AX) naming the decks (`ISO_WHY`); a deck's source TC never comes from line TC. `isoNote()` /
     `isoCheck()` / `isoGone` write the `-- ISO TC` lines (counted on from …, back and matched or not,
     back stopped, still gone at Stop).
+  - `codecCheck` (item 8): every second, the codec most online HyperDecks record (bypassed decks don't
+    count); a deck on another gets `_codecOff` (tile issue `CODEC ProRes LT vs ProRes HQ`, warn), and
+    with no single most every deck gets `CODECS DIFFER`. Offline decks aren't flagged.
+    `warnings.codecCheck`. Also run straight after a codec command. A snapshot's `lead` is the issue
+    that set its level (the banner shows it, not `issues[0]`).
   - `tcCheck` (item 6): every second, each recording HyperDeck against the line TC deck; more than
     `TC_CHECK_FRAMES` (10) apart twice running sets `_tcOff` (tile issue `TC +5 s 12 fr vs HD 01`,
     `tcCheck.info()` for the Control page, `-- TC CHECK` lines while logging). `warnings.tcCheck`.
@@ -255,11 +272,13 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   / `setHtml()` / `setCls()` / `setAttr()` write only what changed, so the alarm flash and REC pulse run
   their full cycle, the Bypass button stays under the pointer and text can be selected (review 5.1).
   Keep it that way: never rebuild on every update.
+- Both pages show the HyperDeck codec: the tile's source-label line (right), the Control page's Codec
+  column and **Codec…** dialog (skips recording and offline decks, then a confirm naming decks and codec).
 - `public/control.html`: control page. The table is built once and updated in place, so typing in
   a field isn't wiped by the 4×/s updates. Keep that property for any new inputs.
 - `public/settings.html`: settings page. Edits live only on the page (`form`) until Save; the 4×/s
   updates only touch status cells, and the 10 s refresh skips while anything is unsaved or focused.
-- `REAL_KIT_CHECKS.md`: the between-shows checklist for the real kit (items 1–6 and the v2 checks).
+- `REAL_KIT_CHECKS.md`: the between-shows checklist for the real kit (items 1–6, 8 and the v2 checks).
   Add to it whenever something can only be confirmed on real hardware.
 - `config.example.json`: config template (`configVersion: 3`). The user's real `config.json` is not in git.
   Since v3 it also holds deck names, source labels (`label`), switcher mapping (`vmixInput`,
@@ -339,6 +358,9 @@ hardware. Treat these as open questions, and use `--debug` captures from the rea
 - Line TC (item 5): the wait at start and counting on through a dropout were tested with mock decks
   that keep recording while off the network. Open: the same on a real deck (unplug its cable), and
   how a real deck's timecode compares with the count when it's back.
+- Codec (item 8): written from Blackmagic's HyperDeck Ethernet Protocol (December 2024). Open: the
+  `file format` names a real deck reports and takes, its replies when it refuses one (while recording,
+  or a codec its model or video format can't take), and whether and how long it restarts (`213`).
 - ISO decks (item 6): the same for an ISO deck on air; what timecode a stopped HyperDeck reports; for
   the timecode check, how far apart real decks on one looped timecode read (the 10-frame margin), and
   that a pulled timecode cable mid-chain shows up.
@@ -357,5 +379,6 @@ Item 4 (EDL from vMix, TSL or ATEM) is done in code; its real-kit checks (a Carb
 the operator's cut list, and a test show on a real ATEM alongside Software Control and Companion)
 are still open. Item 5 (version, name limits, Windows shortcuts, Stop + EDL wording, line TC when
 its deck isn't reporting) is done in code. Item 6 (ISO decks not reporting or not recording at a cut,
-and the timecode check) is done in code. Every check still open on the real kit, for all six items and
+and the timecode check) is done in code. Item 8 (the HyperDeck recording codec: shown, changed from the
+Control page, and the codec check) is done in code. Every check still open on the real kit, for all six items and
 from v2, is in `REAL_KIT_CHECKS.md`.

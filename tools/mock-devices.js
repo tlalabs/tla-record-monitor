@@ -23,6 +23,13 @@
 // (MOCKDROP 8000 STOP: it also stops recording while it's gone). MOCKTC 11:05:00:00 to a deck's port
 // jumps its timecode there, as a deck on other timecode would be (the timecode check).
 //
+// Codec: each mock HyperDeck records QuickTimeProResHQ and answers `configuration` with it. It takes
+// `configuration: file format: …` for the ProRes, DNxHD and H.264 codecs (the protocol's list for every
+// model), refuses it while recording (150 invalid state) and for H.265, DNxHR or anything else (151
+// invalid codec). MOCKCODEC QuickTimeProResLT to a deck's port changes it as if from the deck's front
+// panel (the codec check). MOCKRESET 4000 makes its codec changes answer 213 deck rebooting and take it
+// off the network for 4 s, as the protocol says a codec change may (MOCKRESET 0: off).
+//
 // Fast cutting, for testing long EDLs: type  fast 3000  and Enter in this window, and the mock
 // vMix cuts 3,000 times, one every 80 ms (fast 3000 50 for every 50 ms), then holds still until
 // you type  auto . Start logging first.
@@ -70,9 +77,13 @@ const tcString = fr => { fr %= 30 * 86400; return `${p2(Math.floor(fr / 108000))
 
 // ---------- HyperDeck (TCP 9993 protocol) ----------
 const decks = {};
+// the codecs a mock deck takes (`configuration: file format:`): the protocol's list for every model (a
+// Studio HD Plus); anything else (H.265, DNxHR …) gets 151 invalid codec
+const MOCK_CODECS = ['H.264High_SDI', 'H.264High', 'H.264Medium', 'H.264Low', 'QuickTimeProResHQ', 'QuickTimeProRes', 'QuickTimeProResLT',
+  'QuickTimeProResProxy', 'QuickTimeDNxHD220x', 'DNxHD220x', 'QuickTimeDNxHD145', 'DNxHD145', 'QuickTimeDNxHD45', 'DNxHD45'];
 function hyperdeck(port, modern) {
   const tag = `HD:${port}`, num = p2(port - 19900);
-  let status = 'stopped', tcBase = TC_START, recSince = 0, usbName = `DCK${num}_LOAD1`, cutTo = 0;
+  let status = 'stopped', tcBase = TC_START, recSince = 0, usbName = `DCK${num}_LOAD1`, cutTo = 0, codec = 'QuickTimeProResHQ', codecReset = 0;
   const sd = { 1: port === 19903 ? `DCK${num}_LOAD1` : null, 2: null }; // a mounted SD card has a name; null = empty slot
   const frames = () => status === 'record' ? tcBase + Math.floor((Date.now() - recSince) * 0.02997) : tcBase;
   const usbDev = 'usb-SanDisk_Extreme_1';
@@ -105,6 +116,16 @@ function hyperdeck(port, modern) {
         } else if (l === 'record') { if (status !== 'record') { tcBase = frames(); recSince = Date.now(); status = 'record'; } s.write('200 ok\r\n'); log(tag, 'record'); }
         else if (l === 'stop') { tcBase = frames(); status = 'stopped'; s.write('200 ok\r\n'); log(tag, 'stop'); }
         else if (l.startsWith('configuration: record prefix:')) { s.write('200 ok\r\n'); log(tag, l); }
+        else if (l === 'configuration') s.write(`211 configuration:\r\naudio input: embedded\r\nvideo input: SDI\r\nfile format: ${codec}\r\n\r\n`);
+        else if ((m = l.match(/^configuration: file format: (\S+)$/))) { // like a Studio HD Plus
+          if (status === 'record') { s.write('150 invalid state\r\n'); log(tag, 'codec change refused: recording'); }
+          else if (!MOCK_CODECS.includes(m[1])) { s.write('151 invalid codec\r\n'); log(tag, `codec ${m[1]} refused: invalid codec`); }
+          else if (codecReset) { // "changes to the file format may require the deck to reset": 213, then it closes the connection
+            codec = m[1]; s.write('213 deck rebooting\r\n'); log(tag, `codec set to ${codec}, restarting`);
+            setTimeout(() => drop(codecReset), 100);
+          }
+          else { codec = m[1]; s.write('200 ok\r\n'); log(tag, `codec set to ${codec}`); }
+        }
         else if (modern && (m = l.match(/^format: (device: (\S+)|slot id: (\d)) prepare: (\S+) name: (.*)$/))) {
           if (status === 'record') { s.write('112 media in use\r\n'); continue; }
           const slot = m[3] ? +m[3] : 0;
@@ -129,6 +150,8 @@ function hyperdeck(port, modern) {
         else if ((m = l.match(/^MOCKTC (\d\d)[:;](\d\d)[:;](\d\d)[:;](\d\d)$/))) { // jump its timecode (a deck on other timecode)
           tcBase = ((+m[1] * 60 + +m[2]) * 60 + +m[3]) * 30 + +m[4]; recSince = Date.now(); s.write('200 ok\r\n'); log(tag, `timecode set to ${tcString(tcBase)}`);
         }
+        else if ((m = l.match(/^MOCKRESET (\d+)$/))) { codecReset = +m[1]; s.write('200 ok\r\n'); log(tag, codecReset ? `a codec change restarts it (off the network for ${codecReset / 1000} s)` : 'a codec change no longer restarts it'); }
+        else if ((m = l.match(/^MOCKCODEC (\S+)$/))) { codec = m[1]; s.write('200 ok\r\n'); log(tag, `codec changed on the front panel to ${codec}`); }
         else if ((m = l.match(/^MOCKCUT (\d+)$/))) { cutTo = +m[1]; s.write('200 ok\r\n'); log(tag, cutTo ? `formats keep only ${cutTo} characters of a name` : 'formats keep the whole name'); }
         else s.write('100 syntax error\r\n');
       }

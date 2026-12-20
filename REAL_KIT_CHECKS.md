@@ -9,7 +9,7 @@ Work through it top to bottom: each part builds on the one before. Tick each box
 odd next to it. Commands are typed in a command prompt in the monitor's folder (open the folder in
 File Explorer, click the address bar, type `cmd`, press Enter).
 
-Covers v3 items 1–6 (`NEXT_VERSION.md`) and the checks still open from v2.
+Covers v3 items 1–6 and 8 (`NEXT_VERSION.md`) and the checks still open from v2.
 
 ---
 
@@ -75,7 +75,7 @@ Covers v3 items 1–6 (`NEXT_VERSION.md`) and the checks still open from v2.
 - [ ] If anything else sends the monitor commands (Companion, a script): it still works. If not, it
       needs `Content-Type: application/json` (README, PIN section).
 
-## 3. Record, stop and clip names (item 5, and v2)
+## 3. Record, stop, clip names and codec (items 5 and 8, and v2)
 
 - [ ] Record and Stop each HyperDeck, the TASCAM and REAPER from the Control page.
 - [ ] **Name clips** with a 31-character TASCAM name: the counter says 31/31 and the TASCAM's next
@@ -84,6 +84,21 @@ Covers v3 items 1–6 (`NEXT_VERSION.md`) and the checks still open from v2.
 - [ ] A HyperDeck prefix: the next clip on the deck has it.
 - [ ] **Stop + EDL** with nothing selected: the question says only the EDL log closes and nothing
       stops recording (press Cancel).
+- [ ] The Codec column on the Control page shows what each HyperDeck's front panel says it records
+      (the codec names were written from Blackmagic's protocol document, not read from a real deck).
+      If a deck shows a name like `QuickTimeProResHQ` instead of ProRes HQ, note it: ________
+- [ ] On one stopped deck, change the codec on its front panel: the column and the tile change within
+      a few seconds, and the tile turns amber with `CODEC … vs …`.
+- [ ] **Codec…** on that deck back to the show codec: the log says `codec ProRes HQ (was …)` and the
+      front panel agrees. Record a short clip: it's in that codec (check the file on the drive).
+- [ ] Did the deck restart to change codec (the log says "restarting", the tile goes offline)? Try a
+      change between kinds too (ProRes to DNxHD MXF, then to H.264). Note which restart it and for how
+      long it was offline: ________
+- [ ] **Codec…** to one the deck can't record in its video format (try DNxHD 45 MXF, or H.264 at a
+      format it doesn't do): it's refused in red. Note the deck's words: ________
+- [ ] With a deck recording, **Codec…** shows it as "recording — skipped" and nothing reaches it (its
+      recording carries on). The monitor also asks the deck itself just before sending, so a deck that
+      started a moment before is refused too.
 
 ## 4. Drives and Format (item 3, and v2): blank drives only
 

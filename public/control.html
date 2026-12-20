@@ -59,6 +59,7 @@
   .rolled { font: 600 10px var(--mono); color: var(--dim); margin-left: 4px; }
   td.tc { font: 700 14px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
   td.mono { font: 600 12px var(--mono); color: var(--muted); white-space: nowrap; }
+  td.cdc.odd { color: var(--warn); font-weight: 800; }
   td.media { font-size: 12px; color: var(--muted); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .badge { display: inline-block; font: 800 11px var(--mono); letter-spacing: .06em; padding: 3px 7px; border-radius: 4px; background: var(--panel-2); color: var(--muted); white-space: nowrap; }
   .badge.rec { background: var(--rec); color: #fff; }
@@ -180,12 +181,13 @@
       <button class="stop" id="bStop">■ Stop</button>
       <span class="sep"></span>
       <button id="bName">Name clips…</button>
+      <button id="bCodec" title="Change the recording codec on the selected HyperDecks (not while they record)">Codec…</button>
       <button class="danger" id="bFormat">Format…</button>
       <span class="count" id="selCount">0 selected</span>
     </div>
     <div style="overflow-x:auto">
       <table>
-        <thead><tr><th style="width:30px"><input type="checkbox" id="selAll" aria-label="Select all"></th><th>Device</th><th>State</th><th>Timecode</th><th class="hide-sm">Remain</th><th class="hide-sm">Media</th><th class="hide-sm">Clip name</th><th>Source</th><th id="srcHead">Switcher source</th></tr></thead>
+        <thead><tr><th style="width:30px"><input type="checkbox" id="selAll" aria-label="Select all"></th><th>Device</th><th>State</th><th>Timecode</th><th class="hide-sm">Remain</th><th class="hide-sm">Media</th><th class="hide-sm">Clip name</th><th class="hide-sm">Codec</th><th>Source</th><th id="srcHead">Switcher source</th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
     </div>
@@ -224,6 +226,16 @@
     <div class="namewarn" id="nameWarn" hidden></div>
   </div>
   <div class="dfoot"><button id="nameCancel">Cancel</button><button class="rec" id="nameGo" style="background:#2c5aa0;border-color:#2c5aa0">Apply</button></div>
+</dialog>
+
+<dialog id="dCodec">
+  <h3>Recording codec</h3>
+  <div class="dbody">
+    <label class="inline">Codec <select id="codecSel" style="flex:1"></select></label>
+    <div class="hint">The codec the selected HyperDecks record their next clips in. A deck that's recording is skipped (stop it first); a deck that can't record the chosen codec (its model or video format) refuses it, and says so here. Each deck's codec is read back afterwards. A deck may restart to change codec: it shows offline for a moment, so do this before arming.</div>
+    <div class="rows" id="codecRows"></div>
+  </div>
+  <div class="dfoot"><button id="codecCancel">Cancel</button><button class="rec" id="codecGo" style="background:#2c5aa0;border-color:#2c5aa0">Change codec</button></div>
 </dialog>
 
 <dialog id="dFormat">
@@ -282,6 +294,7 @@ function buildRows() {
       <td class="mono rm hide-sm"></td>
       <td class="media hide-sm"></td>
       <td class="mono px hide-sm"></td>
+      <td class="mono cdc hide-sm"></td>
       <td><input class="lbl" maxlength="32" aria-label="Source label for ${esc(d.name)}"></td>
       <td>${d.caps ? '<select class="map"></select>' : ''}</td>
     </tr>`).join('');
@@ -320,6 +333,10 @@ function updateRows() {
     tr.querySelector('.rm').textContent = fmtRem(d.remainingSec);
     tr.querySelector('.media').textContent = d.slots && d.slots.length ? d.slots.filter(s => s.mounted).map(s => `${s.ext ? 'USB' : s.slot}:${s.name || '—'}`).join('  ') || 'no media' : (d.remainingNote || '');
     tr.querySelector('.px').textContent = d.prefix || '—';
+    const cdc = tr.querySelector('.cdc');
+    cdc.textContent = d.codecLabel || (d.caps.includes('codec') ? '—' : '');
+    cdc.classList.toggle('odd', !!d.codecOff);
+    cdc.title = d.codecOff ? (d.codecOff.vs ? `Most HyperDecks record ${d.codecOff.vs}` : "The HyperDecks don't all record one codec") : '';
     const lb = tr.querySelector('.lbl');
     if (lb && !focused(lb)) {
       if (lb.value !== d.label) lb.value = d.label;
@@ -334,6 +351,8 @@ function updateRows() {
   $('selAll').checked = sel.size && sel.size === S.devices.length;
   const any = sel.size > 0;
   ['bRec', 'bStop', 'bName', 'bFormat', 'bRoll'].forEach(id => $(id).disabled = !any);
+  $('bCodec').disabled = !selected().some(d => d.caps.includes('codec'));
+  if ($('dCodec').open) codecRows(); // a deck that starts recording meanwhile shows as skipped
   $('bEnd').disabled = !any && !S.edl.active;
   $('bRoll').title = S.edl.active ? 'EDL is already logging: this starts recording on the selected devices' : 'Start recording on the selected devices and start the EDL log together';
 }
@@ -492,6 +511,53 @@ $('nameGo').onclick = () => {
   if (t.some(x => x.name.length > +$('nameRows').querySelector(`input[data-id="${CSS.escape(x.id)}"]`).dataset.max)) return nameCheck();
   $('dName').close();
   if (t.length) run('prefix', t);
+};
+
+// ---------- recording codec (HyperDecks): not while recording; a confirm names the decks and the codec ----------
+const codecName = v => (S.codecs.find(c => c[0] === v) || [v, v])[1];
+// the usual list, plus any codec a deck reports that isn't on it (so it can be copied to the others)
+function codecOptions() {
+  const list = S.codecs.slice();
+  for (const d of S.devices) if (d.codec && !list.some(c => c[0] === d.codec)) list.push([d.codec, d.codec]);
+  return list.map(([v, l, note]) => `<option value="${esc(v)}">${esc(l)}${note ? ' — ' + esc(note) : ''}</option>`).join('');
+}
+// which decks the chosen codec goes to, and why the others are skipped
+function codecPlan() {
+  const want = $('codecSel').value, go = [], skip = [];
+  for (const d of selected().filter(x => x.caps.includes('codec'))) {
+    const why = !d.online ? 'offline — skipped' : d.recording ? 'recording — skipped' : d.codec === want ? `already ${codecName(want)}` : '';
+    (why ? skip : go).push({ d, why });
+  }
+  return { want, go, skip };
+}
+function codecRows() {
+  const { want, go, skip } = codecPlan();
+  const h = go.map(({ d }) => `<div class="r"><b>${esc(d.name)}</b><span>${esc(d.codecLabel || 'not read yet')} → <b>${esc(codecName(want))}</b></span></div>`).join('')
+    + skip.map(({ d, why }) => `<div class="r"><b>${esc(d.name)}</b><span class="${why.startsWith('already') ? 'hint' : 'skip'}">${esc(why)}</span></div>`).join('');
+  if ($('codecRows')._h !== h) { $('codecRows')._h = h; $('codecRows').innerHTML = h; }
+  $('codecGo').disabled = !go.length;
+  $('codecGo').textContent = go.length ? `Change codec on ${go.length} deck${go.length === 1 ? '' : 's'}` : 'Change codec';
+}
+$('bCodec').onclick = () => {
+  const t = selected().filter(d => d.caps.includes('codec'));
+  if (!t.length) return;
+  $('codecSel').innerHTML = codecOptions();
+  // start from the codec most of the selected decks record
+  const n = {}; for (const d of t) if (d.codec) n[d.codec] = (n[d.codec] || 0) + 1;
+  const most = Object.entries(n).sort((a, b) => b[1] - a[1])[0];
+  if (most) $('codecSel').value = most[0];
+  codecRows(); $('dCodec').showModal();
+};
+$('codecSel').onchange = codecRows;
+$('codecCancel').onclick = () => $('dCodec').close();
+$('codecGo').onclick = () => {
+  const { want, go, skip } = codecPlan();
+  if (!go.length) return codecRows();
+  const names = go.length <= 6 ? go.map(x => x.d.name).join(', ') : `${go.length} decks`;
+  const left = skip.filter(x => !x.why.startsWith('already'));
+  if (!confirm(`Change the recording codec on ${names} to ${codecName(want)}?\n\nIt applies to the next clip each deck records. A deck may restart to change codec, and shows offline for a moment.${left.length ? `\n${left.map(x => `${x.d.name}: ${x.why}`).join('\n')}` : ''}`)) return;
+  $('dCodec').close();
+  run('codec', go.map(x => ({ id: x.d.id })), { codec: want });
 };
 
 // format

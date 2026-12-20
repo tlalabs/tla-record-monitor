@@ -60,9 +60,15 @@
   .name .nt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .name .vin { flex: none; }
   .rem, .row > span { white-space: nowrap; }
-  .src { font: 700 12px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: #9fb3d1; margin-top: -4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 14px; }
-  .src.from-vmix { color: var(--dim); }
+  .src { font: 700 12px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: #9fb3d1; margin-top: -4px; white-space: nowrap; min-height: 14px; display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+  .src .sl { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .src.from-vmix .sl { color: var(--dim); }
   .tile.alarm .src { color: rgba(20,12,0,.75); }
+  /* the recording codec (HyperDecks); amber and outlined when it isn't what most decks record */
+  .codec { flex: none; font: 700 10px var(--mono); letter-spacing: .04em; text-transform: none; color: var(--muted); border: 1px solid transparent; border-radius: 3px; padding: 0 4px; }
+  .codec.odd { color: var(--warn); border-color: var(--warn); }
+  .tile.alarm .codec { color: rgba(20,12,0,.75); border-color: transparent; }
+  .tile.alarm .codec.odd { border-color: rgba(20,12,0,.6); }
   .vin { font: 700 10px var(--mono); color: var(--muted); border: 1px solid var(--line); border-radius: 3px; padding: 1px 4px; letter-spacing: .04em; }
   .badge { font: 800 12px var(--mono); letter-spacing: .08em; padding: 4px 8px; border-radius: 4px; background: var(--panel-2); color: var(--muted); white-space: nowrap; }
   .tile.rec .badge { background: var(--rec); color: #fff; }
@@ -164,14 +170,14 @@ function buildTiles(groups) {
       const t = document.createElement('div');
       t.dataset.id = d.id;
       t.innerHTML = `<div class="top"><span class="name"><span class="nt"></span><span class="vin" hidden></span></span><span class="badge"></span></div>
-    <div class="src"></div>
+    <div class="src"><span class="sl"></span><span class="codec" hidden></span></div>
     <div class="tc"></div>
     <div class="row"><span><span class="lbl">Remain</span> <span class="rem"></span></span><span class="note"></span></div>
     <div class="detail"></div>
     <div class="issues"></div>
     <button class="bypass-btn"></button>`;
       const q = sel => t.querySelector(sel);
-      tiles[d.id] = { root: t, nt: q('.nt'), vin: q('.vin'), badge: q('.badge'), src: q('.src'), tc: q('.tc'), rem: q('.rem'), note: q('.note'), detail: q('.detail'), issues: q('.issues'), btn: q('.bypass-btn') };
+      tiles[d.id] = { root: t, nt: q('.nt'), vin: q('.vin'), badge: q('.badge'), src: q('.src'), sl: q('.sl'), codec: q('.codec'), tc: q('.tc'), rem: q('.rem'), note: q('.note'), detail: q('.detail'), issues: q('.issues'), btn: q('.bypass-btn') };
       grid.appendChild(t);
     }
     main.append(h, grid);
@@ -187,7 +193,12 @@ function updateTile(d, W, pgm) {
   t.vin.hidden = d.src == null;
   if (d.src != null) { setText(t.vin, `${swLetter}${d.src}`); setAttr(t.vin, 'title', swWord); }
   setText(t.badge, d.stateLabel);
-  setCls(t.src, 'src' + (d.label ? '' : ' from-vmix')); setText(t.src, d.label || vtitle(d.src));
+  setCls(t.src, 'src' + (d.label ? '' : ' from-vmix')); setText(t.sl, d.label || vtitle(d.src));
+  t.codec.hidden = !d.codecLabel;
+  if (d.codecLabel) {
+    setText(t.codec, d.codecLabel); setCls(t.codec, 'codec' + (d.codecOff ? ' odd' : ''));
+    setAttr(t.codec, 'title', d.codecOff ? (d.codecOff.vs ? `Recording codec: ${d.codecLabel}. Most HyperDecks record ${d.codecOff.vs}.` : `Recording codec: ${d.codecLabel}. The HyperDecks don't all record one codec.`) : 'Recording codec');
+  }
   setText(t.tc, d.timecode || '--:--:--:--');
   setCls(t.rem, `rem ${remCls}`); setText(t.rem, fmtRem(d.remainingSec));
   setText(t.note, d.remainingNote || '');

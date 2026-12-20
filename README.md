@@ -135,7 +135,7 @@ browser warns before you leave with unsaved changes. The live updates never over
 - **Switcher:** None, vMix, TSL or ATEM, with each one's settings and a live tally list (see
   **Switchers** under Edit decision list).
 - **Drive names:** how Format names the drives, one template for exFAT and one for HFS+ (below).
-- **Alarms:** low and critical media minutes, timecode-stalled seconds, the timecode check, start armed.
+- **Alarms:** low and critical media minutes, timecode-stalled seconds, the timecode check, the codec check, start armed.
 - **Advanced:** poll interval, slow poll, timeout, HTTP port (used from the next start; the page
   says so), allow format.
 
@@ -249,6 +249,7 @@ Select devices with the checkboxes, or with All, None and one button for each gr
 | ● Record / ■ Stop | yes | yes (goes through record-ready) | yes |
 | Name clips | sets the record prefix; deck adds clip numbers | sets the file-name user word | no, uses REAPER's own naming |
 | Format | each mounted drive (USB and card slots), exFAT or HFS+, named from the drive name template | quick format of the SSD (no name) | no |
+| Codec | sets the recording codec (not while recording), then reads it back | no | no |
 
 - **Stop** always asks for confirmation.
 - Clip names apply to the **next** clip recorded, not one already rolling.
@@ -261,6 +262,14 @@ Select devices with the checkboxes, or with All, None and one button for each gr
   device that's recording or offline, and is refused by the server if either check is missing.
   With a settings PIN set, it asks for the PIN first. **Allow format** (Settings → Advanced)
   turns it off entirely. More on naming and the load check below.
+- **Codec…** sets the codec the selected HyperDecks record in (ProRes HQ, 422, LT, Proxy, DNxHD MOV or
+  MXF, H.264; H.265 and DNxHR are listed for the Studio 4K Pro and Extreme only). The dialog lists each deck with its codec now and what it changes to, and starts on the
+  codec most of them record; a deck that's recording or offline is skipped (stop it first). It asks
+  once more, naming the decks and the codec, then reads each deck's codec back, so what the page says
+  is what the deck has. A deck that can't record the chosen codec (its model or video format) refuses
+  it, and its refusal is shown in red. Blackmagic says a deck may restart to change codec: it then shows
+  offline for a moment and its codec is read again when it's back, so change codecs before arming. No PIN. The **Codec** column shows each deck's codec, amber when it
+  isn't what most of them record. Like a clip name, it applies to the next clip.
 - Every command and its result are printed in the server window and on the page.
 
 ## Edit decision list
@@ -444,6 +453,14 @@ Its cuts still use its own timecode, so the EDL conforms; what goes wrong is lin
 the other decks by timecode in the edit. Fix the timecode feed. It needs a line TC deck chosen on the
 Control page, and can be switched off in Settings → Alarms → **Timecode check**.
 
+**Codec check.** Each HyperDeck's recording codec is read when it connects and every couple of
+seconds after (so a change on the deck's front panel shows), and shown on its tile and in the Control
+page's Codec column. A deck on another codec from most of the HyperDecks gets an amber outline (no
+flash) with `CODEC ProRes LT vs ProRes HQ`; with no single most (as many on one codec as on another)
+each says `CODECS DIFFER`. Bypassed decks don't count towards the most, and an offline deck isn't
+flagged. For a show that records different codecs on purpose (a proxy deck), switch it off in
+Settings → Alarms → **Codec check**. The codec is changed from the Control page (**Codec…**, above).
+
 ## What the monitor shows
 
 | Tile | Meaning |
@@ -451,7 +468,8 @@ Control page, and can be switched off in Settings → Alarms → **Timecode chec
 | Red **● REC** badge | Recording, all good |
 | Red bar across the top, red **V3** tag | That deck's source is on program (**V** vMix input, **T** TSL source, **A** ATEM input) |
 | **Flashing amber** | Not recording, offline, or media critical (while armed) |
-| Amber outline | Media low, timecode not advancing while in record, or the timecode check (**TC +5 s 12 fr vs HD 01**) |
+| Amber outline | Media low, timecode not advancing while in record, the timecode check (**TC +5 s 12 fr vs HD 01**), or the codec check (**CODEC ProRes LT vs ProRes HQ**) |
+| **ProRes HQ** (small, right of the source label) | The HyperDeck's recording codec; amber and outlined when it isn't what most decks record |
 | Grey, faded | Bypassed |
 
 **Armed / Disarmed**: disarm during setup and breaks. **Bypass**: hover a tile.

@@ -1,6 +1,6 @@
 # WPT Record Monitor — changes for v3
 
-Written for version 2.4. Now 3.0: items 1–6 are done in code, and every check still to do on the
+Written for version 2.4. Now 3.0: items 1–6 and 8 are done in code (7 is the review fixes, one at a time), and every check still to do on the
 real kit is in `REAL_KIT_CHECKS.md`. Items are in priority order. Each has the problem, the change, and
 how to check it's done.
 
@@ -489,6 +489,62 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > badge stay the same elements; selected text stays selected; Bypass and Restore with the pointer on
 > the tile; a rename and Record show on the same tile; a deck removed in Settings rebuilds the tiles;
 > the full regression.
+
+---
+
+## 8. Recording codec (asked for during the review fixes, after 5.1)
+
+> **Done in code.** The monitor shows which codec each HyperDeck records in, and the Control page
+> changes it. Decided: HyperDecks only (not the TASCAM); a change is refused while that deck records,
+> asks once to confirm, and isn't behind the PIN; a deck on another codec from most of them gets an
+> amber outline (warn level, no flash), with a switch to turn that off for shows that mix codecs on
+> purpose.
+>
+> - The codec names and replies are from Blackmagic's HyperDeck Ethernet Protocol (December 2024):
+>   the 14 codecs every model records, and 10 more (H.265, DNxHR) for the Studio 4K Pro and Extreme
+>   only, marked so in the list. A change may make the deck restart (`213 deck rebooting`, then it
+>   closes the connection): the Control page then says it's restarting, the deck shows offline for a
+>   moment, and its codec is read when it's back (logged if it isn't the one asked for). The confirm
+>   says a deck may restart.
+> - Reading: the driver asks each HyperDeck for `configuration` when it connects and on the slow poll
+>   (every 2 s at the default poll), and keeps its `file format` (`s.codec`; `codecLabel()` turns
+>   `QuickTimeProResLT` into ProRes LT, and shows a value it doesn't know as the deck sends it). A deck
+>   that answers `configuration` with an error isn't asked again, and shows no codec. A change made on
+>   the deck's front panel shows within a couple of seconds and is logged.
+> - Showing: the tile has the codec on the right of the source-label line; the Control page has a
+>   Codec column. Both amber when the codec check flags it.
+> - The codec check (`codecCheck`, every second): the codec most of the online HyperDecks record
+>   (bypassed decks don't count). A deck on another one: `CODEC ProRes LT vs ProRes HQ`. No single most
+>   (one deck on each, or 8 and 8): every deck says `CODECS DIFFER`. Offline decks aren't flagged.
+>   Settings → Alarms → **Codec check** (`warnings.codecCheck`, on by default). Each change is logged
+>   once in the server window.
+> - Changing: **Codec…** on the Control page, for the selected HyperDecks. The dialog shows each deck's
+>   codec now → the new one, and skips decks recording or offline; a confirm names the decks and the
+>   codec. The server checks the codec is one it knows (or one a deck reports now), asks the deck for
+>   its transport state there and then (as Format does) and refuses if it's recording, sends
+>   `configuration: file format: …`, reads `configuration` back and reports what the deck has. A deck
+>   that refuses (a codec it can't record in its video format) is shown in red with its reply.
+> - The banner now names the issue that made a deck a warning or alarm (a stopped deck while disarmed
+>   used to show `NOT RECORDING` there, which isn't a warning: now it shows `CODEC …`, `MEDIA LOW` …).
+> - Review 3.2 (deck configuration check, not done yet) said the monitor should never write a
+>   configuration other than the record prefix. This item writes the codec, because it was asked for.
+>   3.2's other fields (audio and timecode input) can read the same `configuration` reply.
+>
+> Tested against the mocks (which now answer `configuration` and take `configuration: file format:`
+> like a Studio HD Plus: `150 invalid state` while recording, `151 invalid codec` for H.265 and the rest,
+> and on request `213 deck rebooting` and off the network for 3 s), with the monitor on Node 18.15:
+> read at connect; a front-panel change flagged and logged once; set from the monitor and read back,
+> the warning clearing at once; already on it; a deck that started recording a moment before refused
+> without anything sent to it, while another deck in the same command changed; the deck's own refusal
+> shown; anything but a codec name refused before reaching a deck (a line break with `record` in it
+> included); a codec a deck reports that isn't on the list shown as is and allowed to be copied; a tie
+> (`CODECS DIFFER`); bypass; a deck offline; a deck restarting for the change (offline, then back with
+> the new codec); the switch in Settings. In Chromium, in demo mode (HD 09
+> records ProRes LT, to show the check): the tile, the column, the dialog, the confirm and the result
+> lines. The full regression.
+> Still to check on the real kit (in `REAL_KIT_CHECKS.md`): the codec names a real HyperDeck reports
+> and takes, what it answers when asked to change codec while recording or to one it can't do, whether
+> it restarts to change codec (and how long it's gone), and that the next clip is in the new codec.
 
 ---
 

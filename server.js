@@ -209,7 +209,7 @@ const writeAtomic = (file, text) => { const tmp = file + '.tmp'; fs.writeFileSyn
 const DEFAULTS = {
   title: 'RECORD MONITOR', showName: 'WPT', httpPort: 3000, pollMs: 250, slowPollMs: 5000, timeoutMs: 4000,
   startArmed: true, allowFormat: true,
-  warnings: { lowRemainingMinutes: 30, criticalRemainingMinutes: 10, staleTimecodeSeconds: 3, tcCheck: true },
+  warnings: { lowRemainingMinutes: 30, criticalRemainingMinutes: 10, staleTimecodeSeconds: 3, tcCheck: true, codecCheck: true },
   switcher: { type: 'vmix', transitionAt: 'start' },
   vmix: { host: '', port: 8099 },
   tsl: { port: 40001, version: 'auto', tally31: 1, side: 'any', color: 'red', from: '', longestDissolve: 5 },
@@ -357,6 +357,7 @@ function validate(c) {
   else if (lowOk && w.criticalRemainingMinutes > w.lowRemainingMinutes) bad(['warnings', 'criticalRemainingMinutes'], 'Critical media must be no more than low media');
   if (!num(w.staleTimecodeSeconds, 1, 60)) bad(['warnings', 'staleTimecodeSeconds'], 'Timecode stalled: 1 to 60 seconds');
   if (typeof w.tcCheck !== 'boolean') bad(['warnings', 'tcCheck'], 'Timecode check: on or off');
+  if (typeof w.codecCheck !== 'boolean') bad(['warnings', 'codecCheck'], 'Codec check: on or off');
   if (!SW_TYPES[c.switcher.type]) bad(['switcher', 'type'], `Switcher: one of ${Object.values(SW_TYPES).join(', ')}`);
   if (!['start', 'end'].includes(c.switcher.transitionAt)) bad(['switcher', 'transitionAt'], 'Log a mix: at the start or at the end');
   const ts = c.tsl;
@@ -599,8 +600,10 @@ class Device {
     if (this.c.type === 'hyperdeck') s.driveId = this.c.driveId;
     s.tcStale = s.recording && s.online && (Date.now() - this._tcAt) / 1000 > W.staleTimecodeSeconds;
     const issues = [];
-    let level = 'ok';
-    const bump = l => { if (l === 'alarm' || (l === 'warn' && level === 'ok')) level = l; };
+    let level = 'ok', lead = '';
+    // lead: the issue that set the level, for the banner (stopped and disarmed, NOT RECORDING comes
+    // first but isn't what makes the deck a warning)
+    const bump = l => { if ((l === 'alarm' && level !== 'alarm') || (l === 'warn' && level === 'ok')) { level = l; lead = issues[issues.length - 1]; } };
     if (!s.online) { issues.push('OFFLINE'); bump(runtime.armed ? 'alarm' : 'warn'); }
     else if (!s.recording) { issues.push('NOT RECORDING'); if (runtime.armed) bump('alarm'); }
     if (s.online && s.remainingSec != null) {
@@ -611,9 +614,14 @@ class Device {
     if (s.tcStale) { issues.push('TC NOT ADVANCING'); bump('warn'); }
     s.tcOff = s.online && this._tcOff ? this._tcOff : null; // the timecode check (item 6)
     if (s.tcOff) { issues.push(`TC ${s.tcOff.short} vs ${s.tcOff.ref}`); bump('warn'); }
+    if (this.c.type === 'hyperdeck') {
+      s.codecLabel = codecLabel(s.codec);
+      s.codecOff = s.online && this._codecOff ? this._codecOff : null; // the codec check: not what most decks record
+      if (s.codecOff) { issues.push(s.codecOff.vs ? `CODEC ${s.codecLabel} vs ${s.codecOff.vs}` : 'CODECS DIFFER'); bump('warn'); }
+    }
     if (!runtime.armed && s.online && !s.recording && level === 'ok') level = 'idle';
     if (s.bypassed) level = 'bypass';
-    s.level = level; s.issues = issues;
+    s.level = level; s.issues = issues; s.lead = lead;
     return s;
   }
 }
@@ -661,13 +669,34 @@ class TcpDevice extends Device {
 // device name when the deck reports one, so a USB drive seen both as "slot 3" and as an
 // external device is counted once.
 const HD_STATES = { record: 'REC', play: 'PLAY', preview: 'PREVIEW', stopped: 'STOPPED', forward: 'FWD', rewind: 'REW', jog: 'JOG', shuttle: 'SHUTTLE' };
-const EXPECT = { transport: 208, slot: 202, dev: 202, devinfo: 204, extlist: 226, user: 0 };
+// Recording codecs (the `file format` value in a HyperDeck's `configuration`), in the order the Control
+// page lists them: [value, label, note for the list]. From Blackmagic's HyperDeck Ethernet Protocol
+// (December 2024), "File Formats": the first 14 on every model, the rest on the Studio 4K Pro and
+// Extreme HDR only. Which ones a deck takes also depends on its video format: it refuses the rest.
+// Not yet checked against a real deck's reply.
+const CODECS = [
+  ['QuickTimeProResHQ', 'ProRes HQ'], ['QuickTimeProRes', 'ProRes 422'], ['QuickTimeProResLT', 'ProRes LT'], ['QuickTimeProResProxy', 'ProRes Proxy'],
+  ['QuickTimeDNxHD220x', 'DNxHD 220x MOV'], ['DNxHD220x', 'DNxHD 220x MXF'], ['QuickTimeDNxHD145', 'DNxHD 145 MOV'], ['DNxHD145', 'DNxHD 145 MXF'],
+  ['QuickTimeDNxHD45', 'DNxHD 45 MOV'], ['DNxHD45', 'DNxHD 45 MXF'],
+  ['H.264High', 'H.264 High'], ['H.264Medium', 'H.264 Medium'], ['H.264Low', 'H.264 Low'], ['H.264High_SDI', 'H.264 High SDI'],
+  ...[['H.265High', 'H.265 High'], ['H.265Medium', 'H.265 Medium'], ['H.265Low', 'H.265 Low'], ['H.265High_SDI', 'H.265 High SDI'],
+    ['QuickTimeDNxHR_HQX', 'DNxHR HQX MOV'], ['DNxHR_HQX', 'DNxHR HQX MXF'], ['QuickTimeDNxHR_SQ', 'DNxHR SQ MOV'], ['DNxHR_SQ', 'DNxHR SQ MXF'],
+    ['QuickTimeDNxHR_LB', 'DNxHR LB MOV'], ['DNxHR_LB', 'DNxHR LB MXF']].map(([v, l]) => [v, l, 'Studio 4K Pro and Extreme only']),
+];
+const CODEC_LABEL = Object.fromEntries(CODECS);
+const codecLabel = v => v ? CODEC_LABEL[v] || v : ''; // a value we don't know is shown as the deck sends it
+// what may be sent to a deck: one of the list, or a value a deck reports now (so one deck's codec can be
+// copied to another). Never anything else: it goes straight into a protocol line.
+const codecAllowed = v => typeof v === 'string' && /^[A-Za-z0-9._-]{1,40}$/.test(v)
+  && (!!CODEC_LABEL[v] || devices.some(d => d.c.type === 'hyperdeck' && d.s.codec === v));
+const EXPECT = { transport: 208, slot: 202, dev: 202, devinfo: 204, extlist: 226, config: 211, user: 0 };
 class HyperDeck extends TcpDevice {
-  constructor(c) { super(c); this.s.caps = ['record', 'stop', 'prefix', 'format']; }
+  constructor(c) { super(c); this.s.caps = ['record', 'stop', 'prefix', 'format', 'codec']; this.s.codec = ''; }
   onConnect() {
-    this.media = {}; this.extDevices = []; this.extSupported = true; this.slotCount = 2;
+    this.media = {}; this.extDevices = []; this.extSupported = true; this.configSupported = true; this.slotCount = 2;
     this.block = null; this.fifo = []; this.awaitToken = null; this.activeKey = null;
     this.q('device info', { kind: 'devinfo' });
+    this.q('configuration', { kind: 'config' });
     this.timers();
     setTimeout(() => this.pollMedia(), 300);
   }
@@ -684,8 +713,22 @@ class HyperDeck extends TcpDevice {
     for (let i = 1; i <= this.slotCount; i++) this.q(`slot info: slot id: ${i}`, { kind: 'slot', slot: i });
     if (this.extSupported) this.q('external drive list', { kind: 'extlist' });
     for (const dev of this.extDevices) this.q(`slot info: device: ${dev}`, { kind: 'dev', device: dev });
+    if (this.configSupported) this.q('configuration', { kind: 'config' }); // the codec, if changed on the deck's front panel
   }
-  // user command: resolves with the 200/216 reply, rejects on 1xx
+  // a poll whose answer a command waits for: resolves once it's been answered, rejects if it never is
+  ask(line, kind, ms = 3000) {
+    return new Promise((resolve, reject) => {
+      const e = { kind };
+      const t = setTimeout(() => { clearInterval(iv); reject(new Error('no reply')); }, ms);
+      const iv = setInterval(() => {
+        if (this.fifo.includes(e)) return;
+        clearInterval(iv); clearTimeout(t);
+        e.got ? resolve() : reject(new Error(this.s.online ? 'no reply' : 'offline'));
+      }, 20);
+      this.q(line, e);
+    });
+  }
+  // user command: resolves with the 200/213/216 reply, rejects on 1xx (213: the deck restarts to apply it)
   cmd(line, timeoutMs = 5000) {
     if (!this.s.online) return Promise.reject(new Error('offline'));
     return new Promise((resolve, reject) => {
@@ -696,7 +739,7 @@ class HyperDeck extends TcpDevice {
     });
   }
   take(code) {
-    const accepts = e => (code >= 100 && code < 200) || (e.kind === 'user' ? code === 200 || code === 216 : EXPECT[e.kind] === code);
+    const accepts = e => (code >= 100 && code < 200) || (e.kind === 'user' ? code === 200 || code === 213 || code === 216 : EXPECT[e.kind] === code);
     const i = this.fifo.findIndex(accepts);
     if (i < 0) return null;
     const e = this.fifo[i];
@@ -742,7 +785,12 @@ class HyperDeck extends TcpDevice {
       else e.resolve(r);
       return;
     }
-    if (code >= 100 && code < 200) { if (e && e.kind === 'extlist') this.extSupported = false; return; }
+    if (e) e.got = true;
+    if (code >= 100 && code < 200) {
+      if (e && e.kind === 'extlist') this.extSupported = false;
+      if (e && e.kind === 'config') { this.configSupported = false; log(`${this.c.name}: doesn't answer "configuration", so its codec isn't shown`); }
+      return;
+    }
     if (code === 500 || code === 204) {
       if (f.model) this.set({ model: f.model });
       if (f['software version']) this.set({ firmware: f['software version'] });
@@ -754,6 +802,16 @@ class HyperDeck extends TcpDevice {
       if (f['device name']) this.activeKey = 'dev:' + f['device name'];
       else if (f['slot id'] && f['slot id'] !== 'none') this.activeKey = this.keyForSlot(f['slot id']);
       this.updateRemaining();
+    } else if (code === 211) {
+      const v = f['file format'];
+      if (v && v !== this.s.codec) {
+        if (this.s.codec && !this.settingCodec) log(`${this.c.name}: recording codec is now ${codecLabel(v)} (was ${codecLabel(this.s.codec)})`);
+        this.set({ codec: v });
+      }
+      if (v && this.codecWanted) { // back after restarting for a codec change
+        if (v !== this.codecWanted) log(`${this.c.name}: back after restarting for a codec change, but it records ${codecLabel(v)}, not ${codecLabel(this.codecWanted)}`);
+        this.codecWanted = null;
+      }
     } else if (code === 226) {
       this.extDevices = r.list.filter(([k]) => k === 'device').map(([, v]) => v).filter(Boolean);
     } else if (code === 202 || code === 502) {
@@ -797,14 +855,37 @@ class HyperDeck extends TcpDevice {
       runtime.prefix[this.c.id] = name; saveRuntime();
       return `next clips named ${name}…`;
     }
+    // the recording codec: refused while recording (checked with the deck itself, as Format does), then
+    // read back, so what's reported is what the deck has
+    if (b.action === 'codec') {
+      const want = b.codec;
+      if (!codecAllowed(want)) throw new Error('refused: not a codec this monitor knows');
+      if (!this.s.online) throw new Error('offline');
+      if (!this.configSupported) throw new Error("this deck doesn't report its codec, so it isn't changed from here");
+      await this.ask('transport info', 'transport');
+      if (this.s.state === 'record' || this.s.recording) throw new Error('refused: deck is recording');
+      if (this.s.codec === want) return `already ${codecLabel(want)}`;
+      const was = this.s.codec;
+      this.settingCodec = true; // logged once, below
+      let r;
+      try {
+        r = await this.cmd(`configuration: file format: ${want}`);
+        // 213 deck rebooting: the protocol says a codec change may need the deck to restart, and it closes
+        // the connection. It's read again when it's back (logged if it isn't the one asked for).
+        if (r.code === 213) {
+          this.codecWanted = want;
+          log(`${this.c.name}: restarting to change its codec to ${codecLabel(want)}${was ? ` (was ${codecLabel(was)})` : ''}`);
+          return `restarting to change its codec to ${codecLabel(want)}: it's offline for a moment, and its codec is read again when it's back`;
+        }
+        await this.ask('configuration', 'config');
+      } finally { this.settingCodec = false; }
+      if (this.s.codec !== want) throw new Error(`the deck took the command but reports ${codecLabel(this.s.codec) || 'no codec'}, not ${codecLabel(want)}`);
+      log(`${this.c.name}: recording codec set to ${codecLabel(want)}${was ? ` (was ${codecLabel(was)})` : ''}`);
+      return `codec ${codecLabel(want)}${was ? ` (was ${codecLabel(was)})` : ''}`;
+    }
     if (b.action === 'format') {
-      const live = await new Promise((resolve, reject) => {
-        const e = { kind: 'transport', resolve: null };
-        const t = setTimeout(() => reject(new Error('no reply')), 3000);
-        const iv = setInterval(() => { if (!this.fifo.includes(e)) { clearInterval(iv); clearTimeout(t); resolve(this.s.state); } }, 20);
-        this.q('transport info', e);
-      });
-      if (live === 'record' || this.s.recording) throw new Error('refused: deck is recording');
+      await this.ask('transport info', 'transport'); // the deck's state now, not up to a poll ago (no answer: not formatted)
+      if (this.s.state === 'record' || this.s.recording) throw new Error('refused: deck is recording');
       const fsType = b.filesystem === 'HFS+' ? 'HFS+' : 'exFAT';
       const jobs = (b.slots || []).filter(j => j && (j.slot || j.device)).map(j => ({ slot: j.slot, device: j.device, vol: String(j.name ?? '') }));
       if (!jobs.length) throw new Error('no drives chosen');
@@ -2210,6 +2291,38 @@ const tcCheck = {
   },
 };
 setInterval(() => tcCheck.run(), 1000);
+
+// ---------- the codec check: a HyperDeck recording another codec than most ----------
+// Every second: the codec most of the online HyperDecks report (bypassed decks don't count towards it).
+// A deck on another one gets `_codecOff` = { vs: that codec } (tile issue CODEC ProRes LT vs ProRes HQ,
+// warn level). With no single most (two codecs on the same number of decks), every deck gets
+// { vs: '' } (CODECS DIFFER): there's no telling which is right. Off in Settings: no check.
+const codecCheck = {
+  said: {}, // deck id → what was last logged, so each change is logged once
+  run() {
+    const hds = devices.filter(d => d.c.type === 'hyperdeck');
+    const known = hds.filter(d => d.s.online && d.s.codec);
+    const n = new Map();
+    for (const d of known) if (!runtime.bypass[d.c.id]) n.set(d.s.codec, (n.get(d.s.codec) || 0) + 1);
+    const ranked = [...n.entries()].sort((a, b) => b[1] - a[1]);
+    const most = ranked.length && (ranked.length === 1 || ranked[0][1] > ranked[1][1]) ? ranked[0][0] : null;
+    const differ = W.codecCheck !== false && new Set(known.map(d => d.s.codec)).size > 1;
+    for (const d of hds) {
+      try {
+        const off = !differ || !known.includes(d) ? null : !most ? { vs: '' } : d.s.codec !== most ? { vs: codecLabel(most) } : null;
+        d._codecOff = off;
+        const say = off ? (off.vs ? `${d.c.name} records ${codecLabel(d.s.codec)}; most HyperDecks record ${off.vs}` : `${d.c.name} records ${codecLabel(d.s.codec)}; the HyperDecks don't all record one codec (${ranked.map(([v, k]) => `${codecLabel(v)} on ${k}`).join(', ')})`) : '';
+        if (say !== (this.said[d.c.id] || '')) {
+          if (say) log(`CODEC CHECK: ${say}`);
+          else if (this.said[d.c.id] && known.includes(d) && W.codecCheck !== false) log(`CODEC CHECK: ${d.c.name} records the same codec as the other HyperDecks again (${codecLabel(d.s.codec)})`);
+          this.said[d.c.id] = say;
+        }
+      } catch (e) { log(`codec check: ${d.c.name}: ${e.message}`); }
+    }
+    for (const id of Object.keys(this.said)) if (!hds.some(d => d.c.id === id)) delete this.said[id];
+  },
+};
+setInterval(() => codecCheck.run(), 1000);
 setInterval(() => { edl.lineCheck(); edl.isoCheck(); }, 250); // notes a line TC deck dropping off or coming back (and an ISO deck coming back), between cuts too
 
 // ---------- EDL file list (grouped by show) and .zip downloads ----------
@@ -2268,7 +2381,11 @@ function zipFiles(files) {
 
 // ---------- demo simulators ----------
 class Sim extends Device {
-  constructor(c) { super(c); this.s.caps = c.type === 'reaper' ? ['record', 'stop'] : ['record', 'stop', 'prefix', 'format']; }
+  constructor(c) {
+    super(c);
+    this.s.caps = c.type === 'reaper' ? ['record', 'stop'] : c.type === 'hyperdeck' ? ['record', 'stop', 'prefix', 'format', 'codec'] : ['record', 'stop', 'prefix', 'format'];
+    if (c.type === 'hyperdeck') this.s.codec = c.id === 'hd09' ? 'QuickTimeProResLT' : 'QuickTimeProResHQ'; // HD 09 shows the codec check
+  }
   start() {
     const isHd = this.c.type === 'hyperdeck';
     this.t = 3600 * 13 + Math.random() * 600;
@@ -2299,6 +2416,14 @@ class Sim extends Device {
     await sleep(300 + Math.random() * 400);
     if (b.action === 'record') { this.set({ recording: true, state: 'record', stateLabel: 'REC' }); return 'recording'; }
     if (b.action === 'stop') { this.set({ recording: false, state: 'stopped', stateLabel: 'STOPPED' }); return 'stopped'; }
+    if (b.action === 'codec') {
+      if (this.c.type !== 'hyperdeck') throw new Error('not supported');
+      if (!codecAllowed(b.codec)) throw new Error('refused: not a codec this monitor knows');
+      if (this.s.recording) throw new Error('refused: deck is recording');
+      if (this.s.codec === b.codec) return `already ${codecLabel(b.codec)}`;
+      const was = this.s.codec; this.set({ codec: b.codec });
+      return `codec ${codecLabel(b.codec)} (was ${codecLabel(was)})`;
+    }
     if (b.action === 'prefix') { if (this.c.type === 'reaper') throw new Error('not supported'); const name = clipName(b.name, this.c.type); runtime.prefix[this.c.id] = name; saveRuntime(); return `next clips named ${name}…`; }
     if (b.action === 'format') {
       if (this.s.recording) throw new Error('refused: deck is recording');
@@ -2476,7 +2601,7 @@ const FIELD = { name: 'name', type: 'type', host: 'IP address', port: 'port', gr
   password: 'password', username: 'username', recordPath: 'record path', channels: 'channels', sampleRate: 'sample rate', bitDepth: 'bit depth', fps: 'timecode fps' };
 const TOP = { title: 'Title', showName: 'Show name', httpPort: 'HTTP port', pollMs: 'Poll interval', slowPollMs: 'Slow poll', timeoutMs: 'Timeout',
   startArmed: 'Start armed', allowFormat: 'Allow format', 'warnings.lowRemainingMinutes': 'Low media (minutes)',
-  'warnings.criticalRemainingMinutes': 'Critical media (minutes)', 'warnings.staleTimecodeSeconds': 'Timecode stalled (seconds)', 'warnings.tcCheck': 'Timecode check',
+  'warnings.criticalRemainingMinutes': 'Critical media (minutes)', 'warnings.staleTimecodeSeconds': 'Timecode stalled (seconds)', 'warnings.tcCheck': 'Timecode check', 'warnings.codecCheck': 'Codec check',
   'switcher.type': 'Switcher', 'switcher.transitionAt': 'Log a mix at', 'vmix.host': 'vMix IP address', 'vmix.port': 'vMix port',
   'tsl.port': 'TSL port', 'tsl.version': 'TSL version', 'tsl.tally31': 'TSL 3.1 program tally', 'tsl.side': 'TSL 5.0 tally', 'tsl.color': 'TSL 5.0 program colour',
   'tsl.from': 'TSL only from', 'tsl.longestDissolve': 'Longest dissolve (seconds)', 'atem.host': 'ATEM IP address', 'atem.port': 'ATEM port',
@@ -2990,12 +3115,13 @@ const snapshot = () => {
     sw: sw ? sw.info() : { configured: false, type: cfg.switcher.type, label: SW_TYPES[cfg.switcher.type] || '', field: srcField(), word: SRC_WORD[cfg.switcher.type] || '', range: SRC_RANGE[srcField()] || null, program: [], sources: [], changes: [] },
     edl: edl.info(),
     tcCheck: tcCheck.info(),
+    codecs: CODECS,
     format: { templates: cfg.drives, limits: FS_LIMIT, lastLoad: runtime.lastLoad, lastLoadAt: runtime.lastLoadAt, lastWhen: whenText(runtime.lastLoadAt), lastFs: runtime.lastFs, allowed: cfg.allowFormat !== false },
     drives: loadSummary(),
     summary: {
       total: list.length, recording: active.filter(d => d.recording && d.online).length, active: active.length,
-      alarms: list.filter(d => d.level === 'alarm').map(d => `${d.name} ${d.issues[0] || ''}`.trim()),
-      warns: list.filter(d => d.level === 'warn').map(d => `${d.name} ${d.issues[0] || ''}`.trim()),
+      alarms: list.filter(d => d.level === 'alarm').map(d => `${d.name} ${d.lead || d.issues[0] || ''}`.trim()),
+      warns: list.filter(d => d.level === 'warn').map(d => `${d.name} ${d.lead || d.issues[0] || ''}`.trim()),
     },
     devices: list,
   };
@@ -3042,17 +3168,20 @@ const redirect = (res, to) => { res.writeHead(302, { Location: to }); res.end();
 const cleanText = (v, max) => String(v ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, max);
 
 async function runCommand(b) {
-  const ACTIONS = ['record', 'stop', 'prefix', 'format'];
+  const ACTIONS = ['record', 'stop', 'prefix', 'format', 'codec'];
   if (!ACTIONS.includes(b.action)) throw new Error('unknown action');
+  if (b.action === 'codec' && !codecAllowed(b.codec)) throw new Error('not a codec this monitor knows');
   if (b.action === 'format' && b.confirm !== 'FORMAT') throw new Error('format needs confirmation');
   if (b.action === 'format' && cfg.allowFormat === false) throw new Error('formatting is turned off in Settings (Allow format)');
   const targets = (b.targets || []).map(t => ({ t, d: devices.find(x => x.c.id === t.id) })).filter(x => x.d);
   log(`COMMAND ${b.action.toUpperCase()} → ${targets.map(x => x.d.c.name).join(', ')}`);
-  return Promise.all(targets.map(({ t, d }) => {
+  const results = await Promise.all(targets.map(({ t, d }) => {
     d.busy = (d.busy || 0) + 1; // a Settings save won't reconnect or remove a device mid-command
     return d.do(Object.assign({}, b, t)).then(msg => ({ id: d.c.id, name: d.c.name, ok: true, msg }), e => ({ id: d.c.id, name: d.c.name, ok: false, msg: e.message, formatted: !!e.formatted }))
       .then(r => { d.busy--; log(`  ${r.name}: ${r.ok ? 'OK' : 'FAILED'} — ${r.msg}`); return r; });
   }));
+  if (b.action === 'codec') codecCheck.run(); // the tiles show the new codecs checked now, not up to a second later
+  return results;
 }
 
 // ---------- Format: drive names and the load check ----------

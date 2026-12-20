@@ -531,6 +531,18 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > word wider than the tile breaks rather than being cut). The switcher tag (V3) follows the last word.
 > Tested in Chromium, demo mode, with a stopped `CAM 12 WIDE ANGLE` and `HD03WIDEANGLECAMERALEFT` at
 > 360, 700, 1100, 1500 and 1920 pixels wide: no tile's name cut or covered by its badge.
+>
+> **5.8 (done): the Format dialog shows the warning and hides the noise.** With every device selected
+> mid-show it listed a "recording — skipped" row for each rolling deck and pushed the load check's tick
+> box below the fold. Now devices that can't be formatted (recording, offline, no media) are counted
+> and named in the box at the top ("Left out: 14 recording, 1 offline"), the load check sits above the
+> drive rows, and a line beside Format says what it will do ("Erases 2 drives on 2 devices (exFAT,
+> Load 1)") or the one thing in its way (tick a drive, fix a name, tick the load check, type FORMAT).
+> A long device name wraps in the drive list rather than running over the drive. Nothing changed on
+> the server: every check is still there, in the same order.
+> Tested in Chromium, demo mode, all selected with two decks stopped: the count, only the two decks
+> listed, the check above the rows and in view, each message in turn, Format enabled only at the end;
+> everything left out; and the item 3 Format test against 16 mock decks (unchanged, all passed).
 
 ---
 

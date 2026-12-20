@@ -525,6 +525,12 @@ select the decks (All), press **Format…**.
   (for example it kept fewer characters), the result says so in red. The load formatted and the
   time are kept in `runtime-state.json`, so the next format starts on the next load, even after a restart.
 - The TASCAM SSD has no volume name; it's a quick format, as before.
+- **Left out.** Selected devices that can't be formatted now (recording, offline, no media) aren't
+  listed one by one: the box at the top counts them ("Left out: 14 recording, 1 offline") and names
+  them. The load check sits above the drive list, so its tick box is always in view.
+- **Beside the Format button**, one line says what pressing it will do ("Erases 3 drives on 3 devices
+  (exFAT, Load 2)") or the one thing still in its way: no drive ticked, a name to fix, the load check
+  to tick, or FORMAT to type.
 
 **Sound**: click in each browser that should beep.
 

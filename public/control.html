@@ -118,8 +118,10 @@
   .dbody { padding: 14px 18px; display: grid; gap: 12px; overflow: auto; max-height: calc(100vh - 200px); }
   .dfoot { display: flex; gap: 10px; justify-content: flex-end; padding: 12px 18px; border-top: 1px solid var(--line); align-items: center; }
   .dfoot .left { margin-right: auto; }
+  .fmtsay b { color: var(--text); } .fmtsay.ready { color: var(--danger); font-weight: 700; }
   .rows { display: grid; gap: 6px; }
   .rows .r { display: grid; grid-template-columns: 90px 1fr; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid #1c2027; }
+  .rows .r > b { overflow-wrap: anywhere; min-width: 0; } /* a long device name wraps in its column, never over the drive */
   .skip { font: 12px var(--mono); color: var(--warn); }
   .rows .r b { font-size: 13px; }
   .slotline { display: grid; gap: 6px; }
@@ -257,13 +259,13 @@
       <span class="inline loadbox">Load <button class="small" id="loadDn" aria-label="Load down" title="Load down">−</button><input id="fmtLoad" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="Load number"><button class="small" id="loadUp" aria-label="Load up" title="Load up">+</button></span>
       <span class="hint" id="fmtLast"></span>
     </div>
+    <div class="warnbox" id="fmtCheck" hidden></div>
     <div class="hint" id="fmtHint"></div>
     <div class="rows" id="fmtRows"></div>
-    <div class="warnbox" id="fmtCheck" hidden></div>
     <div class="hint" id="fmtUnknown" hidden></div>
   </div>
   <div class="dfoot">
-    <span class="left hint">Type <b style="color:var(--text)">FORMAT</b> to confirm</span>
+    <span class="left hint fmtsay" id="fmtSay" aria-live="polite"></span>
     <input id="fmtConfirm" autocomplete="off">
     <button id="fmtCancel">Cancel</button>
     <button class="danger solid" id="fmtGo" disabled>Format</button>
@@ -589,22 +591,27 @@ function fmtRows() {
   $('fmtHint').innerHTML = `Names from <b>${esc(fmtTemplate())}</b> (change it in Settings → Drive names). Letters, numbers, _ and - only; ${fsType} allows ${max} characters.`;
   const last = S.format && S.format.lastLoad;
   $('fmtLast').textContent = last ? `Last formatted: Load ${last}, ${S.format.lastWhen}${S.format.lastFs ? ' (' + S.format.lastFs + ')' : ''}` : 'No load formatted yet';
-  const t = selected().filter(d => d.caps.includes('format'));
+  // devices that can't be formatted aren't listed one per row: counted in the box at the top (review 5.8)
+  const all = selected().filter(d => d.caps.includes('format'));
+  const out = { recording: [], offline: [], 'no media': [] };
+  const t = all.filter(d => {
+    const why = d.recording || d.state === '82' ? 'recording' : !d.online ? 'offline' : d.type !== 'tascam' && !(d.slots || []).some(s => s.mounted) ? 'no media' : '';
+    if (why) out[why].push(d.name);
+    return !why;
+  });
   $('fmtRows').innerHTML = t.map(d => {
-    if (d.recording || d.state === '82') return `<div class="r"><b>${esc(d.name)}</b><span class="skip">recording — skipped</span></div>`;
-    if (!d.online) return `<div class="r"><b>${esc(d.name)}</b><span class="hint">offline — skipped</span></div>`;
     if (d.type === 'tascam') return `<div class="r"><b>${esc(d.name)}</b><div class="slotline"><label class="slot"><input type="checkbox" class="fs" data-k="${esc(d.id)}|ssd" data-id="${esc(d.id)}" data-slot="ssd"${fmtChecked[d.id + '|ssd'] === false ? '' : ' checked'}> SSD — quick format (the TASCAM has no volume name)</label></div></div>`;
     const slots = (d.slots || []).filter(s => s.mounted);
-    if (!slots.length) return `<div class="r"><b>${esc(d.name)}</b><span class="hint">no media mounted</span></div>`;
     const anyActive = slots.some(s => s.active);
     return `<div class="r"><b>${esc(d.name)}</b><div class="slotline">${slots.map(s => {
       const k = fmtKey(d, s), on = k in fmtChecked ? fmtChecked[k] : s.active || !anyActive, edited = k in fmtEdits;
       return `<div class="slot" data-k="${esc(k)}"><label><input type="checkbox" class="fs" data-k="${esc(k)}" data-id="${esc(d.id)}" data-slot="${s.slot ?? ''}" data-device="${esc(s.device || '')}" data-ext="${s.ext ? 1 : 0}"${on ? ' checked' : ''}> ${esc(s.ext ? 'USB' : 'Slot ' + s.slot)} <span class="now">(now <b>${esc(s.name || 'unnamed')}</b>${s.active && slots.length > 1 ? ', recording target' : ''})</span> →</label><input type="text" class="vn" data-k="${esc(k)}" maxlength="40" autocomplete="off" spellcheck="false" value="${esc(edited ? fmtEdits[k] : driveFill(d, s))}" aria-label="New name for ${esc(d.name)} ${esc(s.ext ? 'USB' : 'slot ' + s.slot)}"><span class="cnt"></span><span class="ed"${edited ? '' : ' hidden'}>edited <button class="small rs" data-k="${esc(k)}" title="Back to the template name">↺</button></span><span class="why" hidden></span></div>`;
     }).join('')}</div></div>`;
-  }).join('') || '<div class="hint">None of the selected devices can be formatted from here.</div>';
-  const rolling = t.filter(d => d.recording || d.state === '82');
-  $('fmtBlock').hidden = !rolling.length;
-  $('fmtBlock').innerHTML = rolling.length ? `<b>${rolling.length} recording device${rolling.length > 1 ? 's are' : ' is'} skipped:</b> ${rolling.map(d => esc(d.name)).join(', ')}. Recording media can't be formatted.` : '';
+  }).join('') || `<div class="hint">${all.length ? 'Nothing to format: every selected device is left out (above).' : 'None of the selected devices can be formatted from here.'}</div>`;
+  const groups = Object.entries(out).filter(([, n]) => n.length);
+  const few = n => n.length <= 4 ? n.map(esc).join(', ') : `${n.slice(0, 3).map(esc).join(', ')} and ${n.length - 3} more`;
+  $('fmtBlock').hidden = !groups.length;
+  $('fmtBlock').innerHTML = groups.length ? `<b>Left out: ${groups.map(([w, n]) => `${n.length} ${w}`).join(', ')}.</b> ${groups.map(([w, n]) => `${w[0].toUpperCase() + w.slice(1)}: ${few(n)}.`).join(' ')}${out.recording.length ? ' Recording media can\'t be formatted.' : ''}` : '';
   fmtValidate(); fmtScheduleCheck();
 }
 // template names follow the Load box and filesystem; edited names stay as typed
@@ -678,7 +685,20 @@ function checkFmt() {
   const any = $('fmtRows').querySelectorAll('.fs:checked').length > 0;
   const warned = fmtCheckRes && fmtCheckRes.warnings.length;
   const acked = !warned || ($('fmtAck') && $('fmtAck').checked);
-  $('fmtGo').disabled = !(any && !fmtBad.length && !fmtPending && fmtCheckRes && !(fmtCheckRes.problems || []).length && acked && $('fmtConfirm').value.trim() === 'FORMAT');
+  const typed = $('fmtConfirm').value.trim() === 'FORMAT';
+  $('fmtGo').disabled = !(any && !fmtBad.length && !fmtPending && fmtCheckRes && !(fmtCheckRes.problems || []).length && acked && typed);
+  // beside the button: what Format will do, or the one thing still in its way (review 5.8)
+  const tg = fmtTargets(), drives = tg.reduce((n, x) => n + (x.slots.length || 1), 0);
+  const what = `Erases ${drives} drive${drives === 1 ? '' : 's'} on ${tg.length} device${tg.length === 1 ? '' : 's'}${tg.some(x => x.slots.length) ? ` (${fmtFsType()}, Load ${fmtLoadVal() ?? '?'})` : ''}`;
+  const say = !any ? 'Tick a drive to format'
+    : fmtBad.length ? `Fix first: ${esc(fmtBad[0])}`
+    : fmtPending ? 'Checking the drives…'
+    : !fmtCheckRes ? 'The load check didn\'t answer: close and open Format again'
+    : (fmtCheckRes.problems || []).length ? `Can't format: ${esc(fmtCheckRes.problems[0])}`
+    : !acked ? 'Tick <b>I\'ve checked these drives</b> above'
+    : !typed ? `${what}. Type <b>FORMAT</b> to confirm` : `${what}`;
+  if ($('fmtSay').innerHTML !== say) $('fmtSay').innerHTML = say;
+  $('fmtSay').classList.toggle('ready', !$('fmtGo').disabled);
 }
 function askPin(why) {
   return new Promise(resolve => {

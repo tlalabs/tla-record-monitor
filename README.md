@@ -16,7 +16,7 @@ Needs Node.js 18.15 or newer, and nothing else. The one exception is the ATEM: i
 (`atem-connection`) comes ready in the release zip's `node_modules` folder, so the show PC needs no
 internet. Keep that folder next to `server.js`. Without it, everything but the ATEM still works.
 
-This is version **3.1**. The number is next to the title on every page, in the server window's title
+This is version **3.2**. The number is next to the title on every page, in the server window's title
 bar and first line, at the top of each EDL .txt, and in Settings → Advanced (with the Node.js and
 ATEM library versions). Every release has its own number. Each also has a **build** (the code it was
 made from, and its date: `build a6dbe33 2026-12-20`), shown in the server window's first line, at the

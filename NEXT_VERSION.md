@@ -1,6 +1,6 @@
 # WPT Record Monitor — changes for v3
 
-Written for version 2.4. Now 3.1: items 1–6 and 8 are done in code (7 is the review fixes, one at a time), and every check still to do on the
+Written for version 2.4. Now 3.2: items 1–6 and 8 are done in code (7 is the review fixes, one at a time), and every check still to do on the
 real kit is in `REAL_KIT_CHECKS.md`. Items are in priority order. Each has the problem, the change, and
 how to check it's done.
 
@@ -501,6 +501,8 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > Tested: the version and build on the pages, Settings, the first line and the .txt header; build.json
 > read from an unzipped release on Node 18.15; the commit read from a checkout with loose and packed
 > refs; a build.json with nonsense in it ignored.
+>
+> **3.2** (the second release with review fixes) carries 2.2, 5.2, 5.8, 4.2, 6.5 and 4.4's first half.
 >
 > **2.2 (done): a log on disk, with who did it.** Everything the server window shows also goes to
 > `logs\monitor_<date>.log` next to the config (a new file each day; each line with the date and the

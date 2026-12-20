@@ -300,7 +300,18 @@ const DEFAULTS = {
   atem: { host: '', port: 9910, me: 1, reentry: true, superSource: true, keyComments: false },
   edl: { fps: 29.97, dropFrame: null, folder: 'edl', splitAt999: false, recordStart: null },
   drives: { exfat: 'DCK{drive}_LOAD{load}', hfs: 'Deck{drive}_Load{load}', loads: 9 }, // loads: the sets of drives the show carries (review 4.2)
+  // the HyperDecks' house settings (review 3.2): '' = the same as most decks, 'off' = not checked (not for the
+  // codec: Alarms → Codec check), or the value every deck should report
+  house: { codec: '', videoInput: '', audioInput: '', audioChannels: '', tcInput: '' },
 };
+// the HyperDeck `configuration` fields checked against the house setting (review 3.2): [key, protocol
+// field, tile tag, label, the values the protocol lists (a deck may report others)]
+const DECK_SETUP = [
+  ['videoInput', 'video input', 'VIDEO IN', 'Video input', ['SDI', 'HDMI', 'component', 'composite', 'optical']],
+  ['audioInput', 'audio input', 'AUDIO IN', 'Audio input', ['embedded', 'XLR', 'RCA']],
+  ['audioChannels', 'audio input channels', 'AUDIO CH', 'Audio channels', ['2', '4', '8', '16']],
+  ['tcInput', 'timecode input', 'TC IN', 'Timecode input', ['external', 'embedded', 'preset', 'clip', 'internal']],
+];
 const DEVICE_TYPES = {
   hyperdeck: { label: 'HyperDeck', port: 9993, group: 'Video', fields: {} },
   tascam: { label: 'TASCAM DA-6400', port: 23, group: 'Audio', fields: { password: 'DA-6400' } },
@@ -326,7 +337,7 @@ function normalize(raw) {
   for (const k of NUMERIC) c[k] = numify(c[k]);
   // a config from before the switcher setting: vMix if it has a vMix address (or nothing yet: a fresh install starts on vMix)
   if (!isObj(c.switcher)) c.switcher = { type: (isObj(c.vmix) && c.vmix.host) || !(Array.isArray(c.devices) && c.devices.length) ? 'vmix' : 'none' };
-  for (const k of ['warnings', 'switcher', 'vmix', 'tsl', 'atem', 'edl', 'drives']) c[k] = Object.assign({}, DEFAULTS[k], isObj(c[k]) ? c[k] : {});
+  for (const k of ['warnings', 'switcher', 'vmix', 'tsl', 'atem', 'edl', 'drives', 'house']) c[k] = Object.assign({}, DEFAULTS[k], isObj(c[k]) ? c[k] : {});
   for (const k of ['port', 'tally31', 'longestDissolve']) c.tsl[k] = numify(c.tsl[k]);
   if (c.tsl.from == null) c.tsl.from = '';
   for (const k of ['port', 'me']) c.atem[k] = numify(c.atem[k]);
@@ -366,7 +377,7 @@ function fillDriveIds(devs) {
 // the config.json layout: known settings first, in a fixed order, then anything else that was in the file
 function serialize(c) {
   const out = { configVersion: 3 };
-  for (const k of ['title', 'showName', 'httpPort', 'pollMs', 'slowPollMs', 'timeoutMs', 'startArmed', 'allowFormat', 'pin', 'warnings', 'switcher', 'vmix', 'tsl', 'atem', 'edl', 'drives'])
+  for (const k of ['title', 'showName', 'httpPort', 'pollMs', 'slowPollMs', 'timeoutMs', 'startArmed', 'allowFormat', 'pin', 'warnings', 'switcher', 'vmix', 'tsl', 'atem', 'edl', 'drives', 'house'])
     if (c[k] !== undefined) out[k] = c[k];
   for (const k of Object.keys(c)) if (!(k in out) && k !== 'devices') out[k] = c[k];
   out.devices = (c.devices || []).map(d => {
@@ -444,6 +455,9 @@ function validate(c) {
   if (typeof w.codecCheck !== 'boolean') bad(['warnings', 'codecCheck'], 'Codec check: on or off');
   if (typeof w.noInput !== 'boolean') bad(['warnings', 'noInput'], 'No video input: on or off');
   if (typeof w.videoCheck !== 'boolean') bad(['warnings', 'videoCheck'], 'Video format check: on or off');
+  const houseOk = v => typeof v === 'string' && v.length <= 40 && /^[A-Za-z0-9._ -]*$/.test(v);
+  if (!houseOk(c.house.codec) || c.house.codec === 'off') bad(['house', 'codec'], 'House codec: one of the codecs, or the same as most decks');
+  for (const [k, , , label] of DECK_SETUP) if (!houseOk(c.house[k])) bad(['house', k], `House ${label.toLowerCase()}: a value a deck reports (letters, numbers, . _ -), "off", or blank`);
   if (!SW_TYPES[c.switcher.type]) bad(['switcher', 'type'], `Switcher: one of ${Object.values(SW_TYPES).join(', ')}`);
   if (!['start', 'end'].includes(c.switcher.transitionAt)) bad(['switcher', 'transitionAt'], 'Log a mix: at the start or at the end');
   const ts = c.tsl;
@@ -714,6 +728,13 @@ class Device {
       s.vfLabel = vfLabel(s.vf);
       s.vfOff = s.online && this._vfOff ? this._vfOff : null; // the video format check: not what most decks see
       if (s.vfOff) { issues.push(s.vfOff.vs ? `VIDEO ${s.vfLabel} vs ${s.vfOff.vs}` : 'VIDEO FORMATS DIFFER'); bump('warn'); }
+      s.setupOff = []; // review 3.2: a setting not as the house setting (or most decks)
+      for (const [k, , tag, label] of DECK_SETUP) {
+        const off = s.online && this._setupOff && this._setupOff[k];
+        if (!off) continue;
+        s.setupOff.push({ k, label, tag, val: s.setup[k], vs: off.vs, house: off.house });
+        issues.push(off.vs ? `${tag} ${s.setup[k]} vs ${off.vs}` : `${tag} DIFFERS`); bump('warn');
+      }
       s.codecLabel = codecLabel(s.codec);
       s.codecOff = s.online && this._codecOff ? this._codecOff : null; // the codec check: not what most decks record
       if (s.codecOff) { issues.push(s.codecOff.vs ? `CODEC ${s.codecLabel} vs ${s.codecOff.vs}` : 'CODECS DIFFER'); bump('warn'); }
@@ -799,7 +820,7 @@ class HyperDeck extends TcpDevice {
   constructor(c) { super(c); this.s.caps = ['record', 'stop', 'prefix', 'format', 'codec']; this.s.codec = ''; }
   onConnect() {
     this.media = {}; this.extDevices = []; this.extSupported = true; this.configSupported = true; this.slotCount = 2;
-    delete this.s.inputFormat; delete this.s.videoFormat; // read afresh (a spare deck swapped in on the same address)
+    delete this.s.inputFormat; delete this.s.videoFormat; delete this.s.setup; delete this.s.deckPrefix; // read afresh (a spare deck swapped in on the same address)
     this.block = null; this.fifo = []; this.awaitToken = null; this.activeKey = null;
     this.q('device info', { kind: 'devinfo' });
     this.q('configuration', { kind: 'config' });
@@ -911,6 +932,7 @@ class HyperDeck extends TcpDevice {
       else if (f['slot id'] && f['slot id'] !== 'none') this.activeKey = this.keyForSlot(f['slot id']);
       this.updateRemaining();
     } else if (code === 211) {
+      this.noteSetup(f);
       const v = f['file format'];
       if (v && v !== this.s.codec) {
         if (this.s.codec && !this.settingCodec) log(`${this.c.name}: recording codec is now ${codecLabel(v)} (was ${codecLabel(this.s.codec)})`);
@@ -936,6 +958,17 @@ class HyperDeck extends TcpDevice {
         slotName: f['slot name'] || '',
       };
       this.updateRemaining();
+    }
+  }
+  noteSetup(f) { // review 3.2: the inputs and timecode source, and the record prefix the deck has
+    const was = this.s.setup || null, setup = {};
+    for (const [k, field, , label] of DECK_SETUP) if (f[field] != null && f[field] !== '') setup[k] = f[field];
+    if (was) for (const [k, , , label] of DECK_SETUP) if (setup[k] && was[k] && setup[k] !== was[k]) log(`${this.c.name}: ${label.toLowerCase()} is now ${setup[k]} (was ${was[k]})`);
+    if (JSON.stringify(setup) !== JSON.stringify(was || {})) this.set({ setup });
+    if (f['record prefix'] != null && f['record prefix'] !== this.s.deckPrefix) {
+      const sent = runtime.prefix[this.c.id];
+      if (this.s.deckPrefix != null && sent && f['record prefix'] !== sent) log(`${this.c.name}: its record prefix is now "${f['record prefix']}" on the deck (the monitor last sent "${sent}")`);
+      this.set({ deckPrefix: f['record prefix'] });
     }
   }
   noteInput(v) { // the picture on its input (review 3.1), logged when it goes or comes back
@@ -969,6 +1002,7 @@ class HyperDeck extends TcpDevice {
       const name = clipName(b.name, 'hyperdeck');
       await this.cmd(`configuration: record prefix: ${name}`);
       runtime.prefix[this.c.id] = name; saveRuntime();
+      if (this.configSupported) this.q('configuration', { kind: 'config' }); // the Control page shows what the deck has
       return `next clips named ${name}…`;
     }
     // the recording codec: refused while recording (checked with the deck itself, as Format does), then
@@ -2538,16 +2572,18 @@ function sameCheck(o) {
       for (const d of known) if (!runtime.bypass[d.c.id]) n.set(o.val(d), (n.get(o.val(d)) || 0) + 1);
       const ranked = [...n.entries()].sort((a, b) => b[1] - a[1]);
       const most = ranked.length && (ranked.length === 1 || ranked[0][1] > ranked[1][1]) ? ranked[0][0] : null;
-      const on = W[o.setting] !== false;
-      const differ = on && new Set(known.map(d => o.val(d))).size > 1;
+      const house = o.house ? String(o.house() || '') : '', eq = o.eq || ((a, b) => a === b);
+      const on = W[o.setting] !== false && house !== 'off';
+      const differ = on && (house ? known.some(d => !eq(o.val(d), house)) : new Set(known.map(d => o.val(d))).size > 1);
       for (const d of hds) {
         try {
-          const off = !differ || !known.includes(d) ? null : !most ? { vs: '' } : o.val(d) !== most ? { vs: o.label(most) } : null;
-          d[o.prop] = off;
-          const say = off ? (off.vs ? o.out(d, off.vs) : o.differ(d, ranked.map(([v, k]) => `${o.label(v)} on ${k}`).join(', '))) : '';
+          const off = !differ || !known.includes(d) ? null : house ? (!eq(o.val(d), house) ? { vs: o.label(house), house: true } : null)
+            : !most ? { vs: '' } : o.val(d) !== most ? { vs: o.label(most) } : null;
+          o.put(d, off);
+          const say = off ? (off.vs ? o.out(d, off.vs, off.house) : o.differ(d, ranked.map(([v, k]) => `${o.label(v)} on ${k}`).join(', '))) : '';
           if (say !== (this.said[d.c.id] || '')) {
             if (say) log(`${o.tag}: ${say}`);
-            else if (this.said[d.c.id] && known.includes(d) && on) log(`${o.tag}: ${o.back(d)}`);
+            else if (this.said[d.c.id] && known.includes(d) && on) log(`${o.tag}: ${o.back(d, !!house)}`);
             this.said[d.c.id] = say;
           }
         } catch (e) { log(`${o.tag.toLowerCase()}: ${d.c.name}: ${e.message}`); }
@@ -2557,19 +2593,28 @@ function sameCheck(o) {
   };
 }
 const codecCheck = sameCheck({
-  tag: 'CODEC CHECK', setting: 'codecCheck', prop: '_codecOff', val: d => d.s.codec, label: codecLabel,
-  out: (d, vs) => `${d.c.name} records ${codecLabel(d.s.codec)}; most HyperDecks record ${vs}`,
+  tag: 'CODEC CHECK', setting: 'codecCheck', put: (d, off) => { d._codecOff = off; }, val: d => d.s.codec, label: codecLabel, house: () => cfg.house.codec,
+  out: (d, vs, house) => `${d.c.name} records ${codecLabel(d.s.codec)}; ${house ? 'the house codec is' : 'most HyperDecks record'} ${vs}`,
   differ: (d, list) => `${d.c.name} records ${codecLabel(d.s.codec)}; the HyperDecks don't all record one codec (${list})`,
-  back: d => `${d.c.name} records the same codec as the other HyperDecks again (${codecLabel(d.s.codec)})`,
+  back: (d, house) => `${d.c.name} records ${house ? 'the house codec' : 'the same codec as the other HyperDecks'} again (${codecLabel(d.s.codec)})`,
 });
 const vfOf = d => d.s.inputFormat && d.s.inputFormat !== NO_INPUT ? d.s.inputFormat : d.s.inputFormat === NO_INPUT ? '' : d.s.videoFormat || '';
 const vfCheck = sameCheck({
-  tag: 'VIDEO CHECK', setting: 'videoCheck', prop: '_vfOff', val: vfOf, label: vfLabel,
+  tag: 'VIDEO CHECK', setting: 'videoCheck', put: (d, off) => { d._vfOff = off; }, val: vfOf, label: vfLabel,
   out: (d, vs) => `${d.c.name} is on ${vfLabel(vfOf(d))}; most HyperDecks are on ${vs}`,
   differ: (d, list) => `${d.c.name} is on ${vfLabel(vfOf(d))}; the HyperDecks aren't all on one video format (${list})`,
   back: d => `${d.c.name} is on the same video format as the other HyperDecks again (${vfLabel(vfOf(d))})`,
 });
 setInterval(() => vfCheck.run(), 1000);
+// review 3.2: each `configuration` field in DECK_SETUP, against Settings → House settings (or most decks)
+const setupChecks = DECK_SETUP.map(([k, , tag, label]) => sameCheck({
+  tag: 'SETUP CHECK', put: (d, off) => { (d._setupOff ||= {})[k] = off; }, val: d => d.s.setup && d.s.setup[k], label: v => v,
+  house: () => cfg.house[k], eq: (a, b) => String(a).toLowerCase() === String(b).toLowerCase(),
+  out: (d, vs, house) => `${d.c.name}: ${label.toLowerCase()} ${d.s.setup[k]}; ${house ? 'the house setting is' : 'most HyperDecks are on'} ${vs}`,
+  differ: (d, list) => `${d.c.name}: ${label.toLowerCase()} ${d.s.setup[k]}; the HyperDecks aren't all on one (${list})`,
+  back: (d, house) => `${d.c.name}: ${label.toLowerCase()} ${house ? 'as the house setting' : 'the same as the other HyperDecks'} again (${d.s.setup[k]})`,
+}));
+setInterval(() => { for (const c of setupChecks) c.run(); }, 1000);
 setInterval(() => codecCheck.run(), 1000);
 setInterval(() => { edl.lineCheck(); edl.isoCheck(); }, 250); // notes a line TC deck dropping off or coming back (and an ISO deck coming back), between cuts too
 
@@ -2636,6 +2681,8 @@ class Sim extends Device {
     if (c.type === 'hyperdeck') { // HD 10 shows the video format check, HD 14 a deck with nothing on its input
       this.s.videoFormat = c.id === 'hd10' ? '1080p5994' : '1080i5994';
       this.s.inputFormat = c.id === 'hd14' ? NO_INPUT : this.s.videoFormat;
+      // HD 06 shows the setup check (review 3.2)
+      this.s.setup = { videoInput: 'SDI', audioInput: 'embedded', audioChannels: '16', tcInput: c.id === 'hd06' ? 'internal' : 'external' };
     }
   }
   start() {
@@ -2676,7 +2723,7 @@ class Sim extends Device {
       const was = this.s.codec; this.set({ codec: b.codec });
       return `codec ${codecLabel(b.codec)} (was ${codecLabel(was)})`;
     }
-    if (b.action === 'prefix') { if (this.c.type === 'reaper') throw new Error('not supported'); const name = clipName(b.name, this.c.type); runtime.prefix[this.c.id] = name; saveRuntime(); return `next clips named ${name}…`; }
+    if (b.action === 'prefix') { if (this.c.type === 'reaper') throw new Error('not supported'); const name = clipName(b.name, this.c.type); runtime.prefix[this.c.id] = name; saveRuntime(); if (this.c.type === 'hyperdeck') this.set({ deckPrefix: name }); return `next clips named ${name}…`; }
     if (b.action === 'format') {
       if (this.s.recording) throw new Error('refused: deck is recording');
       const fsType = b.filesystem === 'HFS+' ? 'HFS+' : 'exFAT', jobs = (b.slots || []).filter(j => j && (j.slot || j.device));
@@ -2853,7 +2900,7 @@ const FIELD = { name: 'name', type: 'type', host: 'IP address', port: 'port', gr
   password: 'password', username: 'username', recordPath: 'record path', channels: 'channels', sampleRate: 'sample rate', bitDepth: 'bit depth', fps: 'timecode fps' };
 const TOP = { title: 'Title', showName: 'Show name', httpPort: 'HTTP port', pollMs: 'Poll interval', slowPollMs: 'Slow poll', timeoutMs: 'Timeout',
   startArmed: 'Start armed', allowFormat: 'Allow format', 'warnings.lowRemainingMinutes': 'Low media (minutes)',
-  'warnings.criticalRemainingMinutes': 'Critical media (minutes)', 'warnings.staleTimecodeSeconds': 'Timecode stalled (seconds)', 'warnings.tcCheck': 'Timecode check', 'warnings.codecCheck': 'Codec check', 'warnings.noInput': 'No video input', 'warnings.videoCheck': 'Video format check',
+  'warnings.criticalRemainingMinutes': 'Critical media (minutes)', 'warnings.staleTimecodeSeconds': 'Timecode stalled (seconds)', 'warnings.tcCheck': 'Timecode check', 'warnings.codecCheck': 'Codec check', 'warnings.noInput': 'No video input', 'warnings.videoCheck': 'Video format check', 'house.codec': 'House codec', 'house.videoInput': 'House video input', 'house.audioInput': 'House audio input', 'house.audioChannels': 'House audio channels', 'house.tcInput': 'House timecode input',
   'switcher.type': 'Switcher', 'switcher.transitionAt': 'Log a mix at', 'vmix.host': 'vMix IP address', 'vmix.port': 'vMix port',
   'tsl.port': 'TSL port', 'tsl.version': 'TSL version', 'tsl.tally31': 'TSL 3.1 program tally', 'tsl.side': 'TSL 5.0 tally', 'tsl.color': 'TSL 5.0 program colour',
   'tsl.from': 'TSL only from', 'tsl.longestDissolve': 'Longest dissolve (seconds)', 'atem.host': 'ATEM IP address', 'atem.port': 'ATEM port',
@@ -3412,7 +3459,7 @@ const snapshot = () => {
     sw: sw ? sw.info() : { configured: false, type: cfg.switcher.type, label: SW_TYPES[cfg.switcher.type] || '', field: srcField(), word: SRC_WORD[cfg.switcher.type] || '', range: SRC_RANGE[srcField()] || null, program: [], sources: [], changes: [] },
     edl: edl.info(),
     tcCheck: tcCheck.info(),
-    codecs: CODECS,
+    codecs: CODECS, setupFields: DECK_SETUP.map(([k, , tag, label, opts]) => ({ k, tag, label, opts })),
     format: { templates: cfg.drives, limits: FS_LIMIT, loads: loadCount(), lastLoad: runtime.lastLoad, lastLoadAt: runtime.lastLoadAt, lastWhen: whenText(runtime.lastLoadAt), lastFs: runtime.lastFs, allowed: cfg.allowFormat !== false },
     drives: loadSummary(),
     summary: {
@@ -3583,7 +3630,7 @@ function settingsInfo() {
   return {
     settings: clientView(cfg), pinSet: !!cfg.pin, demo: DEMO, setup: SETUP, fromRuntime: !DEMO && pendingFold, oldLayout: !DEMO && !SETUP && !cfgDisk.v3,
     edlLogging: edl.active, cfgFile: cfgPath, edlDir: EDL_DIR, listenPort: LISTEN_PORT, saveError: cfgSave.error,
-    profiles: listProfiles(), profilesDir: PROFILES, types: DEVICE_TYPES, fpsList: FPS_LIST, sampleRates: SAMPLE_RATES,
+    profiles: listProfiles(), profilesDir: PROFILES, types: DEVICE_TYPES, fpsList: FPS_LIST, sampleRates: SAMPLE_RATES, codecs: CODECS, setupFields: DECK_SETUP.map(([k, , tag, label, opts]) => ({ k, tag, label, opts })),
     switchers: { types: SW_TYPES, field: SRC_FIELD, word: SRC_WORD, range: SRC_RANGE },
     versions: versions(),
   };

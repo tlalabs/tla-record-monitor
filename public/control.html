@@ -59,7 +59,7 @@
   .rolled { font: 600 10px var(--mono); color: var(--dim); margin-left: 4px; }
   td.tc { font: 700 14px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
   td.mono { font: 600 12px var(--mono); color: var(--muted); white-space: nowrap; }
-  td.cdc.odd, td.vfc.odd { color: var(--warn); font-weight: 800; }
+  td.cdc.odd, td.vfc.odd, td.px.odd { color: var(--warn); font-weight: 800; }
   td.vfc.noin { color: var(--rec, #e5242f); font-weight: 800; }
   td.media { font-size: 12px; color: var(--muted); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .badge { display: inline-block; font: 800 11px var(--mono); letter-spacing: .06em; padding: 3px 7px; border-radius: 4px; background: var(--panel-2); color: var(--muted); white-space: nowrap; }
@@ -345,15 +345,22 @@ function updateRows() {
     tr.querySelector('.tc').textContent = d.timecode || '--:--:--:--';
     tr.querySelector('.rm').textContent = fmtRem(d.remainingSec);
     tr.querySelector('.media').textContent = d.slots && d.slots.length ? d.slots.filter(s => s.mounted).map(s => `${s.ext ? 'USB' : s.slot}:${s.name || '—'}`).join('  ') || 'no media' : (d.remainingNote || '');
-    tr.querySelector('.px').textContent = d.prefix || '—';
+    // review 3.2: the record prefix the deck reports (what its next clips are called), not only what was sent
+    const px = tr.querySelector('.px'), pxDeck = d.deckPrefix != null ? d.deckPrefix : null;
+    const pxOdd = pxDeck != null && !!d.prefix && pxDeck !== d.prefix;
+    px.textContent = (pxDeck != null ? pxDeck : d.prefix) || '—';
+    px.classList.toggle('odd', pxOdd);
+    px.title = pxOdd ? `The deck has "${pxDeck}"; the monitor last sent "${d.prefix}" (changed on the deck, or another deck on this address?)` : pxDeck != null ? 'Read from the deck' : d.prefix ? 'What the monitor last sent (this device doesn\'t report it)' : '';
     const cdc = tr.querySelector('.cdc');
     cdc.textContent = d.codecLabel || (d.caps.includes('codec') ? '—' : '');
     cdc.classList.toggle('odd', !!d.codecOff);
     cdc.title = d.codecOff ? (d.codecOff.vs ? `Most HyperDecks record ${d.codecOff.vs}` : "The HyperDecks don't all record one codec") : '';
-    const vfc = tr.querySelector('.vfc');
-    vfc.textContent = d.noInput ? 'NO INPUT' : d.vfLabel || (d.caps.includes('codec') ? '—' : '');
-    vfc.className = 'mono vfc hide-sm' + (d.noInput ? ' noin' : d.vfOff ? ' odd' : '');
-    vfc.title = d.noInput ? 'No picture on its video input' : d.vfOff ? (d.vfOff.vs ? `Most HyperDecks are on ${d.vfOff.vs}` : "The HyperDecks aren't all on one video format") : d.inputFormat ? 'The format on its input' : d.videoFormat ? "The deck's video format (its firmware doesn't report the input)" : '';
+    const vfc = tr.querySelector('.vfc'), so = d.setupOff || [];
+    vfc.textContent = (d.noInput ? 'NO INPUT' : d.vfLabel || (d.caps.includes('codec') ? '—' : '')) + so.map(o => ` · ${o.tag} ${o.val}`).join('');
+    vfc.className = 'mono vfc hide-sm' + (d.noInput ? ' noin' : d.vfOff || so.length ? ' odd' : '');
+    const setupTxt = d.setup ? (S.setupFields || []).filter(f => d.setup[f.k]).map(f => `${f.label}: ${d.setup[f.k]}`).join(' · ') : '';
+    vfc.title = [d.noInput ? 'No picture on its video input' : d.vfOff ? (d.vfOff.vs ? `Most HyperDecks are on ${d.vfOff.vs}` : "The HyperDecks aren't all on one video format") : d.inputFormat ? 'The format on its input' : d.videoFormat ? "The deck's video format (its firmware doesn't report the input)" : '',
+      ...so.map(o => o.vs ? `${o.label} ${o.val}: ${o.house ? 'the house setting is' : 'most HyperDecks are on'} ${o.vs}` : `${o.label}: the HyperDecks aren't all on one`), setupTxt].filter(Boolean).join('\n');
     const lb = tr.querySelector('.lbl');
     if (lb && !focused(lb)) {
       if (lb.value !== d.label) lb.value = d.label;

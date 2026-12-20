@@ -166,6 +166,7 @@
   <section class="wide"><h2>Switcher</h2><div class="form" id="fSwitch"></div></section>
   <section><h2>Drive names</h2><div class="form" id="fDrives"></div></section>
   <section><h2>Alarms</h2><div class="form" id="fAlarms"></div></section>
+  <section><h2>House settings <span class="hint">HyperDecks</span></h2><div class="form" id="fHouse"></div></section>
   <section><h2>Advanced</h2><div class="form" id="fAdv"></div></section>
   <section><h2>PIN</h2><div class="pad" id="fPin"></div></section>
   <section><h2>Show profiles</h2>
@@ -273,6 +274,13 @@ const F = {
     { k: 'warnings.videoCheck', label: 'Video format check', type: 'bool', text: 'Warn when a HyperDeck is on a different video format from the others', hint: 'A HyperDeck seeing another video format from most of the HyperDecks (its input, or its own setting on older firmware) shows VIDEO … vs … on its tile (amber, no flash). With no single most, each shows VIDEO FORMATS DIFFER. Off: for a show that mixes formats on purpose.' },
     { k: 'startArmed', label: 'Start armed', type: 'bool', text: 'Armed when the server starts' },
   ],
+  // review 3.2: what every HyperDeck should be set to. "Same as most decks" flags the odd one out;
+  // "Don't check" leaves that setting alone. Read-only: the monitor never changes these on a deck.
+  house: () => [
+    { k: 'house.codec', label: 'Codec', type: 'house', codec: true, hint: 'Each deck that records another codec shows CODEC … vs … (amber). Changed from the Control page (Codec…). Switch the check off in Alarms → Codec check.' },
+    ...info.setupFields.map(f => ({ k: 'house.' + f.k, label: f.label, type: 'house', opts: f.opts, setup: f.k,
+      hint: `Read from each deck's configuration (set on the deck or in HyperDeck Setup). A deck on another shows ${f.tag} … vs … on its tile (amber).` })),
+  ],
   drives: [
     { k: 'drives.loads', label: 'Loads', type: 'num', unit: 'sets of drives (1 to 9)', hint: 'How many sets of drives this show rotates. The Format dialog offers the next load and goes back to Load 1 after the last one, and won\'t format a higher load. Default 9.' },
     { k: 'drives.exfat', label: 'exFAT', type: 'text', max: 60, preview: 'exFAT' },
@@ -296,6 +304,18 @@ function fieldHtml(f) {
   else if (f.type === 'num') input = `<input type="number" class="short" ${attrs} data-t="num" value="${esc(v ?? '')}">`;
   else if (f.type === 'bool') input = `<label class="chk"><input type="checkbox" ${attrs} data-t="bool"${v ? ' checked' : ''}> ${esc(f.text)}</label>`;
   else if (f.type === 'fps') input = `<select ${attrs} data-t="fps" style="max-width:140px">${info.fpsList.map(x => `<option value="${x}"${x === v ? ' selected' : ''}>${x}</option>`).join('')}${info.fpsList.includes(v) ? '' : `<option selected>${esc(v)}</option>`}</select>`;
+  else if (f.type === 'house') {
+    // the usual values, any a deck reports now, and the one saved (so nothing is lost)
+    const opts = f.codec ? (info.codecs || []).map(c => [c[0], c[1]]) : (f.opts || []).map(o => [o, o]);
+    const seen = new Set(opts.map(o => String(o[0]).toLowerCase()));
+    for (const d of (S && S.devices) || []) {
+      const r = f.codec ? d.codec : d.setup && d.setup[f.setup];
+      if (r && !seen.has(String(r).toLowerCase())) { opts.push([r, r]); seen.add(String(r).toLowerCase()); }
+    }
+    if (v && v !== 'off' && !seen.has(String(v).toLowerCase())) opts.push([v, v]);
+    const list = [['', 'Same as most decks'], ...(f.codec ? [] : [['off', "Don't check"]]), ...opts];
+    input = `<select ${attrs} data-t="str" style="max-width:240px">${list.map(([x, t]) => `<option value="${esc(x)}"${String(x) === String(v ?? '') ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
+  }
   else if (f.type === 'df') input = `<select ${attrs} data-t="df" style="max-width:140px">${[['auto', null], ['on', true], ['off', false]].map(([t, x]) => `<option value="${t}"${x === v ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
   const hint = typeof f.hint === 'function' ? f.hint() : f.hint ? (f.k.startsWith('drives.') ? f.hint : esc(f.hint)) : '';
   return `<span class="lab">${esc(f.label)}</span><div class="ctl">${input}${f.unit ? `<span class="hint">${esc(f.unit)}</span>` : ''}</div>${f.preview ? `<div class="hint preview" data-preview="${f.preview}"></div>` : ''}${hint ? `<div class="hint">${hint}</div>` : ''}`;
@@ -657,6 +677,7 @@ function renderAll() {
   renderSwitch();
   $('fDrives').innerHTML = F.drives.map(fieldHtml).join(''); drivePreview();
   $('fAlarms').innerHTML = F.alarms.map(fieldHtml).join('');
+  $('fHouse').innerHTML = F.house().map(fieldHtml).join('') + `<span class="lab"></span><div class="ctl hint">The monitor only reads these from the decks; it never changes them.</div>`;
   $('fAdv').innerHTML = F.adv.map(fieldHtml).join('') + (info.versions ? `<span class="lab">Version</span><div class="ctl hint" id="verInfo" style="padding-top:6px">WPT Record Monitor ${esc(info.versions.app)}${info.versions.build ? ` (${esc(info.versions.build)})` : ''} · Node.js ${esc(info.versions.node)} · ATEM library ${info.versions.atem ? esc(info.versions.atem) : 'not installed (only needed for an ATEM)'}</div>` : '');
   renderPin(); renderProfiles();
   lockShown = edlLocked();

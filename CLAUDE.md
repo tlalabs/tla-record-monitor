@@ -81,6 +81,8 @@ codecs (`150 invalid state` while recording, `151 invalid codec` for H.265, DNxH
 `MOCKRESET 3000` makes a codec change answer `213 deck rebooting` and drop off for 3 s (`MOCKRESET 0`).
 Each mock HyperDeck reports `video format: 1080i5994`, and on current firmware (not 19902)
 `input video format`; `MOCKINPUT none` unplugs its input, `MOCKINPUT 1080p25` feeds another format.
+Its `configuration` also gives video input, audio input, audio input channels, timecode input and the record
+prefix last set; `MOCKCONF timecode input: internal` (any of those fields) changes one as the front panel would.
 
 Besides the decks in `mock-config.json` (HyperDecks 19901 current firmware, 19902 older firmware,
 TASCAM 19923, vMix 18099), the mocks run spares for Settings tests: HyperDeck 19903, a second TASCAM
@@ -124,7 +126,7 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     after any exit but 0 (clean: Ctrl+C, the window's X) and 2 (a problem to fix: no config, config
     unreadable, port in use); it gives up after 3 exits in a row within 30 s of starting. Ctrl+C and the
     X reach both processes on Windows; elsewhere it passes the signal on (review 2.5).
-  - settings model: `DEFAULTS`, `DEVICE_TYPES`, `normalize()` (fills defaults, keeps unknown keys;
+  - settings model: `DEFAULTS` (with `house`, review 3.2), `DEVICE_TYPES`, `normalize()` (fills defaults, keeps unknown keys;
     `fillDriveIds()` gives each HyperDeck a `driveId`), `serialize()` (writes `configVersion: 3`),
     `validate()` (returns `[{path, msg}]`; drive IDs unique, templates fit at the highest load, `drives.loads`, 1 to 9, default 9: review 4.2; `loadCount()`)
   - drive names: `cfg.drives.exfat` / `.hfs` templates with `{drive} {load} {slot} {show} {date}`,
@@ -221,7 +223,14 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     firmware) from `transport info` (`s.videoFormat`, `s.inputFormat`, `vfLabel()`, `noteInput()` logs
     changes); `input video format: none` (`NO_INPUT`) is `s.noInput`, tile issue `NO VIDEO INPUT`: alarm
     while recording, warn while stopped (`warnings.noInput`). `s.vf` / `s.vfLabel`: the input's format,
-    else the deck's own. A snapshot's `lead` is the issue
+    else the deck's own. Review 3.2: `DECK_SETUP` lists the `configuration` fields checked (video input, audio
+    input, audio input channels, timecode input); `noteSetup()` keeps them in `s.setup` (changes logged) and
+    the record prefix the deck reports in `s.deckPrefix` (re-read straight after Name clips). `setupChecks`
+    are `sameCheck()`s against `cfg.house` (`''` = most decks, `'off'` = not checked, else the value, any
+    case); `sameCheck()` takes `house` (the codec check uses `cfg.house.codec`), `eq` and `put`. Snapshot
+    `s.setupOff` ({k, label, tag, val, vs, house}), tile issues `TC IN internal vs external` /
+    `AUDIO CH DIFFERS`. Read-only: never write a configuration but the prefix asked for and the codec
+    from Codec…. A snapshot's `lead` is the issue
     that set its level (the banner shows it, not `issues[0]`).
   - `tcCheck` (item 6, reworked in review 1.2–1.6): every second, each recording HyperDeck and the
     TASCAM (not REAPER, not bypassed decks) against a reference; more than `TC_CHECK_FRAMES` (10) apart
@@ -316,7 +325,8 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
 - `public/control.html`: control page. The table is built once and updated in place, so typing in
   a field isn't wiped by the 4×/s updates. Keep that property for any new inputs. The Activity list
   (bottom) polls `/api/log?since=` every 2 s and only adds lines.
-- `public/settings.html`: settings page. Edits live only on the page (`form`) until Save; the 4×/s
+- `public/settings.html`: settings page (the House settings section is `F.house()`, `type: 'house'` selects:
+  Same as most decks, Don't check, the protocol's values and any a deck reports). Edits live only on the page (`form`) until Save; the 4×/s
   updates only touch status cells, and the 10 s refresh skips while anything is unsaved or focused.
 - `REAL_KIT_CHECKS.md`: the between-shows checklist for the real kit (items 1–6, 8 and the v2 checks).
   Add to it whenever something can only be confirmed on real hardware.
@@ -408,6 +418,8 @@ hardware. Treat these as open questions, and use `--debug` captures from the rea
 - Video input (review 3.1): written from the protocol document. Open: that a real deck sends
   `input video format: none` with no input (the exact field and value), the `video format` names, and
   what a deck does when its input goes while recording.
+- Deck setup (review 3.2): the `configuration` field names and values a real deck reports (video input,
+  audio input, audio input channels, timecode input, record prefix).
 
 Confirmed on the real kit: the HyperDecks connect and report status; the TASCAM originally
 disconnected repeatedly (fixed in v2.1 by the login sequence above, but not yet re-confirmed).

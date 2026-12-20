@@ -118,6 +118,16 @@ Covers v3 items 1–6 and 8 (`NEXT_VERSION.md`) and the checks still open from v
 - [ ] With its input pulled, press Record on that deck. Does it record (black?), refuse, or stop?
       ________ If it records, the tile flashes with **NO VIDEO INPUT**. Stop it and plug back in.
 - [ ] Feed one deck another format (or set one camera to it): it shows **VIDEO … vs …** in amber.
+- [ ] Deck setup (review 3.2): with every deck set up for the show, no tile shows `TC IN`, `VIDEO IN`,
+      `AUDIO IN` or `AUDIO CH`. Hover a deck's Video cell on the Control page and note what it lists
+      (video input, audio input, channels, timecode input): ________
+- [ ] On one deck that isn't recording, set its timecode input to internal on the front panel. Within a
+      few seconds its tile shows **TC IN internal vs external** and the server window logs the change.
+      Set it back. (If the words differ, note what the deck reports: ________)
+- [ ] Settings → House settings → Timecode input: pick the show's value and Save. Nothing is flagged.
+- [ ] **Name clips** on one deck: the Clip name column shows the name read back from the deck. Change
+      the prefix on that deck in HyperDeck Setup (or its front panel, if it has one): the column turns
+      amber with the deck's name and the log says so.
 
 ## 4. Drives and Format (item 3, and v2): blank drives only
 

@@ -617,6 +617,28 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > regression; the pages in Chromium (demo, desktop and phone).
 > Still to check on the show PC: the field names and values a real deck sends with and without an SDI
 > input (`--debug` capture), and what it does when the input goes mid-record, in `REAL_KIT_CHECKS.md`.
+>
+> **3.2 (done): the deck setup check.** `configuration` (already read at connect and on the slow poll)
+> now also gives each HyperDeck's video input, audio input, audio input channels, timecode input and
+> record prefix. Settings → **House settings** (new section): codec, video input, audio input, audio
+> channels and timecode input, each *Same as most decks* (default), *Don't check* (not for the codec,
+> which has Alarms → Codec check), or a value. A deck that differs shows `TC IN internal vs external`,
+> `VIDEO IN HDMI vs SDI`, `AUDIO IN XLR vs embedded`, `AUDIO CH 8 vs 16` (or `… DIFFERS` with no single
+> most) in amber, logged once per change, and in the Control page's Video column. A house codec makes
+> the codec check compare with it instead of the majority. A change on a deck's front panel is logged
+> (`HD 03: timecode input is now internal (was external)`). Read-only: the only configuration the
+> monitor ever writes is the record prefix you ask for (and the codec, from Codec…).
+> The Clip name column now shows the record prefix read from the deck (read back straight after
+> Name clips), amber when it isn't what the monitor last sent, with a log line.
+> Mock: each deck reports those fields; `MOCKCONF timecode input: internal` (any field, the record
+> prefix too) changes one as the front panel would. Demo: HD 06 on internal timecode.
+> Tested against the mocks on Node 18.15: a new suite (27 checks: read at connect, a deck changed on
+> the front panel, a house value, case, Don't check, back to most, no single most with a bypass, the
+> house codec, wrong values refused, the prefix read back and changed on the deck, nothing but the
+> prefix sent), a Chromium check of the Settings section and the Control page columns, and the full
+> regression.
+> Still to check on the show PC: the values a real deck reports for these fields (a `--debug` capture
+> of `configuration`), in `REAL_KIT_CHECKS.md`.
 
 ---
 

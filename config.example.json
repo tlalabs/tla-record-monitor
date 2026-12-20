@@ -54,6 +54,13 @@
     "hfs": "Deck{drive}_Load{load}",
     "loads": 9
   },
+  "house": {
+    "codec": "",
+    "videoInput": "",
+    "audioInput": "",
+    "audioChannels": "",
+    "tcInput": ""
+  },
   "devices": [
     {
       "id": "hd01",

@@ -33,6 +33,9 @@
 // Video: transport info says `video format: 1080i5994`, and on current firmware `input video format:`
 // too. MOCKINPUT none to a deck's port unplugs its input (`input video format: none`; it keeps
 // recording); MOCKINPUT 1080p25 plugs in another format (the deck's video format follows it).
+// Setup: `configuration` also says audio input embedded, video input SDI, audio input channels 16,
+// timecode input external and the record prefix last set. MOCKCONF timecode input: internal (any of
+// those fields) changes one as if from the front panel.
 //
 // Fast cutting, for testing long EDLs: type  fast 3000  and Enter in this window, and the mock
 // vMix cuts 3,000 times, one every 80 ms (fast 3000 50 for every 50 ms), then holds still until
@@ -89,6 +92,7 @@ const MOCK_CODECS = ['H.264High_SDI', 'H.264High', 'H.264Medium', 'H.264Low', 'Q
 function hyperdeck(port, modern) {
   const tag = `HD:${port}`, num = p2(port - 19900);
   let dfOut = false; // MOCKDF 1: report drop-frame timecode (a ; before the frames)
+  const conf = { 'audio input': 'embedded', 'video input': 'SDI', 'audio input channels': '16', 'timecode input': 'external', 'record prefix': '' }; // MOCKCONF <field>: <value>
   let vinput = '1080i5994', vformat = '1080i5994'; // MOCKINPUT none | <format>: the picture on its input (current firmware reports it)
   let status = 'stopped', tcBase = TC_START, recSince = 0, usbName = `DCK${num}_LOAD1`, cutTo = 0, codec = 'QuickTimeProResHQ', codecReset = 0;
   const sd = { 1: port === 19903 ? `DCK${num}_LOAD1` : null, 2: null }; // a mounted SD card has a name; null = empty slot
@@ -123,8 +127,8 @@ function hyperdeck(port, modern) {
           s.write(`202 slot info:\r\nslot id: 3\r\nslot name: external\r\ndevice name: ${m[1]}\r\nstatus: mounted\r\nvolume name: ${usbName}\r\nrecording time: 12000\r\n\r\n`);
         } else if (l === 'record') { if (status !== 'record') { tcBase = frames(); recSince = Date.now(); status = 'record'; } s.write('200 ok\r\n'); log(tag, 'record'); }
         else if (l === 'stop') { tcBase = frames(); status = 'stopped'; s.write('200 ok\r\n'); log(tag, 'stop'); }
-        else if (l.startsWith('configuration: record prefix:')) { s.write('200 ok\r\n'); log(tag, l); }
-        else if (l === 'configuration') s.write(`211 configuration:\r\naudio input: embedded\r\nvideo input: SDI\r\nfile format: ${codec}\r\n\r\n`);
+        else if (l.startsWith('configuration: record prefix:')) { conf['record prefix'] = l.slice('configuration: record prefix:'.length).trim(); s.write('200 ok\r\n'); log(tag, l); }
+        else if (l === 'configuration') s.write(`211 configuration:\r\naudio input: ${conf['audio input']}\r\nvideo input: ${conf['video input']}\r\nfile format: ${codec}\r\naudio input channels: ${conf['audio input channels']}\r\ntimecode input: ${conf['timecode input']}\r\nrecord prefix: ${conf['record prefix']}\r\n\r\n`);
         else if ((m = l.match(/^configuration: file format: (\S+)$/))) { // like a Studio HD Plus
           if (status === 'record') { s.write('150 invalid state\r\n'); log(tag, 'codec change refused: recording'); }
           else if (!MOCK_CODECS.includes(m[1])) { s.write('151 invalid codec\r\n'); log(tag, `codec ${m[1]} refused: invalid codec`); }
@@ -162,6 +166,7 @@ function hyperdeck(port, modern) {
         else if ((m = l.match(/^MOCKNUDGE (-?\d+)$/))) { tcBase += +m[1]; s.write('200 ok\r\n'); log(tag, `timecode moved ${m[1]} frames`); }
         else if (l === 'MOCKSYNC') { const f = frames(); for (const set of tcSync) set(f); s.write('200 ok\r\n'); log(tag, `every mock deck's timecode set to ${tcString(f)} (MOCKSYNC)`); }
         else if ((m = l.match(/^MOCKRESET (\d+)$/))) { codecReset = +m[1]; s.write('200 ok\r\n'); log(tag, codecReset ? `a codec change restarts it (off the network for ${codecReset / 1000} s)` : 'a codec change no longer restarts it'); }
+        else if ((m = l.match(/^MOCKCONF ([a-z ]+):\s*(.*)$/)) && m[1] in conf) { conf[m[1]] = m[2]; s.write('200 ok\r\n'); log(tag, `${m[1]} set to ${m[2]} on the front panel`); }
         else if ((m = l.match(/^MOCKINPUT (\S+)$/))) { // the picture on its input: none, or a format (the deck follows it)
           vinput = m[1]; if (vinput !== 'none') vformat = vinput; s.write('200 ok\r\n'); log(tag, vinput === 'none' ? 'video input unplugged' : `video input ${vinput}`);
         }

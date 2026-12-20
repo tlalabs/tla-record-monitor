@@ -534,7 +534,13 @@ the real-kit checklist.
 | **Flashing amber** | Not recording, offline, or media critical (while armed); a HyperDeck recording with **NO VIDEO INPUT** |
 | Amber outline | Media low, timecode not advancing while in record, the timecode check (**TC +5 s 12 fr vs HD 01**), the codec check (**CODEC ProRes LT vs ProRes HQ**), the video format check (**VIDEO 1080p25 vs 1080i59.94**), the deck setup check (**TC IN internal vs external**), or **NO VIDEO INPUT** on a stopped HyperDeck |
 | **1080i59.94  ProRes HQ** (small, right of the source label; on a line of their own when the label is long) | The HyperDeck's video format and recording codec; amber and outlined when it isn't what most decks have. **NO INPUT** in red: nothing on its video input |
+| **REC 1:23:45 · RUNS OUT 23:40** (small, under the room bar) | Time recorded since Record, and the clock time (the show PC's) its media runs out if it keeps recording. **≥** before the time: it was already recording when the monitor started watching it, so it has recorded at least that long |
+| Thin bar under Remain | Room left, as a share of the most seen on the drives in it (full on a fresh drive); amber and red with the media alarms |
 | Grey, faded | Bypassed |
+
+When everything is fine the banner also says which device runs out first, and when:
+`ALL 16 RECORDING · least room HD 12, 2h 41m (until 23:40)`. The Control page's Remain column adds
+the run-out time too (`2h 41m → 23:40`).
 
 **Armed / Disarmed**: disarm during setup and breaks. **Bypass**: hover a tile. While anything is
 bypassed, the banner says so at its right in every state, alarm included: `2 BYPASSED: HD 03, HD 07`

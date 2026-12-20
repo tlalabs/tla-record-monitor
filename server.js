@@ -666,7 +666,25 @@ class Device {
   }
   // _settled: it has reported, or failed to connect, at least once since the monitor started (a cut in the
   // first seconds waits for unsettled decks on air, so it isn't logged as offline while they connect)
-  set(patch) { Object.assign(this.s, patch); if (patch.online === false) { this._tcFresh = false; this._settled = true; } }
+  set(patch) {
+    Object.assign(this.s, patch); if (patch.online === false) { this._tcFresh = false; this._settled = true; }
+    if (this.s.online && 'recording' in patch) this.noteRec(); // not on coming back online: it reports its state just after
+    if ('remainingSec' in patch) this.noteRoom();
+  }
+  // review 3.4: when it started recording (as the monitor saw it; `_recMin` when it was already recording
+  // the first time the monitor saw it, so the time is "at least"). Off the network doesn't reset it.
+  noteRec() {
+    if (this.s.recording) { if (!this._recAt) { this._recAt = Date.now(); this._recMin = !this._sawStopped; } }
+    else { this._recAt = 0; this._recMin = false; this._sawStopped = true; }
+  }
+  // the room left as a share of the most seen on these drives (a fresh or bigger drive starts it again)
+  noteRoom() {
+    const r = this.s.remainingSec;
+    if (r == null) { this._roomMax = 0; this._roomLast = null; return; }
+    if (this._roomLast == null || r > this._roomLast + 60) this._roomMax = r; // the first reading, or a fresh drive
+    else this._roomMax = Math.max(this._roomMax || 0, r);
+    this._roomLast = r;
+  }
   noteTc(tc) {
     if (tc !== this._tc) { this._tc = tc; this._tcAt = Date.now(); }
     this._tcRxAt = Date.now();
@@ -702,6 +720,11 @@ class Device {
     s.label = this.c.label || '';
     if (this.c.type === 'hyperdeck') s.driveId = this.c.driveId;
     s.tcStale = s.recording && s.online && (Date.now() - this._tcAt) / 1000 > W.staleTimecodeSeconds;
+    // review 3.4: time recorded, and when the media runs out (by this PC's clock)
+    s.recFor = s.online && s.recording && this._recAt ? Math.floor((Date.now() - this._recAt) / 1000) : null;
+    s.recForMin = s.recFor != null && !!this._recMin;
+    s.untilText = s.online && s.recording && s.remainingSec != null ? clockAt(Date.now() + s.remainingSec * 1000) : '';
+    s.roomFrac = s.remainingSec != null && this._roomMax > 0 ? Math.max(0, Math.min(1, s.remainingSec / this._roomMax)) : null;
     const issues = [];
     let level = 'ok', lead = '';
     // lead: the issue that set the level, for the banner (stopped and disarmed, NOT RECORDING comes
@@ -3449,6 +3472,19 @@ const alarmLog = {
 };
 setInterval(() => alarmLog.run(), 1000);
 
+// a clock time on this PC, HH:MM, with the day when it isn't today (review 3.4)
+function clockAt(ms) {
+  const t = new Date(ms), now = new Date(), hm = t.toTimeString().slice(0, 5);
+  const days = Math.round((new Date(t.getFullYear(), t.getMonth(), t.getDate()) - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
+  return days === 0 ? hm : days === 1 ? `${hm} tomorrow` : `${hm} ${t.toDateString().slice(0, 10)}`;
+}
+// the recording device with the least room left (review 3.4): the banner's "least room"
+function leastRoom(list) {
+  const rec = list.filter(d => d.level !== 'bypass' && d.online && d.recording && d.remainingSec != null);
+  if (!rec.length) return null;
+  const d = rec.reduce((a, b) => b.remainingSec < a.remainingSec ? b : a);
+  return { name: d.name, sec: d.remainingSec, until: d.untilText };
+}
 const snapshot = () => {
   const list = devices.map(d => d.snapshot());
   const active = list.filter(d => d.level !== 'bypass');
@@ -3466,6 +3502,7 @@ const snapshot = () => {
       total: list.length, recording: active.filter(d => d.recording && d.online).length, active: active.length,
       alarms: list.filter(d => d.level === 'alarm').map(d => `${d.name} ${d.lead || d.issues[0] || ''}`.trim()),
       warns: list.filter(d => d.level === 'warn').map(d => `${d.name} ${d.lead || d.issues[0] || ''}`.trim()),
+      least: leastRoom(list),
     },
     devices: list,
   };

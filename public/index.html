@@ -88,6 +88,14 @@
   .row { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 12px; color: var(--muted); }
   .rem { font: 700 16px var(--mono); color: var(--text); font-variant-numeric: tabular-nums; }
   .rem.low { color: var(--warn); } .rem.crit { color: #ff5a5a; }
+  .recline { display: flex; justify-content: space-between; gap: 6px; min-height: 14px; margin-top: -3px; font: 600 11px var(--mono); color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .recline .lbl { font-size: 9px; }
+  /* review 3.4: room left, as a share of the most seen on the drives */
+  .room { height: 3px; margin-top: -3px; background: rgba(255,255,255,.08); border-radius: 2px; overflow: hidden; }
+  .room i { display: block; height: 100%; width: 0; background: #3d8f66; }
+  .room i.low { background: var(--warn); } .room i.crit { background: #ff5a5a; }
+  .tile.alarm .room { background: rgba(20,12,0,.2); } .tile.alarm .room i { background: rgba(20,12,0,.7); }
+  .tile.alarm .recline { color: rgba(20,12,0,.75); }
   .lbl { font-size: 10px; font-weight: 700; letter-spacing: .14em; color: var(--dim); text-transform: uppercase; }
   .detail { font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .issues { font: 800 12px var(--sans); letter-spacing: .08em; min-height: 15px; color: var(--warn); }
@@ -157,6 +165,10 @@ const fmtRem = s => {
   if (h) return `${h}h ${String(m).padStart(2, '0')}m`;
   return `${m}m ${String(sec).padStart(2, '0')}s`;
 };
+const fmtEl = s => { // time recorded: 1:23:45, or 12:34 under an hour
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, sec = s % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`;
+};
 const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 let vtitles = {}, swLetter = 'V', swWord = 'vMix input';
@@ -183,11 +195,13 @@ function buildTiles(groups) {
     <div class="src"><span class="sl"></span><span class="chips"><span class="codec vf" hidden></span><span class="codec cd" hidden></span></span></div>
     <div class="tc"></div>
     <div class="row"><span><span class="lbl">Remain</span> <span class="rem"></span></span><span class="note"></span></div>
+    <div class="room" hidden><i></i></div>
+    <div class="recline"><span class="el"></span><span class="until"></span></div>
     <div class="detail"></div>
     <div class="issues"></div>
     <button class="bypass-btn"></button>`;
       const q = sel => t.querySelector(sel);
-      tiles[d.id] = { root: t, nt: q('.nt'), vin: q('.vin'), badge: q('.badge'), src: q('.src'), sl: q('.sl'), codec: q('.codec.cd'), vf: q('.codec.vf'), tc: q('.tc'), rem: q('.rem'), note: q('.note'), detail: q('.detail'), issues: q('.issues'), btn: q('.bypass-btn') };
+      tiles[d.id] = { root: t, nt: q('.nt'), vin: q('.vin'), badge: q('.badge'), src: q('.src'), sl: q('.sl'), codec: q('.codec.cd'), vf: q('.codec.vf'), tc: q('.tc'), rem: q('.rem'), until: q('.until'), el: q('.el'), room: q('.room'), roomBar: q('.room i'), note: q('.note'), detail: q('.detail'), issues: q('.issues'), btn: q('.bypass-btn') };
       grid.appendChild(t);
     }
     main.append(h, grid);
@@ -217,7 +231,14 @@ function updateTile(d, W, pgm) {
   }
   setText(t.tc, d.timecode || '--:--:--:--');
   setCls(t.rem, `rem ${remCls}`); setText(t.rem, fmtRem(d.remainingSec));
+  // review 3.4: time recorded since Record (≥ when it was already recording when the monitor first saw
+  // it), and the clock time the media runs out if it keeps recording
+  setHtml(t.until, d.untilText ? `<span class="lbl">Runs out</span> ${esc(d.untilText)}` : ''); setAttr(t.until, 'title', d.untilText ? `The media runs out at ${d.untilText} (the show PC's clock) if it keeps recording` : '');
+  setHtml(t.el, d.recFor != null ? `<span class="lbl">Rec</span> ${d.recForMin ? '≥' : ''}${fmtEl(d.recFor)}` : '');
+  setAttr(t.el, 'title', d.recFor == null ? '' : d.recForMin ? 'Recorded at least this long (it was already recording when the monitor started watching it)' : 'Recorded since Record');
   setText(t.note, d.remainingNote || '');
+  t.room.hidden = d.roomFrac == null;
+  if (d.roomFrac != null) { t.roomBar.style.width = `${Math.round(d.roomFrac * 1000) / 10}%`; setCls(t.roomBar, remCls); setAttr(t.room, 'title', `Room left: ${Math.round(d.roomFrac * 100)}% of the most seen on these drives`); }
   setText(t.detail, `${d.host || ''}${sub ? ' · ' + sub : ''}`);
   setText(t.issues, d.bypassed ? 'BYPASSED' : d.issues.join(' · '));
   t.btn.dataset.bypass = d.id; t.btn.dataset.on = d.bypassed ? '0' : '1'; setText(t.btn, d.bypassed ? 'Restore' : 'Bypass');
@@ -250,7 +271,10 @@ function render(s) {
   if (!s.armed) { setCls(b, 'idle'); setHtml(b, `DISARMED <span class="sub">Not-recording alarms are muted · ${sm.recording}/${sm.active} recording</span>${bypTxt}`); }
   else if (sm.alarms.length) { setCls(b, 'alarm'); setHtml(b, `${sm.alarms.length} DEVICE${sm.alarms.length > 1 ? 'S' : ''} IN ALARM <span class="sub">${sm.alarms.map(esc).join(' · ')}</span>${bypTxt}`); }
   else if (sm.warns.length) { setCls(b, 'warn'); setHtml(b, `ALL ${sm.recording} RECORDING — CHECK <span class="sub">${sm.warns.map(esc).join(' · ')}</span>${bypTxt}`); }
-  else { setCls(b, 'ok'); setHtml(b, `ALL ${sm.recording} RECORDING ${bypTxt}`); }
+  else { // review 3.4: the device that runs out first, and when, by the show PC's clock
+    const lr = sm.least, lrTxt = lr ? ` <span class="sub">· least room ${esc(lr.name)}, ${fmtRem(lr.sec)}${lr.until ? ` (until ${esc(lr.until)})` : ''}</span>` : '';
+    setCls(b, 'ok'); setHtml(b, `ALL ${sm.recording} RECORDING${lrTxt} ${bypTxt}`);
+  }
 
   const se = $('setErr');
   se.hidden = !s.settingsError; setAttr(se, 'title', s.settingsError ? `config.json: ${s.settingsError}. The changes are live, and are saved as soon as the file can be written.` : '');

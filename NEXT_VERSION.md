@@ -639,6 +639,17 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > regression.
 > Still to check on the show PC: the values a real deck reports for these fields (a `--debug` capture
 > of `configuration`), in `REAL_KIT_CHECKS.md`.
+>
+> **3.4 (done): time recorded, and when the media runs out.** Each tile has a small line under Remain:
+> `REC 1:23:45` (since Record, as the monitor saw it; `≥` when it was already recording when the
+> monitor started, so at least that long; a dropout doesn't reset it) and `RUNS OUT 23:40` (by the show
+> PC's clock, with "tomorrow" past midnight), plus a thin bar for the room left as a share of the most
+> seen on those drives (it starts again on a fresh drive). With all well, the banner says
+> `ALL 16 RECORDING · least room HD 12, 2h 41m (until 23:40)`; the Control page's Remain column adds
+> `→ 23:40`.
+> Tested against the mocks on Node 18.15: a new suite (12 checks: stopped, already recording at start,
+> counted from Record, the run-out time, the least room, a dropout while recording, Stop and Record
+> again, nothing recording), the monitor page suites, and the pages in Chromium (demo).
 
 ---
 

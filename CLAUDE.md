@@ -137,7 +137,10 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     showName overrides `config.json` until the first save folds them in (`pendingFold`).
     `applyGlobals()` / `applyEdlSettings()` turn `cfg` into the live timing and EDL values.
   - timecode math (`tcToFrames` / `framesToTc`, NDF and DF)
-  - `Device` base class: state, alarm levels (`snapshot()`), timecode extrapolation (`tcAt()`),
+  - `Device` base class: state, alarm levels (`snapshot()`), time recorded and room left (review 3.4: `set()`
+    calls `noteRec()` (`_recAt`, `_recMin` when it was already recording when first seen; a reconnect
+    doesn't reset it) and `noteRoom()` (`_roomMax`); snapshot `recFor`, `recForMin`, `untilText`
+    (`clockAt()`), `roomFrac`; `summary.least` from `leastRoom()`), timecode extrapolation (`tcAt()`),
     and for line TC `tcCountOn()` (counted on from the last reading after a dropout; `_tcRolling` is
     whether it was recording then), `_tcFresh` (a reading has come in since it last came online) and
     `_settled` (it has reported, or failed to connect, since the monitor started)

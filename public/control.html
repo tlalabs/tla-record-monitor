@@ -343,7 +343,9 @@ function updateRows() {
     if (nEl && nEl.textContent !== d.name) nEl.textContent = d.name;
     tr.querySelector('.pd').innerHTML = d.src != null && pgm.includes(d.src) ? `<span class="pgmdot" title="On ${esc(S.sw.label)} program"></span>` : '';
     tr.querySelector('.tc').textContent = d.timecode || '--:--:--:--';
-    tr.querySelector('.rm').textContent = fmtRem(d.remainingSec);
+    const rm = tr.querySelector('.rm'); // review 3.4: and when it runs out, while recording
+    rm.textContent = fmtRem(d.remainingSec) + (d.untilText ? ` → ${d.untilText}` : '');
+    rm.title = (d.untilText ? `Runs out at ${d.untilText} (this PC's clock) if it keeps recording. ` : '') + (d.recFor != null ? `Recorded ${d.recForMin ? 'at least ' : ''}${Math.floor(d.recFor / 3600)}h ${String(Math.floor(d.recFor / 60) % 60).padStart(2, '0')}m since Record.` : '');
     tr.querySelector('.media').textContent = d.slots && d.slots.length ? d.slots.filter(s => s.mounted).map(s => `${s.ext ? 'USB' : s.slot}:${s.name || '—'}`).join('  ') || 'no media' : (d.remainingNote || '');
     // review 3.2: the record prefix the deck reports (what its next clips are called), not only what was sent
     const px = tr.querySelector('.px'), pxDeck = d.deckPrefix != null ? d.deckPrefix : null;

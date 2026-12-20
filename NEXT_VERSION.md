@@ -663,6 +663,13 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > Tested against the mocks on Node 18.15: a new suite (14 checks: each kind of item, the line TC deck
 > unmapped, a bypassed device, recording and rolling) and a Chromium check (the strip, the question,
 > Enter, live updates behind it, ready going straight through).
+>
+> **5.3 (done): the tile shows what the operator needs.** The bottom line was the deck's IP address and
+> drive; now it's the clip name (the record prefix the deck reports) and the load of the drive it
+> records to: `WPT_CAM1 · LOAD 2` (*no clip name* in italics when none is set; the drive's name when it
+> isn't named for a load). The address, model and drive are in its tooltip and in Settings; offline,
+> the line still shows the address and the error. The source label is a size up and brighter.
+> Tested in Chromium against the mocks (named clips, the tooltip) and in the demo.
 
 ---
 

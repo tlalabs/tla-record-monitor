@@ -718,7 +718,12 @@ class Device {
     s.prefix = runtime.prefix[s.id] || '';
     if (NAME_MAX[this.c.type]) s.nameMax = NAME_MAX[this.c.type];
     s.label = this.c.label || '';
-    if (this.c.type === 'hyperdeck') s.driveId = this.c.driveId;
+    if (this.c.type === 'hyperdeck') {
+      s.driveId = this.c.driveId;
+      // review 5.3: the drive it records to and its load, for the tile
+      const act = (s.slots || []).find(x => x.active && x.mounted) || (s.slots || []).find(x => x.mounted);
+      s.driveName = act ? act.name || '' : ''; s.load = act ? loadOf(act.name) : null;
+    }
     s.tcStale = s.recording && s.online && (Date.now() - this._tcAt) / 1000 > W.staleTimecodeSeconds;
     // review 3.4: time recorded, and when the media runs out (by this PC's clock)
     s.recFor = s.online && s.recording && this._recAt ? Math.floor((Date.now() - this._recAt) / 1000) : null;

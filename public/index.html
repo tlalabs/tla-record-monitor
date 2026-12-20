@@ -65,7 +65,7 @@
   .name .vin[hidden] { display: none; }
   .tile .top .badge { flex: none; margin-left: auto; }
   .rem, .row > span { white-space: nowrap; }
-  .src { font: 700 12px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: #9fb3d1; margin-top: -4px; white-space: nowrap; min-height: 14px; display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+  .src { font: 800 13px var(--sans); letter-spacing: .07em; text-transform: uppercase; color: #c3d3ec; margin-top: -4px; white-space: nowrap; min-height: 14px; display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
   /* the source label keeps its width; the format and codec chips drop to a line of their own when they don't fit beside it */
   .src { flex-wrap: wrap; row-gap: 3px; }
   .src .sl { flex: 0 1 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
@@ -97,7 +97,8 @@
   .tile.alarm .room { background: rgba(20,12,0,.2); } .tile.alarm .room i { background: rgba(20,12,0,.7); }
   .tile.alarm .recline { color: rgba(20,12,0,.75); }
   .lbl { font-size: 10px; font-weight: 700; letter-spacing: .14em; color: var(--dim); text-transform: uppercase; }
-  .detail { font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .detail { font: 600 11px var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .detail.noclip { color: var(--dim); font-style: italic; }
   .issues { font: 800 12px var(--sans); letter-spacing: .08em; min-height: 15px; color: var(--warn); }
   .bypass-btn { position: absolute; right: 8px; bottom: 7px; font: 700 9px var(--sans); letter-spacing: .12em; text-transform: uppercase; background: none; border: 0; color: var(--dim); cursor: pointer; opacity: 0; padding: 2px; }
   .tile:hover .bypass-btn { opacity: 1; }
@@ -239,7 +240,16 @@ function updateTile(d, W, pgm) {
   setText(t.note, d.remainingNote || '');
   t.room.hidden = d.roomFrac == null;
   if (d.roomFrac != null) { t.roomBar.style.width = `${Math.round(d.roomFrac * 1000) / 10}%`; setCls(t.roomBar, remCls); setAttr(t.room, 'title', `Room left: ${Math.round(d.roomFrac * 100)}% of the most seen on these drives`); }
-  setText(t.detail, `${d.host || ''}${sub ? ' · ' + sub : ''}`);
+  // review 5.3: what the operator needs: the clip name and the load (the address is in the tooltip; offline,
+  // it stays on the line with the error, for whoever goes to find the deck)
+  const clip = (d.deckPrefix != null ? d.deckPrefix : d.prefix) || '';
+  let line;
+  if (!d.online) line = `${d.host || ''}${sub ? ' · ' + sub : ''}`;
+  else if (d.type === 'hyperdeck') line = [clip || 'no clip name', d.load ? `LOAD ${d.load}` : d.driveName || d.remainingNote || ''].filter(Boolean).join(' · ');
+  else line = [clip, d.detail || d.model || ''].filter(Boolean).join(' · ');
+  setText(t.detail, line);
+  setCls(t.detail, 'detail' + (d.online && d.type === 'hyperdeck' && !clip ? ' noclip' : ''));
+  setAttr(t.detail, 'title', [d.host, d.model, d.detail, clip && `Clip name: ${clip}`].filter(Boolean).join(' · '));
   setText(t.issues, d.bypassed ? 'BYPASSED' : d.issues.join(' · '));
   t.btn.dataset.bypass = d.id; t.btn.dataset.on = d.bypassed ? '0' : '1'; setText(t.btn, d.bypassed ? 'Restore' : 'Bypass');
 }

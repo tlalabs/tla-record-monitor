@@ -545,6 +545,7 @@ the real-kit checklist.
 | Amber outline | Media low, timecode not advancing while in record, the timecode check (**TC +5 s 12 fr vs HD 01**), the codec check (**CODEC ProRes LT vs ProRes HQ**), the video format check (**VIDEO 1080p25 vs 1080i59.94**), the deck setup check (**TC IN internal vs external**), or **NO VIDEO INPUT** on a stopped HyperDeck |
 | **1080i59.94  ProRes HQ** (small, right of the source label; on a line of their own when the label is long) | The HyperDeck's video format and recording codec; amber and outlined when it isn't what most decks have. **NO INPUT** in red: nothing on its video input |
 | **REC 1:23:45 · RUNS OUT 23:40** (small, under the room bar) | Time recorded since Record, and the clock time (the show PC's) its media runs out if it keeps recording. **≥** before the time: it was already recording when the monitor started watching it, so it has recorded at least that long |
+| Bottom line | The clip name (record prefix, as the deck reports it) and the load of the drive it records to: `WPT_CAM1 · LOAD 2` (*no clip name* in italics if none is set). Hover it for the deck's address, model and drive. Offline, it shows the address and the error, for whoever goes to find the deck |
 | Thin bar under Remain | Room left, as a share of the most seen on the drives in it (full on a fresh drive); amber and red with the media alarms |
 | Grey, faded | Bypassed |
 

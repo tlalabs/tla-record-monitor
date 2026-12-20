@@ -22,6 +22,15 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
+// the pure parts, in lib/ (review 6.2): no file, device or network access, so npm test can load them
+const { pad, isObj } = require('./lib/util');
+const TCM = require('./lib/timecode');
+const { secToTc, tcToFrames, framesToTc, dayFrames, framesToTcLong } = TCM;
+const NAMES = require('./lib/names');
+const { safeName, NAME_MAX, clipName, FS_LIMIT, FS_KEY, ymd, fillDrive, tplPattern, nameProblem, validHost } = NAMES;
+const loadOf = name => NAMES.loadOf(name, cfg.drives); // the load a volume name shows, from this show's templates
+const { DEFAULTS, DECK_SETUP, DEVICE_TYPES, SW_TYPES, SRC_FIELD, SRC_WORD, SRC_RANGE, TSL_COLORS, FPS_LIST, SAMPLE_RATES, TC_RE,
+  normalize, serialize, clientView, validate, FIELD, TOP, getPath, showVal, mergeSettings } = require('./lib/settings');
 
 // the version: shown on every page, in the server window and in each EDL log (package.json says the same).
 // Every release zip gets a new one (review 1.7): never two builds with the same number.
@@ -265,284 +274,13 @@ const diskLog = {
     while (this.q.length) { const { n, text, file } = this.batch(); try { fs.appendFileSync(file, text); } catch {} this.q.splice(0, n); }
   },
 };
-const pad = (n, w = 2) => String(n).padStart(w, '0');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const secToTc = (s, fps) => {
-  const f = Math.floor((s % 1) * fps); s = Math.floor(s);
-  return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}:${pad(f)}`;
-};
 const bytesPerSec = d => (d.channels || 2) * (d.sampleRate || 48000) * ((d.bitDepth || 24) / 8);
-const safeName = (s, max = 64) => String(s || '').replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, max);
-// clip names (Name clips): the TASCAM's file-name user word is 31 characters; 64 is this monitor's own cap for a
-// HyperDeck record prefix (no HyperDeck limit is documented). A name that doesn't fit is refused, never cut short.
-const NAME_MAX = { hyperdeck: 64, tascam: 31 };
-function clipName(raw, type) {
-  const name = safeName(raw, 1000), max = NAME_MAX[type] || 64;
-  if (!name) throw new Error('empty name');
-  if (name.length > max) throw new Error(`refused: ${name} is ${name.length} characters, and ${type === 'tascam' ? 'the TASCAM takes' : 'a HyperDeck prefix here is'} up to ${max} (not cut short: shorten it)`);
-  return name;
-}
-const clone = o => JSON.parse(JSON.stringify(o));
-const isObj = o => !!o && typeof o === 'object' && !Array.isArray(o);
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
 const writeAtomic = (file, text) => { const tmp = file + '.tmp'; fs.writeFileSync(tmp, text); fs.renameSync(tmp, file); };
 
-// ---------- settings: defaults, checks, and the config.json layout ----------
-// config.json holds the whole show setup, including each device's name, source label and switcher source.
-// runtime-state.json holds operating state: armed, bypass, clip names, line TC deck and offset.
-const DEFAULTS = {
-  title: 'RECORD MONITOR', showName: 'WPT', httpPort: 3000, pollMs: 250, slowPollMs: 5000, timeoutMs: 4000,
-  startArmed: true, allowFormat: true, pinForStop: false,
-  warnings: { lowRemainingMinutes: 30, criticalRemainingMinutes: 10, staleTimecodeSeconds: 3, tcCheck: true, codecCheck: true, noInput: true, videoCheck: true },
-  switcher: { type: 'vmix', transitionAt: 'start' },
-  vmix: { host: '', port: 8099 },
-  tsl: { port: 40001, version: 'auto', tally31: 1, side: 'any', color: 'red', from: '', longestDissolve: 5 },
-  atem: { host: '', port: 9910, me: 1, reentry: true, superSource: true, keyComments: false },
-  edl: { fps: 29.97, dropFrame: null, folder: 'edl', splitAt999: false, recordStart: null },
-  drives: { exfat: 'DCK{drive}_LOAD{load}', hfs: 'Deck{drive}_Load{load}', loads: 9 }, // loads: the sets of drives the show carries (review 4.2)
-  // the HyperDecks' house settings (review 3.2): '' = the same as most decks, 'off' = not checked (not for the
-  // codec: Alarms → Codec check), or the value every deck should report
-  house: { codec: '', videoInput: '', audioInput: '', audioChannels: '', tcInput: '' },
-};
-// the HyperDeck `configuration` fields checked against the house setting (review 3.2): [key, protocol
-// field, tile tag, label, the values the protocol lists (a deck may report others)]
-const DECK_SETUP = [
-  ['videoInput', 'video input', 'VIDEO IN', 'Video input', ['SDI', 'HDMI', 'component', 'composite', 'optical']],
-  ['audioInput', 'audio input', 'AUDIO IN', 'Audio input', ['embedded', 'XLR', 'RCA']],
-  ['audioChannels', 'audio input channels', 'AUDIO CH', 'Audio channels', ['2', '4', '8', '16']],
-  ['tcInput', 'timecode input', 'TC IN', 'Timecode input', ['external', 'embedded', 'preset', 'clip', 'internal']],
-];
-const DEVICE_TYPES = {
-  hyperdeck: { label: 'HyperDeck', port: 9993, group: 'Video', fields: {} },
-  tascam: { label: 'TASCAM DA-6400', port: 23, group: 'Audio', fields: { password: 'DA-6400' } },
-  reaper: { label: 'REAPER', port: 8080, group: 'Audio', fields: { username: '', password: '', recordPath: '', channels: 64, sampleRate: 48000, bitDepth: 24, fps: 30 } },
-};
-// the switchers the EDL can follow, and the device field that maps a deck to each one's sources
-const SW_TYPES = { none: 'None', vmix: 'vMix', tsl: 'TSL', atem: 'ATEM' };
-const SRC_FIELD = { vmix: 'vmixInput', tsl: 'tslSource', atem: 'atemInput' };
-const SRC_WORD = { vmix: 'vMix input', tsl: 'TSL source', atem: 'ATEM input' };
-const SRC_RANGE = { vmixInput: [1, 1000], tslSource: [0, 65534], atemInput: [1, 65535] };
-const TSL_SIDES = ['any', 'left', 'text', 'right'], TSL_COLORS = { red: 1, green: 2, amber: 3 };
-const FPS_LIST = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
-const SAMPLE_RATES = [44100, 48000, 88200, 96000, 176400, 192000];
-const TC_RE = /^\d\d[:;]\d\d[:;]\d\d[:;]\d\d$/;
-const NUMERIC = ['httpPort', 'pollMs', 'slowPollMs', 'timeoutMs'];
-const numify = v => typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v.trim()) ? Number(v) : v;
-
-// fills in anything missing; keeps keys it doesn't know, so nothing hand-added to config.json is lost
-function normalize(raw) {
-  const c = isObj(raw) ? clone(raw) : {};
-  delete c.configVersion;
-  for (const k of Object.keys(DEFAULTS)) if (!isObj(DEFAULTS[k]) && c[k] === undefined) c[k] = DEFAULTS[k];
-  for (const k of NUMERIC) c[k] = numify(c[k]);
-  // a config from before the switcher setting: vMix if it has a vMix address (or nothing yet: a fresh install starts on vMix)
-  if (!isObj(c.switcher)) c.switcher = { type: (isObj(c.vmix) && c.vmix.host) || !(Array.isArray(c.devices) && c.devices.length) ? 'vmix' : 'none' };
-  for (const k of ['warnings', 'switcher', 'vmix', 'tsl', 'atem', 'edl', 'drives', 'house']) c[k] = Object.assign({}, DEFAULTS[k], isObj(c[k]) ? c[k] : {});
-  for (const k of ['port', 'tally31', 'longestDissolve']) c.tsl[k] = numify(c.tsl[k]);
-  if (c.tsl.from == null) c.tsl.from = '';
-  for (const k of ['port', 'me']) c.atem[k] = numify(c.atem[k]);
-  if (c.atem.host == null) c.atem.host = '';
-  for (const k of Object.keys(c.warnings)) c.warnings[k] = numify(c.warnings[k]);
-  c.vmix.port = numify(c.vmix.port); if (c.vmix.host == null) c.vmix.host = '';
-  c.edl.fps = numify(c.edl.fps);
-  if (c.edl.recordStart === '') c.edl.recordStart = null;
-  c.devices = (Array.isArray(c.devices) ? c.devices : []).filter(isObj).map(d => {
-    const t = DEVICE_TYPES[d.type] || { port: '', group: '', fields: {} };
-    const o = Object.assign({ id: '', name: '', type: d.type, host: '', port: t.port, group: t.group }, clone(t.fields), d);
-    for (const k of ['port', 'channels', 'sampleRate', 'bitDepth', 'fps', ...Object.values(SRC_FIELD)]) if (k in o) o[k] = numify(o[k]);
-    if (o.label == null) o.label = '';
-    if (!o.vmixInput) o.vmixInput = null;
-    for (const f of Object.values(SRC_FIELD)) if (o[f] === undefined || o[f] === '') o[f] = null; // a TSL source can be 0
-    return o;
-  });
-  fillDriveIds(c.devices);
-  return c;
-}
-// Each HyperDeck has a drive ID for its drive names (DCK01_LOAD2), separate from its display name, so a
-// renamed or reordered deck keeps its drive names. A missing one comes from the number in the device ID
-// (hd01 → 01), or else the next free number.
-function fillDriveIds(devs) {
-  const hds = devs.filter(d => d.type === 'hyperdeck');
-  for (const d of hds) if (typeof d.driveId === 'number' && Number.isInteger(d.driveId) && d.driveId >= 0) d.driveId = pad(d.driveId);
-  const used = new Set(hds.map(d => typeof d.driveId === 'string' ? d.driveId.trim().toLowerCase() : '').filter(Boolean));
-  for (const d of hds) {
-    if (typeof d.driveId === 'string' && d.driveId.trim()) { d.driveId = d.driveId.trim(); continue; }
-    const m = String(d.id).match(/(\d+)(?!.*\d)/);
-    let id = m ? pad(m[1]) : '';
-    if (!id || used.has(id.toLowerCase())) { let n = 1; while (used.has(pad(n))) n++; id = pad(n); }
-    d.driveId = id; used.add(id.toLowerCase());
-  }
-  for (const d of devs) if (d.type !== 'hyperdeck') delete d.driveId;
-}
-// the config.json layout: known settings first, in a fixed order, then anything else that was in the file
-function serialize(c) {
-  const out = { configVersion: 3 };
-  for (const k of ['title', 'showName', 'httpPort', 'pollMs', 'slowPollMs', 'timeoutMs', 'startArmed', 'allowFormat', 'pinForStop', 'pin', 'warnings', 'switcher', 'vmix', 'tsl', 'atem', 'edl', 'drives', 'house'])
-    if (c[k] !== undefined) out[k] = c[k];
-  for (const k of Object.keys(c)) if (!(k in out) && k !== 'devices') out[k] = c[k];
-  out.devices = (c.devices || []).map(d => {
-    const o = {};
-    const src = Object.values(SRC_FIELD);
-    for (const k of ['id', 'name', 'type', 'host', 'port', 'group', 'driveId', 'label', ...src]) if (d[k] !== undefined && d[k] !== null && !(k === 'label' && d[k] === '')) o[k] = d[k];
-    for (const k of Object.keys(d)) if (!(k in o) && !['label', ...src].includes(k)) o[k] = d[k];
-    return o;
-  });
-  return out;
-}
-const clientView = c => { const v = clone(c); delete v.pin; return v; };
-
-// ---------- drive (volume) names ----------
-// One template per filesystem, e.g. DCK{drive}_LOAD{load} for exFAT. HyperDecks take letters, numbers,
-// _ and - in a volume name; a name that doesn't fit is refused, never cut short.
-const FS_LIMIT = { exFAT: 11, 'HFS+': 27 };
-const FS_KEY = { exFAT: 'exfat', 'HFS+': 'hfs' };
-const DRIVE_TOKENS = ['drive', 'load', 'slot', 'show', 'date'];
-const VOL_RE = /^[A-Za-z0-9_-]+$/;
-const ymd = (t = new Date()) => `${String(t.getFullYear()).slice(2)}${pad(t.getMonth() + 1)}${pad(t.getDate())}`;
-const tplTokens = tpl => [...String(tpl).matchAll(/\{([^{}]*)\}/g)].map(m => m[1]);
-const fillDrive = (tpl, v) => String(tpl).replace(/\{(\w+)\}/g, (m, k) => k in v ? String(v[k]) : m);
-// a template as a pattern, to read the load number back out of a drive's current volume name
-const tplCache = new Map();
-function tplPattern(tpl) {
-  if (!tplCache.has(tpl)) {
-    let re = '';
-    for (const part of String(tpl).split(/(\{\w+\})/)) {
-      const k = (part.match(/^\{(\w+)\}$/) || [])[1];
-      if (k === 'load') re += '([1-9])';
-      else if (k === 'date') re += '\\d{6}';
-      else if (k) re += '[A-Za-z0-9_-]+?';
-      else re += part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    }
-    tplCache.set(tpl, tplTokens(tpl).includes('load') ? new RegExp(`^${re}$`, 'i') : null);
-  }
-  return tplCache.get(tpl);
-}
-// the load a volume name shows (from either filesystem's template), or null
-function loadOf(name) {
-  for (const key of Object.values(FS_KEY)) {
-    const re = tplPattern(cfg.drives[key]), m = re && String(name || '').match(re);
-    if (m) return +m[1];
-  }
-  return null;
-}
-const nameProblem = (name, fsType) => !name ? 'no name'
-  : !VOL_RE.test(name) ? `"${name}" has characters a volume name can't use (letters, numbers, _ and - only)`
-  : name.length > FS_LIMIT[fsType] ? `"${name}" is ${name.length} characters; ${fsType} allows ${FS_LIMIT[fsType]}` : '';
-// an IPv4 address (a typo like 192.168.10.1011 is caught) or a plain host name
-const validHost = h => typeof h === 'string' && (/^[\d.]+$/.test(h)
-  ? /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h) && h.split('.').every(n => +n <= 255)
-  : h.length <= 253 && /^[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*$/.test(h));
-function validate(c) {
-  const errs = [], bad = (p, msg) => errs.push({ path: p, msg });
-  const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
-  const num = (v, lo, hi) => typeof v === 'number' && isFinite(v) && v >= lo && v <= hi;
-  const str = (v, max) => typeof v === 'string' && v.length <= max && !/[\u0000-\u001f]/.test(v);
-  if (!str(c.title, 60)) bad(['title'], 'Title: up to 60 characters');
-  if (!str(c.showName, 40)) bad(['showName'], 'Show name: up to 40 characters');
-  if (!int(c.httpPort, 1, 65535)) bad(['httpPort'], 'HTTP port: a number from 1 to 65535');
-  if (!int(c.pollMs, 100, 5000)) bad(['pollMs'], 'Poll interval: 100 to 5000 ms');
-  if (!int(c.slowPollMs, 1000, 60000)) bad(['slowPollMs'], 'Slow poll: 1000 to 60000 ms');
-  if (!int(c.timeoutMs, 1000, 60000)) bad(['timeoutMs'], 'Timeout: 1000 to 60000 ms');
-  if (typeof c.startArmed !== 'boolean') bad(['startArmed'], 'Start armed: on or off');
-  if (typeof c.allowFormat !== 'boolean') bad(['allowFormat'], 'Allow format: on or off');
-  if (typeof c.pinForStop !== 'boolean') bad(['pinForStop'], 'PIN for Stop: on or off');
-  const w = c.warnings;
-  const lowOk = num(w.lowRemainingMinutes, 0, 1440);
-  if (!lowOk) bad(['warnings', 'lowRemainingMinutes'], 'Low media: 0 to 1440 minutes');
-  if (!num(w.criticalRemainingMinutes, 0, 1440)) bad(['warnings', 'criticalRemainingMinutes'], 'Critical media: 0 to 1440 minutes');
-  else if (lowOk && w.criticalRemainingMinutes > w.lowRemainingMinutes) bad(['warnings', 'criticalRemainingMinutes'], 'Critical media must be no more than low media');
-  if (!num(w.staleTimecodeSeconds, 1, 60)) bad(['warnings', 'staleTimecodeSeconds'], 'Timecode stalled: 1 to 60 seconds');
-  if (typeof w.tcCheck !== 'boolean') bad(['warnings', 'tcCheck'], 'Timecode check: on or off');
-  if (typeof w.codecCheck !== 'boolean') bad(['warnings', 'codecCheck'], 'Codec check: on or off');
-  if (typeof w.noInput !== 'boolean') bad(['warnings', 'noInput'], 'No video input: on or off');
-  if (typeof w.videoCheck !== 'boolean') bad(['warnings', 'videoCheck'], 'Video format check: on or off');
-  const houseOk = v => typeof v === 'string' && v.length <= 40 && /^[A-Za-z0-9._ -]*$/.test(v);
-  if (!houseOk(c.house.codec) || c.house.codec === 'off') bad(['house', 'codec'], 'House codec: one of the codecs, or the same as most decks');
-  for (const [k, , , label] of DECK_SETUP) if (!houseOk(c.house[k])) bad(['house', k], `House ${label.toLowerCase()}: a value a deck reports (letters, numbers, . _ -), "off", or blank`);
-  if (!SW_TYPES[c.switcher.type]) bad(['switcher', 'type'], `Switcher: one of ${Object.values(SW_TYPES).join(', ')}`);
-  if (!['start', 'end'].includes(c.switcher.transitionAt)) bad(['switcher', 'transitionAt'], 'Log a mix: at the start or at the end');
-  const ts = c.tsl;
-  if (!int(ts.port, 1, 65535)) bad(['tsl', 'port'], 'TSL port: 1 to 65535');
-  else if (c.switcher.type === 'tsl' && ts.port === c.httpPort) bad(['tsl', 'port'], `TSL port: ${ts.port} is the monitor's HTTP port; use another (TSL is often 40001)`);
-  if (!['auto', '3.1', '5.0'].includes(ts.version)) bad(['tsl', 'version'], 'TSL version: auto, 3.1 or 5.0');
-  if (!int(ts.tally31, 1, 4)) bad(['tsl', 'tally31'], 'TSL 3.1 program tally: 1 to 4');
-  if (!TSL_SIDES.includes(ts.side)) bad(['tsl', 'side'], 'TSL 5.0 tally: any, left, text or right');
-  if (!TSL_COLORS[ts.color]) bad(['tsl', 'color'], 'TSL 5.0 program colour: red, green or amber');
-  if (typeof ts.from !== 'string' || ts.from.split(',').map(x => x.trim()).filter(Boolean).some(h => !validHost(h))) bad(['tsl', 'from'], 'Only from: IP addresses separated by commas, or empty for any');
-  if (!num(ts.longestDissolve, 0.5, 30)) bad(['tsl', 'longestDissolve'], 'Longest dissolve: 0.5 to 30 seconds');
-  const at = c.atem;
-  if (typeof at.host !== 'string' || (at.host !== '' && !validHost(at.host))) bad(['atem', 'host'], `ATEM IP address "${at.host}" isn't valid`);
-  if (!int(at.port, 1, 65535)) bad(['atem', 'port'], 'ATEM port: 1 to 65535 (an ATEM is always 9910)');
-  if (!int(at.me, 1, 4)) bad(['atem', 'me'], 'ATEM program M/E: 1 to 4');
-  for (const k of ['reentry', 'superSource', 'keyComments']) if (typeof at[k] !== 'boolean') bad(['atem', k], `ATEM ${k}: on or off`);
-  const v = c.vmix;
-  if (typeof v.host !== 'string' || (v.host !== '' && !validHost(v.host))) bad(['vmix', 'host'], `vMix IP address "${v.host}" isn't valid`);
-  if (v.host && !int(v.port, 1, 65535)) bad(['vmix', 'port'], 'vMix port: 1 to 65535');
-  const e = c.edl;
-  if (!FPS_LIST.includes(e.fps)) bad(['edl', 'fps'], `Frame rate: one of ${FPS_LIST.join(', ')}`);
-  if (![null, true, false].includes(e.dropFrame)) bad(['edl', 'dropFrame'], 'Drop frame: auto, on or off');
-  else if (e.dropFrame === true && ![29.97, 59.94].includes(e.fps)) bad(['edl', 'dropFrame'], 'Drop frame is only used at 29.97 and 59.94');
-  if (!str(e.folder, 260) || !e.folder.trim()) bad(['edl', 'folder'], 'EDL folder: a folder name or path');
-  if (typeof e.splitAt999 !== 'boolean') bad(['edl', 'splitAt999'], '999-cut parts: on or off');
-  if (e.recordStart !== null && !(typeof e.recordStart === 'string' && /^([01]\d|2[0-3])[:;][0-5]\d[:;][0-5]\d[:;]\d\d$/.test(e.recordStart)))
-    bad(['edl', 'recordStart'], 'Timeline start: a timecode like 01:00:00:00, or empty to follow line timecode');
-  const ids = new Set(), addrs = new Map(), driveIds = new Map();
-  c.devices.forEach((d, i) => {
-    const P = k => ['devices', d.id, k], who = (typeof d.name === 'string' && d.name.trim()) || d.id || `Device ${i + 1}`;
-    if (typeof d.id !== 'string' || !/^[A-Za-z0-9_-]{1,24}$/.test(d.id)) bad(P('id'), `${who}: the ID must be 1 to 24 letters, numbers, _ or -`);
-    else if (ids.has(d.id)) bad(P('id'), `${who}: the ID "${d.id}" is used twice`);
-    ids.add(d.id);
-    if (!str(d.name, 24) || !d.name.trim()) bad(P('name'), `${who}: a name is needed (up to 24 characters)`);
-    if (!DEVICE_TYPES[d.type]) bad(P('type'), `${who}: unknown type "${d.type}"`);
-    if (!validHost(d.host)) bad(P('host'), d.host ? `${who}: IP address "${d.host}" isn't valid` : `${who}: IP address needed`);
-    if (!int(d.port, 1, 65535)) bad(P('port'), `${who}: port must be 1 to 65535`);
-    else if (validHost(d.host)) {
-      const a = `${d.host.toLowerCase()}:${d.port}`;
-      if (addrs.has(a)) bad(P('host'), `${who}: same address as ${addrs.get(a)} (${a})`); else addrs.set(a, who);
-    }
-    if (!str(d.group, 24)) bad(P('group'), `${who}: group up to 24 characters`);
-    if (!str(d.label, 32)) bad(P('label'), `${who}: source label up to 32 characters`);
-    for (const [t, f] of Object.entries(SRC_FIELD)) {
-      const [lo, hi] = SRC_RANGE[f];
-      if (d[f] !== null && !int(d[f], lo, hi)) bad(P(f), `${who}: ${SRC_WORD[t]} ${lo} to ${hi}, or none`);
-    }
-    if (d.type === 'hyperdeck') {
-      if (typeof d.driveId !== 'string' || !/^[A-Za-z0-9]{1,4}$/.test(d.driveId)) bad(P('driveId'), `${who}: drive ID must be 1 to 4 letters or numbers`);
-      else if (driveIds.has(d.driveId.toLowerCase())) bad(P('driveId'), `${who}: drive ID "${d.driveId}" is also ${driveIds.get(d.driveId.toLowerCase())}'s`);
-      else driveIds.set(d.driveId.toLowerCase(), who);
-    }
-    if (d.type === 'tascam' && !str(d.password, 64)) bad(P('password'), `${who}: password up to 64 characters`);
-    if (d.type === 'reaper') {
-      if (!str(d.username, 64)) bad(P('username'), `${who}: username up to 64 characters`);
-      if (!str(d.password, 64)) bad(P('password'), `${who}: password up to 64 characters`);
-      if (!str(d.recordPath, 260)) bad(P('recordPath'), `${who}: record path up to 260 characters`);
-      if (!int(d.channels, 1, 1024)) bad(P('channels'), `${who}: channels 1 to 1024`);
-      if (!SAMPLE_RATES.includes(d.sampleRate)) bad(P('sampleRate'), `${who}: sample rate one of ${SAMPLE_RATES.join(', ')}`);
-      if (![16, 24, 32].includes(d.bitDepth)) bad(P('bitDepth'), `${who}: bit depth 16, 24 or 32`);
-      if (!num(d.fps, 1, 120)) bad(P('fps'), `${who}: timecode fps 1 to 120`);
-    }
-  });
-  const hds = c.devices.filter(d => d.type === 'hyperdeck' && typeof d.driveId === 'string' && /^[A-Za-z0-9]{1,4}$/.test(d.driveId));
-  const loadsOk = Number.isInteger(c.drives.loads) && c.drives.loads >= 1 && c.drives.loads <= 9;
-  if (!loadsOk) bad(['drives', 'loads'], 'Loads: 1 to 9 sets of drives');
-  const topLoad = loadsOk ? c.drives.loads : 9; // templates must fit at the highest load in use
-  for (const [fsType, key] of Object.entries(FS_KEY)) {
-    const t = c.drives[key], P = ['drives', key], label = `${fsType} drive names`;
-    if (!str(t, 60) || !t.trim()) { bad(P, `${label}: a template such as ${DEFAULTS.drives[key]}`); continue; }
-    const unknown = tplTokens(t).find(k => !DRIVE_TOKENS.includes(k));
-    if (unknown !== undefined) { bad(P, `${label}: {${unknown}} isn't a token (use {drive} {load} {slot} {show} {date})`); continue; }
-    if (!tplTokens(t).includes('drive')) { bad(P, `${label}: needs {drive}, or every deck's drive gets the same name`); continue; }
-    if (!VOL_RE.test(fillDrive(t, { drive: '0', load: 1, slot: 1, show: 'X', date: '000000' }))) { bad(P, `${label}: letters, numbers, _ and - only, plus the tokens`); continue; }
-    let worst = null;
-    for (const d of hds) {
-      const n = fillDrive(t, { drive: d.driveId, load: topLoad, slot: 'USB', show: safeName(c.showName) || 'SHOW', date: ymd() });
-      if (!worst || n.length > worst.n.length) worst = { n, d };
-    }
-    if (worst && worst.n.length > FS_LIMIT[fsType])
-      bad(P, `${label}: ${worst.d.name}'s drive would be ${worst.n} at Load ${topLoad}, ${worst.n.length} characters; ${fsType} allows ${FS_LIMIT[fsType]}`);
-  }
-  return errs;
-}
+// the settings model (DEFAULTS, normalize, serialize, validate, the merge) is in lib/settings.js, drive and
+// clip names in lib/names.js, the timecode math in lib/timecode.js (review 6.2)
 
 // ---------- load config.json (none yet on a fresh install) and runtime-state.json ----------
 let SETUP = !fs.existsSync(cfgPath); // fresh install: no config.json yet, the Settings page creates it
@@ -618,37 +356,12 @@ function applyEdlSettings() {
     log(`config: edl.recordStart "${REC_START}" isn't a timecode like 01:00:00:00, so the EDL follows line timecode.`);
     REC_START = null;
   }
-  NOM = Math.round(EDL_CFG.fps);
+  NOM = Math.round(EDL_CFG.fps); TCM.setNom(NOM);
 }
 applyGlobals();
 applyEdlSettings();
 
-// ---------- timecode math (NDF + drop frame) ----------
-function tcToFrames(tc, df) {
-  const [h, m, s, f] = tc.split(/[:;.]/).map(Number);
-  let fr = (h * 3600 + m * 60 + s) * NOM + f;
-  if (df) { const d = NOM / 15, tm = h * 60 + m; fr -= d * (tm - Math.floor(tm / 10)); }
-  return fr;
-}
-function framesToTc(fr, df) {
-  const d = NOM / 15;
-  const day = NOM * 86400 - (df ? d * (1440 - 144) : 0);
-  fr = ((Math.round(fr) % day) + day) % day;
-  if (df) {
-    const per10 = NOM * 600 - d * 9, per1 = NOM * 60 - d;
-    const D = Math.floor(fr / per10), M = fr % per10;
-    fr += d * 9 * D + (M > d ? d * Math.floor((M - d) / per1) : 0);
-  }
-  const f = fr % NOM, s = Math.floor(fr / NOM) % 60, m = Math.floor(fr / (NOM * 60)) % 60, h = Math.floor(fr / (NOM * 3600));
-  return `${pad(h)}:${pad(m)}:${pad(s)}${df ? ';' : ':'}${pad(f)}`;
-}
-const dayFrames = df => NOM * 86400 - (df ? (NOM / 15) * (1440 - 144) : 0);
-// like framesToTc, but past midnight it carries on (24:00:00:00, 24:00:01:00 …) instead of going back to 00
-function framesToTcLong(fr, df) {
-  fr = Math.max(0, Math.round(fr));
-  const day = dayFrames(df), days = Math.floor(fr / day), tc = framesToTc(fr - days * day, df);
-  return days ? pad(+tc.slice(0, 2) + 24 * days) + tc.slice(2) : tc;
-}
+// ---------- timecode: drop frame or not, and the PC clock as timecode (the math is in lib/timecode.js) ----------
 const isDf = tc => EDL_CFG.dropFrame != null ? !!EDL_CFG.dropFrame : (tc ? tc.includes(';') : (NOM !== EDL_CFG.fps && NOM % 30 === 0));
 function todTc(ms, df) {
   const t = new Date(ms), sec = t.getHours() * 3600 + t.getMinutes() * 60 + t.getSeconds() + t.getMilliseconds() / 1000;
@@ -2926,19 +2639,6 @@ setInterval(flushConfig, 5000);
 function saveShowData() { if (cfgDisk.v3) writeConfig(false); saveRuntime(); }
 
 // ---------- settings: what a save will do, and doing it live ----------
-const FIELD = { name: 'name', type: 'type', host: 'IP address', port: 'port', group: 'group', driveId: 'drive ID', label: 'source label', vmixInput: 'vMix input', tslSource: 'TSL source', atemInput: 'ATEM input',
-  password: 'password', username: 'username', recordPath: 'record path', channels: 'channels', sampleRate: 'sample rate', bitDepth: 'bit depth', fps: 'timecode fps' };
-const TOP = { title: 'Title', showName: 'Show name', httpPort: 'HTTP port', pollMs: 'Poll interval', slowPollMs: 'Slow poll', timeoutMs: 'Timeout',
-  startArmed: 'Start armed', allowFormat: 'Allow format', pinForStop: 'PIN for Stop', 'warnings.lowRemainingMinutes': 'Low media (minutes)',
-  'warnings.criticalRemainingMinutes': 'Critical media (minutes)', 'warnings.staleTimecodeSeconds': 'Timecode stalled (seconds)', 'warnings.tcCheck': 'Timecode check', 'warnings.codecCheck': 'Codec check', 'warnings.noInput': 'No video input', 'warnings.videoCheck': 'Video format check', 'house.codec': 'House codec', 'house.videoInput': 'House video input', 'house.audioInput': 'House audio input', 'house.audioChannels': 'House audio channels', 'house.tcInput': 'House timecode input',
-  'switcher.type': 'Switcher', 'switcher.transitionAt': 'Log a mix at', 'vmix.host': 'vMix IP address', 'vmix.port': 'vMix port',
-  'tsl.port': 'TSL port', 'tsl.version': 'TSL version', 'tsl.tally31': 'TSL 3.1 program tally', 'tsl.side': 'TSL 5.0 tally', 'tsl.color': 'TSL 5.0 program colour',
-  'tsl.from': 'TSL only from', 'tsl.longestDissolve': 'Longest dissolve (seconds)', 'atem.host': 'ATEM IP address', 'atem.port': 'ATEM port',
-  'atem.me': 'ATEM program M/E', 'atem.reentry': 'Follow M/E re-entry', 'atem.superSource': 'SuperSource as a box', 'atem.keyComments': 'Key comments in the .txt', 'edl.fps': 'Frame rate', 'edl.dropFrame': 'Drop frame', 'edl.folder': 'EDL folder',
-  'edl.splitAt999': 'EDL in 999-cut parts', 'edl.recordStart': 'EDL timeline start', 'drives.exfat': 'exFAT drive names', 'drives.hfs': 'HFS+ drive names', 'drives.loads': 'Loads' };
-const getPath = (o, k) => k.split('.').reduce((x, s) => x == null ? x : x[s], o);
-const showVal = (v, k = '') => k === 'edl.dropFrame' ? (v == null ? 'auto' : v ? 'on' : 'off') : k === 'switcher.type' ? SW_TYPES[v] || String(v)
-  : v === true ? 'on' : v === false ? 'off' : v === null || v === undefined || v === '' ? '(none)' : String(v);
 const reelOf = name => safeName(name).replace(/_/g, '').slice(0, 8) || 'AX';
 const isBusy = d => !!d && (d.busy > 0 || !!d.formatting);
 const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
@@ -3062,61 +2762,6 @@ function applySettings(next) {
 // Two screens can have Settings open, and the Control page edits names, labels and mapping too, so a save
 // changes only the fields that were changed on that page: a label typed elsewhere meanwhile isn't undone.
 // Each setting is keyed by its path; devices by their ID.
-const pkey = p => JSON.stringify(p);
-function flatSettings(c) {
-  const out = {};
-  const walk = (o, p) => { for (const [k, v] of Object.entries(o)) { if (!p.length && k === 'devices') continue; if (isObj(v)) walk(v, [...p, k]); else out[pkey([...p, k])] = JSON.stringify(v); } };
-  walk(c, []);
-  for (const d of Array.isArray(c.devices) ? c.devices : []) {
-    out[pkey(['devices', d.id])] = '1';
-    for (const [k, v] of Object.entries(d)) out[pkey(['devices', d.id, k])] = JSON.stringify(v);
-  }
-  out[pkey(['devices', '@order'])] = JSON.stringify((Array.isArray(c.devices) ? c.devices : []).map(d => d.id));
-  return out;
-}
-function unflatSettings(f) {
-  const c = {}, devs = new Map(), has = new Set();
-  let order = [];
-  for (const [k, v] of Object.entries(f)) {
-    const p = JSON.parse(k);
-    if (p[0] === 'devices') {
-      if (p[1] === '@order') order = JSON.parse(v);
-      else if (p.length === 2) has.add(p[1]);
-      else { if (!devs.has(p[1])) devs.set(p[1], {}); devs.get(p[1])[p[2]] = JSON.parse(v); }
-      continue;
-    }
-    let o = c;
-    for (const s of p.slice(0, -1)) o = isObj(o[s]) ? o[s] : (o[s] = {});
-    o[p[p.length - 1]] = JSON.parse(v);
-  }
-  const ids = [...order.filter(id => has.has(id)), ...[...has].filter(id => !order.includes(id))];
-  c.devices = [...new Set(ids)].map(id => Object.assign({ id }, devs.get(id) || {}));
-  return c;
-}
-function describePath(p, cur, next) {
-  if (p[0] !== 'devices') return TOP[p.join('.')] || p.join(' ');
-  const d = (next.devices || []).find(x => x.id === p[1]) || (cur.devices || []).find(x => x.id === p[1]) || {};
-  return `${d.name || p[1]} ${FIELD[p[2]] || p[2] || ''}`.trim();
-}
-function mergeSettings(cur, base, next, resolve) {
-  const C = flatSettings(cur), B = flatSettings(base), N = flatSettings(next), out = Object.assign({}, C), conflicts = [];
-  const removedHere = new Set(Object.keys(B).map(k => JSON.parse(k)).filter(p => p[0] === 'devices' && p.length === 2 && p[1] !== '@order' && !(pkey(p) in N)).map(p => p[1]));
-  for (const k of new Set([...Object.keys(B), ...Object.keys(N)])) {
-    if (B[k] === N[k] || C[k] === N[k]) continue; // not changed on this page, or already the same
-    const p = JSON.parse(k);
-    const ours = p[0] === 'devices' && (p[1] === '@order' || removedHere.has(p[1]));
-    if (C[k] !== B[k] && !ours) { // changed elsewhere too
-      if (resolve === 'theirs') continue;
-      if (resolve !== 'mine') {
-        const hide = p[2] === 'password', v = x => x === undefined ? '(removed)' : hide ? '••••' : showVal(JSON.parse(x));
-        conflicts.push({ path: p, what: describePath(p, cur, next), theirs: v(C[k]), yours: v(N[k]) });
-        continue;
-      }
-    }
-    if (N[k] === undefined) delete out[k]; else out[k] = N[k];
-  }
-  return { merged: unflatSettings(out), conflicts };
-}
 function saveSettings(b, from = '') {
   if (!isObj(b.base) || !isObj(b.next)) return [400, { error: 'bad request' }];
   // devices are matched by ID, so two with the same ID can't be saved (they'd merge into one)

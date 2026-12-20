@@ -104,7 +104,21 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
 
 ## Files
 
-- `server.js`: everything server-side, in one file, in this order:
+- `lib/` (review 6.2): the pure parts, moved out of `server.js` unchanged so `npm test` can load them. No
+  file, device or network access, and nothing in them reads `cfg`: `util.js` (`pad`, `clone`, `isObj`),
+  `timecode.js` (`tcToFrames`, `framesToTc`, `framesToTcLong`, `dayFrames`, `secToTc`; the frame rate is set
+  with `setNom()` from `applyEdlSettings()`), `names.js` (`safeName`, `clipName`, `NAME_MAX`, `FS_LIMIT`, the
+  drive templates `fillDrive` / `tplPattern` / `loadOf(name, drives)`, `nameProblem`, `validHost`) and
+  `settings.js` (`DEFAULTS`, `DECK_SETUP`, `DEVICE_TYPES`, the switcher tables, `normalize`, `serialize`,
+  `validate`, the labels `TOP` / `FIELD` / `showVal`, and `flatSettings` / `mergeSettings`). `server.js`
+  requires them at the top under the same names (`loadOf(name)` there passes `cfg.drives`).
+- `test/` (review 6.1): `npm test` runs Node's own test runner (`node --test`, no dependency). Unit tests for
+  `lib/` (`timecode`, `names`, `settings`) and `e2e.test.js`, which starts `tools/mock-devices.js` and the
+  monitor on a scratch copy of `tools/mock-config.json` in the temp folder (port 3119) and records, MOCKTC,
+  MOCKDROP, 3,000 fast cuts, Stop, a Format through the load check, then `tools/check-edl.js`. The temp folder
+  is deleted when it passes, and named when it fails. `npm run test:unit`: the unit tests only. The device
+  logic (the timecode check's outcomes, the load check) is covered end to end there.
+- `server.js`: everything else server-side, in one file, in this order:
   - `VERSION` (3.3.0; `package.json` and `package-lock.json` say the same: change all three), shown
     as `V_SHORT` (3.3) on the pages, in the window title and first line, and in each .txt header.
     **Every release zip gets a new version** (the user: never two builds with the same number): the
@@ -126,17 +140,17 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     after any exit but 0 (clean: Ctrl+C, the window's X) and 2 (a problem to fix: no config, config
     unreadable, port in use); it gives up after 3 exits in a row within 30 s of starting. Ctrl+C and the
     X reach both processes on Windows; elsewhere it passes the signal on (review 2.5).
-  - settings model: `DEFAULTS` (with `house`, review 3.2), `DEVICE_TYPES`, `normalize()` (fills defaults, keeps unknown keys;
+  - settings model (in `lib/settings.js` since review 6.2): `DEFAULTS` (with `house`, review 3.2), `DEVICE_TYPES`, `normalize()` (fills defaults, keeps unknown keys;
     `fillDriveIds()` gives each HyperDeck a `driveId`), `serialize()` (writes `configVersion: 3`),
     `validate()` (returns `[{path, msg}]`; drive IDs unique, templates fit at the highest load, `drives.loads`, 1 to 9, default 9: review 4.2; `loadCount()`)
-  - drive names: `cfg.drives.exfat` / `.hfs` templates with `{drive} {load} {slot} {show} {date}`,
+  - drive names (`lib/names.js`): `cfg.drives.exfat` / `.hfs` templates with `{drive} {load} {slot} {show} {date}`,
     `FS_LIMIT`, `fillDrive()`, `tplPattern()` / `loadOf()` (read the load back from a volume name),
     `nameProblem()`
   - config and `runtime-state.json` loading. No `config.json` at the default path = `SETUP` (fresh
     install: the pages redirect to /settings). A v2.4 `runtime-state.json` with names / vmixMap /
     showName overrides `config.json` until the first save folds them in (`pendingFold`).
     `applyGlobals()` / `applyEdlSettings()` turn `cfg` into the live timing and EDL values.
-  - timecode math (`tcToFrames` / `framesToTc`, NDF and DF)
+  - timecode math (`lib/timecode.js`: `tcToFrames` / `framesToTc`, NDF and DF; `isDf()` and `todTc()` stay here)
   - `Device` base class: state, alarm levels (`snapshot()`), time recorded and room left (review 3.4: `set()`
     calls `noteRec()` (`_recAt`, `_recMin` when it was already recording when first seen; a reconnect
     doesn't reset it) and `noteRoom()` (`_roomMax`); snapshot `recFor`, `recForMin`, `untilText`
@@ -377,7 +391,8 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   prefix 64 (ours, `NAME_MAX`). A name that doesn't fit is refused (`clipName()`, `nameProblem()`),
   never shortened.
 - The user runs Windows. Give command-prompt instructions, not bash.
-- After any change: `node --check server.js`, run demo mode, run against the mocks, and look at the
+- After any change: `node --check server.js`, `npm test` (review 6.1: about three minutes; it needs the mock
+  ports free, so not while `tools/mock-devices.js` runs), run demo mode, run against the mocks, and look at the
   pages. Use a headless browser for screenshots if one is installed; otherwise ask the user to look.
 - Demo mode writes nothing but EDL logs: no `config.json`, `runtime-state.json` or profiles, and its
   logs go to `edl-demo` next to the config. Still run it with a config file in another folder (a copy

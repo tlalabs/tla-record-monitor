@@ -700,6 +700,24 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > off also hides it.
 > Tested in Chromium against the mocks: a new suite (13 checks: both pages, Set a PIN, Dismiss on each
 > page and on the other screen, runtime-state.json, Format off, a PIN set and turned off again).
+>
+> **6.1 (done): tests that run with one command.** `npm test` (Node's own test runner, no dependency) runs
+> unit tests for the timecode maths (non-drop, drop frame at 29.97 and 59.94, 25 fps, midnight and past it),
+> clip and drive names (limits, templates, reading the load back), addresses, and the settings model
+> (defaults, the config.json layout, validate, the three-way merge and its conflicts), then one end-to-end
+> test: the mock devices and a monitor on a scratch config in the temp folder (port 3119, 127.0.0.1 only):
+> record, a timecode jump flagged and cleared, a deck off the network and back, 3,000 fast cuts all logged,
+> Stop, a Format refused until the load-check warning is acknowledged, and `tools/check-edl.js` on the files.
+> About three minutes; `npm run test:unit` is the quick part. Passes on Node 18.15 and 22. The timecode
+> check's outcomes and the load check are covered end to end there rather than as unit tests (they need
+> live decks); the 50-odd scratch suites used during development go on being run before each release.
+>
+> **6.2 (first part, done): the pure parts in `lib/`.** Moved out of `server.js` without changing them:
+> `lib/util.js`, `lib/timecode.js`, `lib/names.js` and `lib/settings.js` (the settings model, validate and
+> the merge), about 370 lines. The only edits: the frame rate is handed to `lib/timecode.js` (`setNom()`)
+> when the EDL settings change, and `loadOf()` is given the drive templates. Checked line by line (every
+> removed line is in `lib/`, those two aside), with a lint for undefined names, `npm test`, and the full set
+> of scratch suites. The device drivers, switchers, EDL logger and HTTP side stay in `server.js` for now.
 
 ---
 

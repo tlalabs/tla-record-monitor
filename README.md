@@ -632,6 +632,22 @@ select the decks (All), press **Format…**.
 - **REAPER**: Preferences → Control/OSC/web → Add → Web browser interface, port 8080.
   The record path (Settings, **More**) lets the monitor calculate time remaining from free disk space.
 
+## Checking the monitor itself (npm test)
+
+After an update, or before taking a new version to a show, you can have the monitor test itself on this PC.
+From a command prompt in the monitor's folder, with no mock-devices window open:
+
+```
+npm test
+```
+
+It runs the checks of the timecode maths, the drive and clip names and the settings, then starts the mock
+devices and a second copy of the monitor on port 3119, on this PC only (127.0.0.1), and records, jumps a
+deck's timecode, takes a deck off the network, logs 3,000 fast cuts, stops, formats a mock drive through
+the load check and checks the EDL files. It takes about three minutes and ends with `# fail 0` when all is
+well. It never reads or changes your `config.json` or `runtime-state.json`, and never talks to the real
+decks. `npm run test:unit` runs only the quick checks (a second).
+
 ## Before show day
 
 All device control and the switcher/EDL path were tested against simulated devices, not real

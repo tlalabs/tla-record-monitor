@@ -1,6 +1,6 @@
 # WPT Record Monitor — changes for v3
 
-Written for version 2.4. Now 3.2: items 1–6 and 8 are done in code (7 is the review fixes, one at a time), and every check still to do on the
+Written for version 2.4. Now 3.3: items 1–6 and 8 are done in code (7 is the review fixes, one at a time; 3.3 adds review 1.2–1.6, 2.3, 2.4, 3.1, 3.2, 3.4, 4.1, 5.3 and 5.9), and every check still to do on the
 real kit is in `REAL_KIT_CHECKS.md`. Items are in priority order. Each has the problem, the change, and
 how to check it's done.
 

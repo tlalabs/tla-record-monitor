@@ -25,8 +25,8 @@ const crypto = require('crypto');
 
 // the version: shown on every page, in the server window and in each EDL log (package.json says the same).
 // Every release zip gets a new one (review 1.7): never two builds with the same number.
-const VERSION = '3.2.0';
-const V_SHORT = VERSION.replace(/\.0$/, ''); // 3.2
+const VERSION = '3.3.0';
+const V_SHORT = VERSION.replace(/\.0$/, ''); // 3.3
 // which build this is (review 1.7). build.json, written into the release zip when it's made, says the
 // commit and date it was built from. Run from a git checkout instead, it's the commit there ("dev
 // build": it may have changes since). Neither: "build unknown". Shown with the version in Settings →

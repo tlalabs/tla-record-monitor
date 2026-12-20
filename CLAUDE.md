@@ -105,8 +105,8 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
 ## Files
 
 - `server.js`: everything server-side, in one file, in this order:
-  - `VERSION` (3.2.0; `package.json` and `package-lock.json` say the same: change all three), shown
-    as `V_SHORT` (3.2) on the pages, in the window title and first line, and in each .txt header.
+  - `VERSION` (3.3.0; `package.json` and `package-lock.json` say the same: change all three), shown
+    as `V_SHORT` (3.3) on the pages, in the window title and first line, and in each .txt header.
     **Every release zip gets a new version** (the user: never two builds with the same number): the
     patch for fixes, the minor for new features or a change to what goes in the EDL files (review 1.7).
     `BUILD` / `BUILD_TEXT`: `build.json` next to `server.js` (commit and date, written into the zip when

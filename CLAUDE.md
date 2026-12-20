@@ -26,7 +26,7 @@ changes in production terms, keep the UI operable under pressure, and never surp
   the real deck IPs, the TASCAM password, and the deck names, labels and switcher mappings. Never start
   `node server.js` with no config argument in this folder for testing: that is the real config (and
   a Settings save there rewrites it). Test the fresh-install path from a scratch copy of the app.
-- Format must keep its safety checks: typed FORMAT confirmation, a second confirm, skip recording
+- Format must keep its safety checks: typed FORMAT confirmation, a second confirm (the in-page `ask()`, Erase held off 1 s), skip recording
   or offline devices, a server-side recheck of live deck state, the `allowFormat` switch, and the
   server-side load check (warnings must be acknowledged).
 
@@ -330,7 +330,11 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   picture), the Control page's Video column. The tile's chips wrap under the source label rather than
   squeeze it.
 - `public/control.html`: control page. `readyStrip()` shows `S.ready`; `ask()` is the in-page question
-  (`#dAsk`: a promise; focus on Cancel so Enter never confirms; `wait` holds the go button off; review 5.9). The table is built once and updated in place, so typing in
+  (`#dAsk`: a promise; focus on Cancel so Enter never confirms; `wait` holds the go button off; `text` plain text, `no: ''` a message with only OK; a key already down when it
+  opened can't answer it). The three pages each have the same `ask()` and `#dAsk`; there's no `confirm()` or
+  `alert()` anywhere (review 5.9). Stop and Stop + EDL use it, with Stop held off a second while armed (review
+  2.3); with `pinForStop` and a PIN, `/api/cmd` stop on a recording device answers `401 {pin: true}`
+  without an unlocked session (`stopNeedsPin()`), and `run()` asks for the PIN. The table is built once and updated in place, so typing in
   a field isn't wiped by the 4×/s updates. Keep that property for any new inputs. The Activity list
   (bottom) polls `/api/log?since=` every 2 s and only adds lines.
 - `public/settings.html`: settings page (the House settings section is `F.house()`, `type: 'house'` selects:

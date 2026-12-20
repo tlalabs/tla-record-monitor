@@ -292,7 +292,7 @@ const writeAtomic = (file, text) => { const tmp = file + '.tmp'; fs.writeFileSyn
 // runtime-state.json holds operating state: armed, bypass, clip names, line TC deck and offset.
 const DEFAULTS = {
   title: 'RECORD MONITOR', showName: 'WPT', httpPort: 3000, pollMs: 250, slowPollMs: 5000, timeoutMs: 4000,
-  startArmed: true, allowFormat: true,
+  startArmed: true, allowFormat: true, pinForStop: false,
   warnings: { lowRemainingMinutes: 30, criticalRemainingMinutes: 10, staleTimecodeSeconds: 3, tcCheck: true, codecCheck: true, noInput: true, videoCheck: true },
   switcher: { type: 'vmix', transitionAt: 'start' },
   vmix: { host: '', port: 8099 },
@@ -377,7 +377,7 @@ function fillDriveIds(devs) {
 // the config.json layout: known settings first, in a fixed order, then anything else that was in the file
 function serialize(c) {
   const out = { configVersion: 3 };
-  for (const k of ['title', 'showName', 'httpPort', 'pollMs', 'slowPollMs', 'timeoutMs', 'startArmed', 'allowFormat', 'pin', 'warnings', 'switcher', 'vmix', 'tsl', 'atem', 'edl', 'drives', 'house'])
+  for (const k of ['title', 'showName', 'httpPort', 'pollMs', 'slowPollMs', 'timeoutMs', 'startArmed', 'allowFormat', 'pinForStop', 'pin', 'warnings', 'switcher', 'vmix', 'tsl', 'atem', 'edl', 'drives', 'house'])
     if (c[k] !== undefined) out[k] = c[k];
   for (const k of Object.keys(c)) if (!(k in out) && k !== 'devices') out[k] = c[k];
   out.devices = (c.devices || []).map(d => {
@@ -445,6 +445,7 @@ function validate(c) {
   if (!int(c.timeoutMs, 1000, 60000)) bad(['timeoutMs'], 'Timeout: 1000 to 60000 ms');
   if (typeof c.startArmed !== 'boolean') bad(['startArmed'], 'Start armed: on or off');
   if (typeof c.allowFormat !== 'boolean') bad(['allowFormat'], 'Allow format: on or off');
+  if (typeof c.pinForStop !== 'boolean') bad(['pinForStop'], 'PIN for Stop: on or off');
   const w = c.warnings;
   const lowOk = num(w.lowRemainingMinutes, 0, 1440);
   if (!lowOk) bad(['warnings', 'lowRemainingMinutes'], 'Low media: 0 to 1440 minutes');
@@ -2927,7 +2928,7 @@ function saveShowData() { if (cfgDisk.v3) writeConfig(false); saveRuntime(); }
 const FIELD = { name: 'name', type: 'type', host: 'IP address', port: 'port', group: 'group', driveId: 'drive ID', label: 'source label', vmixInput: 'vMix input', tslSource: 'TSL source', atemInput: 'ATEM input',
   password: 'password', username: 'username', recordPath: 'record path', channels: 'channels', sampleRate: 'sample rate', bitDepth: 'bit depth', fps: 'timecode fps' };
 const TOP = { title: 'Title', showName: 'Show name', httpPort: 'HTTP port', pollMs: 'Poll interval', slowPollMs: 'Slow poll', timeoutMs: 'Timeout',
-  startArmed: 'Start armed', allowFormat: 'Allow format', 'warnings.lowRemainingMinutes': 'Low media (minutes)',
+  startArmed: 'Start armed', allowFormat: 'Allow format', pinForStop: 'PIN for Stop', 'warnings.lowRemainingMinutes': 'Low media (minutes)',
   'warnings.criticalRemainingMinutes': 'Critical media (minutes)', 'warnings.staleTimecodeSeconds': 'Timecode stalled (seconds)', 'warnings.tcCheck': 'Timecode check', 'warnings.codecCheck': 'Codec check', 'warnings.noInput': 'No video input', 'warnings.videoCheck': 'Video format check', 'house.codec': 'House codec', 'house.videoInput': 'House video input', 'house.audioInput': 'House audio input', 'house.audioChannels': 'House audio channels', 'house.tcInput': 'House timecode input',
   'switcher.type': 'Switcher', 'switcher.transitionAt': 'Log a mix at', 'vmix.host': 'vMix IP address', 'vmix.port': 'vMix port',
   'tsl.port': 'TSL port', 'tsl.version': 'TSL version', 'tsl.tally31': 'TSL 3.1 program tally', 'tsl.side': 'TSL 5.0 tally', 'tsl.color': 'TSL 5.0 program colour',
@@ -3412,6 +3413,13 @@ function unlocked(req) {
   if (t) pinSessions.delete(t);
   return false;
 }
+// review 2.3: with Settings → PIN for Stop on (and a PIN set), stopping a device that is recording needs an
+// unlocked session, as Format does. Record never needs anything, nor does a Stop that stops nothing.
+function stopNeedsPin(b, req) {
+  if (!cfg.pinForStop || !cfg.pin || unlocked(req)) return false;
+  const ids = new Set((Array.isArray(b.targets) ? b.targets : []).filter(isObj).map(t => t.id));
+  return devices.some(d => ids.has(d.c.id) && d.s.recording);
+}
 function newPinSession(res) {
   const t = crypto.randomBytes(24).toString('hex');
   pinSessions.set(t, Date.now() + PIN_HOURS * 3600e3);
@@ -3883,6 +3891,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (url === '/api/cmd') {
         if (b.action === 'format') return await formatRoute(req, res, b, from); // await: an error is answered, not a crash
+        if (b.action === 'stop' && stopNeedsPin(b, req)) { act('COMMAND STOP refused: Stop needs the PIN (Settings → PIN for Stop)', from); return json(res, 401, { error: 'Stop needs the PIN', pin: true }); }
         return json(res, 200, { results: await runCommand(b, from) });
       }
       if (url === '/api/format/check') return json(res, 200, formatPlan(b));

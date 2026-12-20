@@ -114,6 +114,7 @@
 
   dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line-2); border-radius: 12px; padding: 0; width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 40px); }
   dialog::backdrop { background: rgba(0,0,0,.7); }
+  #dAsk { width: min(540px, calc(100vw - 32px)); }
   dialog h3 { margin: 0; padding: 16px 18px; font: 800 14px var(--sans); letter-spacing: .1em; text-transform: uppercase; border-bottom: 1px solid var(--line); }
   dialog h3.danger { color: var(--danger); background: #1f1012; }
   .dbody { padding: 14px 18px; display: grid; gap: 12px; overflow: auto; max-height: calc(100vh - 200px); }
@@ -159,6 +160,7 @@
   .ready.rolling { color: var(--muted); }
   /* the in-page question (review 5.9): live updates keep running behind it */
   #dAsk .dbody p { margin: 0; line-height: 1.45; }
+  #dAsk .keeps { color: var(--ok); }
   #dAsk ul { margin: 0; padding-left: 18px; line-height: 1.5; color: var(--warn); }
   .warnbox { background: #2a1a08; border: 1px solid #5a3a0a; color: var(--warn); padding: 10px 12px; border-radius: 6px; font-size: 13px; line-height: 1.45; }
   .dangerbox { background: #1f1012; border: 1px solid #5a2020; color: #ffb3b3; padding: 10px 12px; border-radius: 6px; font-size: 13px; line-height: 1.45; }
@@ -427,13 +429,14 @@ function startRename(tr) {
     if (done) return; done = true;
     const v = inp.value.trim();
     const clash = save && v && v !== d.name ? S.devices.find(x => x.id !== id && reel(x.name) === reel(v) && reel(x.name) !== reel(d.name)) : null;
-    if (clash && !confirm(`${v} and ${clash.name} would have the same EDL reel name (${reel(v)}): reel names are the first 8 letters and numbers of the name, so the NLE can't tell their clips apart.\n\nRename anyway?`)) save = false;
+    if (clash && !(await ask({ title: 'Same EDL reel name', kind: 'plain', yes: 'Rename anyway', text: `${v} and ${clash.name} would have the same EDL reel name (${reel(v)}): reel names are the first 8 letters and numbers of the name, so the NLE can't tell their clips apart.\n\nRename anyway?` }))) save = false;
     if (save && v && v !== d.name && S.edl.active && d.src != null && reel(v) !== reel(d.name)
-      && !confirm(`The EDL is logging: ${d.name}'s reel name changes from ${reel(d.name)} to ${reel(v)} from the next cut, so the NLE sees two reels for that deck.\n\nRename anyway?`)) save = false;
+      && !(await ask({ title: 'The EDL is logging', kind: 'plain', yes: 'Rename anyway', text: `The EDL is logging: ${d.name}'s reel name changes from ${reel(d.name)} to ${reel(v)} from the next cut, so the NLE sees two reels for that deck.\n\nRename anyway?` }))) save = false;
     if (save && v && v !== d.name) { n.textContent = v; await post('/api/rename', { id, name: v }); }
     inp.remove(); n.hidden = false; btn.hidden = false;
   };
-  inp.onkeydown = e => { if (e.key === 'Enter') finish(true); if (e.key === 'Escape') finish(false); };
+  // preventDefault: the Enter that saves mustn't also press the button a question opened under it
+  inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); finish(true); } if (e.key === 'Escape') { e.preventDefault(); finish(false); } };
   inp.onblur = () => finish(true);
 }
 $('rows').addEventListener('click', e => {
@@ -464,7 +467,7 @@ async function run(action, targets, extra = {}) {
   logLine(`${action.toUpperCase()} → ${targets.length} device${targets.length > 1 ? 's' : ''}…`);
   try {
     let r = await post('/api/cmd', Object.assign({ action, targets }, extra));
-    if (r.pin && await askPin('The PIN is needed to format (the unlock may have run out).')) r = await post('/api/cmd', Object.assign({ action, targets }, extra));
+    if (r.pin && await askPin(action === 'stop' ? 'Stopping a recording device needs the PIN (Settings → PIN for Stop).' : 'The PIN is needed to format (the unlock may have run out).')) r = await post('/api/cmd', Object.assign({ action, targets }, extra));
     if (r.check) { // the drives changed since the dialog's load check: show it again
       logLine(`${esc(r.error)}: ${r.check.warnings.map(w => esc(w.msg)).join(' ')}`, 'bad');
       fmtCheckRes = r.check; fmtAckFor = ''; $('fmtConfirm').value = ''; $('dFormat').showModal(); fmtShowCheck();
@@ -491,32 +494,45 @@ $('bRoll').onclick = async () => {
   else jobs.push(post('/api/edl', { action: 'start' }).then(r => { logLine(`EDL started: ${esc(r.name)}`, 'ok'); setTimeout(loadFiles, 500); }, () => logLine('EDL failed to start', 'bad')));
   await Promise.all(jobs);
 };
-// Stop + EDL: the question says exactly what will stop, and what keeps recording (with nothing selected,
-// only the EDL log is closed)
+// Stop + EDL and Stop (review 2.3, 5.9): an in-page question that says exactly what will stop, and what keeps
+// recording (with nothing selected, Stop + EDL closes only the EDL log). Enter can't answer it (the focus is on
+// Cancel), and while the show is armed the Stop button is held off for a second.
+const nameList = l => l.length <= 6 ? l.map(d => esc(d.name)).join(', ') : `${l.length} devices`;
+function stopHtml(t, rolling, others) {
+  const sel = `the ${t.length} selected device${t.length === 1 ? '' : 's'} (not recording now)`;
+  const out = [`<p>Stop recording on <b>${rolling.length ? nameList(rolling) : sel}</b>?</p>`];
+  if (rolling.length && rolling.length < t.length) out.push(`<p>Also selected, not recording: ${nameList(t.filter(d => !d.recording))}.</p>`);
+  if (others.length) out.push(`<p class="keeps">${nameList(others)} ${others.length === 1 ? 'keeps' : 'keep'} recording (not selected).</p>`);
+  return out;
+}
 $('bEnd').onclick = async () => {
   const t = selected().filter(d => d.caps.includes('stop'));
   const rolling = t.filter(d => d.recording);
   const others = S.devices.filter(d => d.recording && !t.some(x => x.id === d.id));
-  const names = l => l.length <= 6 ? l.map(d => d.name).join(', ') : `${l.length} devices`;
   const cuts = `${S.edl.count} cut${S.edl.count === 1 ? '' : 's'}`;
-  const lines = [];
-  if (t.length && S.edl.active) lines.push(`Stop recording on ${rolling.length ? names(rolling) : `the ${t.length} selected device${t.length === 1 ? '' : 's'} (not recording now)`} and close the EDL log (${cuts})?`);
-  else if (t.length) lines.push(`Stop recording on ${rolling.length ? names(rolling) : `the ${t.length} selected device${t.length === 1 ? '' : 's'} (not recording now)`}? The EDL isn't logging.`);
-  else if (S.edl.active) lines.push(`Close the EDL log (${cuts})?`, '', 'No devices are selected, so only the EDL log closes: nothing stops recording.');
+  let html;
+  if (t.length) {
+    html = stopHtml(t, rolling, others);
+    html.splice(1, 0, S.edl.active ? `<p>Then close the EDL log (${cuts}).</p>` : '<p>The EDL isn\'t logging.</p>');
+  } else if (S.edl.active) html = [`<p>Close the EDL log (${cuts})?</p>`, '<p>No devices are selected, so only the EDL log closes: nothing stops recording.</p>', ...(others.length ? [`<p class="keeps">${nameList(others)} ${others.length === 1 ? 'keeps' : 'keep'} recording.</p>`] : [])];
   else return;
-  if (others.length) lines.push(`${names(others)} ${others.length === 1 ? 'keeps' : 'keep'} recording${t.length ? ' (not selected)' : ''}.`);
-  if (!confirm(lines.join('\n'))) return;
+  const title = t.length ? (S.edl.active ? 'Stop recording and close the EDL' : 'Stop recording') : 'Close the EDL log';
+  const yes = t.length ? (S.edl.active ? '■ Stop + EDL' : '■ Stop') : 'Close EDL';
+  if (!(await ask({ title, html: html.join(''), yes, kind: 'stop', wait: S.armed && rolling.length ? 1000 : 0 }))) return;
   const jobs = [];
   if (S.edl.active) jobs.push(post('/api/edl', { action: 'stop' }).then(r => { logLine(`EDL closed: ${esc(r.name)} (${r.count} cut${r.count === 1 ? '' : 's'})${t.length ? '' : '. No devices were stopped.'}`, 'ok'); loadFiles(); }, () => logLine('EDL failed to stop', 'bad')));
   else logLine('EDL was not logging');
   if (t.length) jobs.push(run('stop', t.map(d => ({ id: d.id }))));
   await Promise.all(jobs);
 };
-$('bStop').onclick = () => {
+$('bStop').onclick = async () => {
   const t = selected().filter(d => d.caps.includes('stop'));
   const rolling = t.filter(d => d.recording);
   if (!t.length) return;
-  if (!confirm(`Stop recording on ${rolling.length ? rolling.map(d => d.name).join(', ') : t.length + ' devices'}?`)) return;
+  const others = S.devices.filter(d => d.recording && !t.some(x => x.id === d.id));
+  const html = stopHtml(t, rolling, others);
+  if (S.edl.active && rolling.length) html.push('<p>The EDL keeps logging.</p>');
+  if (!(await ask({ title: 'Stop recording', html: html.join(''), yes: '■ Stop', kind: 'stop', wait: S.armed && rolling.length ? 1000 : 0 }))) return;
   run('stop', t.map(d => ({ id: d.id })));
 };
 
@@ -596,12 +612,12 @@ $('bCodec').onclick = () => {
 };
 $('codecSel').onchange = codecRows;
 $('codecCancel').onclick = () => $('dCodec').close();
-$('codecGo').onclick = () => {
+$('codecGo').onclick = async () => {
   const { want, go, skip } = codecPlan();
   if (!go.length) return codecRows();
   const names = go.length <= 6 ? go.map(x => x.d.name).join(', ') : `${go.length} decks`;
   const left = skip.filter(x => !x.why.startsWith('already'));
-  if (!confirm(`Change the recording codec on ${names} to ${codecName(want)}?\n\nIt applies to the next clip each deck records. A deck may restart to change codec, and shows offline for a moment.${left.length ? `\n${left.map(x => `${x.d.name}: ${x.why}`).join('\n')}` : ''}`)) return;
+  if (!(await ask({ title: 'Change the recording codec', kind: 'plain', yes: 'Change codec', text: `Change the recording codec on ${names} to ${codecName(want)}?\n\nIt applies to the next clip each deck records. A deck may restart to change codec, and shows offline for a moment.${left.length ? `\n\n${left.map(x => `${x.d.name}: ${x.why}`).join('\n')}` : ''}` }))) return;
   $('dCodec').close();
   run('codec', go.map(x => ({ id: x.d.id })), { codec: want });
 };
@@ -783,12 +799,13 @@ $('fmtRows').addEventListener('click', e => {
 });
 $('fmtConfirm').oninput = checkFmt;
 $('fmtCancel').onclick = () => $('dFormat').close();
-$('fmtGo').onclick = () => {
+$('fmtGo').onclick = async () => {
   const targets = fmtTargets(), vols = targets.flatMap(t => t.slots.map(x => x.name));
   const names = targets.map(t => S.devices.find(d => d.id === t.id).name).join(', ');
   const list = vols.length ? `\n\n${vols.length} drive${vols.length > 1 ? 's' : ''} as ${vols.length > 3 ? `${vols[0]}, ${vols[1]} … ${vols[vols.length - 1]}` : vols.join(', ')} (${fmtFsType()}${vols.length ? ', Load ' + fmtLoadVal() : ''})` : '';
   const warned = fmtCheckRes && fmtCheckRes.warnings.length ? `\n\nThe load check found ${fmtCheckRes.warnings.length} thing${fmtCheckRes.warnings.length > 1 ? 's' : ''} to look at, and you ticked that you've checked them.` : '';
-  if (!confirm(`Last check: erase media on ${names}?${list}${warned}`)) return;
+  // the second confirm: on top of the Format dialog, the erase button held off for a second
+  if (!(await ask({ title: 'Last check', kind: 'danger', yes: 'Erase media', wait: 1000, text: `Last check: erase media on ${names}?${list}${warned}` }))) return;
   $('dFormat').close();
   run('format', targets, { confirm: 'FORMAT', filesystem: fmtFsType(), load: fmtLoadVal(), ack: fmtCheckRes ? fmtCheckRes.warnings.map(w => w.key) : [] });
 };
@@ -805,10 +822,10 @@ $('edlRef').onchange = e => post('/api/edl', { ref: e.target.value });
 $('edlOffset').onchange = e => post('/api/edl', { offset: e.target.value });
 $('edlBtn').onclick = async () => {
   if (S.edl.active) {
-    if (!confirm('Stop logging? The .txt and .edl files will be finalised.')) return;
+    if (!(await ask({ title: 'Stop logging', kind: 'stop', yes: 'Stop logging', text: 'Stop logging? The .txt and .edl files will be finalised. Nothing stops recording.' }))) return;
     await post('/api/edl', { action: 'stop' }); loadFiles();
   } else {
-    if (!S.sw.configured) return alert(`${S.sw.range ? S.sw.label + ' is' : 'No switcher is'} not set up: add it on the Settings page (Switcher).`);
+    if (!S.sw.configured) return ask({ title: 'No switcher', kind: 'plain', no: '', text: `${S.sw.range ? S.sw.label + ' is' : 'No switcher is'} not set up: add it on the Settings page (Switcher).` });
     await post('/api/edl', { action: 'start' }); setTimeout(loadFiles, 500);
   }
 };
@@ -820,7 +837,7 @@ $('bResume').onclick = async () => {
 };
 $('bCloseOld').onclick = async () => {
   const r = S.edl.resumable; if (!r) return;
-  if (!confirm(`Close ${r.name} without carrying on? Its last cut ends when the monitor stopped. Start logging afterwards writes new files.`)) return;
+  if (!(await ask({ title: 'Close the old log', kind: 'plain', yes: 'Close it', text: `Close ${r.name} without carrying on? Its last cut ends when the monitor stopped. Start logging afterwards writes new files.` }))) return;
   await post('/api/edl', { action: 'close-old' }); logLine(`EDL closed: ${esc(r.name)}`, 'ok'); loadFiles();
 };
 let refKey = '', resumeKey = '';
@@ -928,18 +945,26 @@ function readyStrip() {
 // the in-page question (review 5.9): a promise, true for the go button. Live updates keep running behind it,
 // Enter doesn't answer it (the focus starts on Cancel), Esc is Cancel. wait: the go button is held off that
 // many ms, so a quick double press can't answer it.
-function ask({ title, html, yes = 'OK', no = 'Cancel', kind = 'rec', wait = 0 }) {
+// text: plain text instead of html (a blank line starts a new paragraph). no: '' leaves only the go button
+// (a message, not a question). On top of another dialog (Format's) it opens above it.
+function ask({ title, html, text, yes = 'OK', no = 'Cancel', kind = 'rec', wait = 0 }) {
+  if (html == null) html = paras(text);
   return new Promise(res => {
     const d = $('dAsk'), y = $('askYes'), n = $('askNo');
     $('askTitle').textContent = title; $('askTitle').className = kind === 'danger' ? 'danger' : '';
-    $('askBody').innerHTML = html; y.textContent = yes; n.textContent = no;
-    y.className = kind === 'stop' ? 'stop' : kind === 'danger' ? 'danger' : 'rec';
-    y.disabled = wait > 0; if (wait > 0) setTimeout(() => { y.disabled = false; }, wait);
+    $('askBody').innerHTML = html; y.textContent = yes; n.textContent = no || ''; n.hidden = !no;
+    y.className = kind === 'stop' ? 'stop' : kind === 'danger' ? 'danger' : kind === 'plain' ? '' : 'rec';
+    clearTimeout(d._t); y.disabled = wait > 0; if (wait > 0) d._t = setTimeout(() => { y.disabled = false; }, wait);
+    // a key already down when the question opened (the Enter that saved a field) can't answer it: only a key
+    // pressed while it's open counts
+    d._fresh = true;
+    if (!d._keys) { d._keys = true; for (const t of ['keydown', 'keypress', 'keyup']) d.addEventListener(t, e => { if (t === 'keydown') d._fresh = false; else if (d._fresh) { e.preventDefault(); e.stopPropagation(); } }, true); }
     const done = v => { d.close(); y.onclick = n.onclick = d.oncancel = null; res(v); };
     y.onclick = () => done(true); n.onclick = () => done(false); d.oncancel = e => { e.preventDefault(); done(false); };
-    d.showModal(); n.focus();
+    d.showModal(); (no ? n : y).focus();
   });
 }
+function paras(t) { return String(t ?? '').split(/\n\s*\n/).map(p => `<p>${esc(p.trim()).replace(/\n/g, '<br>')}</p>`).join(''); }
 // which load the drives in the decks show, read from their names: amber when they're not all one load
 function driveSummary() {
   const el = $('drvSum'), d = S.drives;

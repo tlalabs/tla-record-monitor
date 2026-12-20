@@ -212,7 +212,9 @@ as a .json. Profiles and exports include device passwords (never the PIN), so lo
 `config.json`.
 
 **PIN** (off by default). With a PIN set, the Settings page and the Format button ask for it; Record,
-Stop, Name clips and the monitor never do. An unlock lasts 12 hours on that browser, **Lock** ends it
+Name clips and the monitor never do, and Stop only if you turn on **PIN for Stop** (Settings →
+Advanced): then stopping a device that's recording needs the PIN too (a Stop on a device that isn't
+recording, and closing the EDL log, never do). An unlock lasts 12 hours on that browser, **Lock** ends it
 early, and five wrong tries lock that screen out for a minute. The pages are plain HTTP, so the PIN keeps
 the crew out of Settings rather than stopping someone determined. **Forgotten PIN:** stop the server,
 delete the `"pin"` line from `config.json`, start it again.
@@ -277,7 +279,11 @@ Select devices with the checkboxes, or with All, None and one button for each gr
 | Format | each mounted drive (USB and card slots), exFAT or HFS+, named from the drive name template | quick format of the SSD (no name) | no |
 | Codec | sets the recording codec (not while recording), then reads it back | no | no |
 
-- **Stop** always asks for confirmation.
+- **Stop** and **Stop + EDL** always ask first, in the page: what stops, whether the EDL closes, and
+  what keeps recording (in green). While the show is armed and a selected device is recording, the
+  Stop button in the question is greyed out for a second, so a double click can't stop the show.
+- Every question on the pages is shown in the page itself, not as a browser pop-up: the status behind
+  it keeps updating while it's open, **Enter never answers it** (it starts on Cancel), and Esc cancels.
 - Clip names apply to the **next** clip recorded, not one already rolling.
 - The **Clip name** column shows the record prefix each HyperDeck reports, read from the deck. If it
   isn't what the monitor last sent (changed on the deck's front panel, or a spare deck put on that

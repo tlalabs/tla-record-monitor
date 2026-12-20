@@ -135,6 +135,18 @@
     .grid { grid-template-columns: repeat(2, 1fr); } .tc { font-size: 21px; } .name { font-size: 15px; }
     .tile { min-height: 0; padding: 10px; gap: 6px; } .row > span:last-child { display: none; } .rem { white-space: nowrap; font-size: 14px; }
   }
+  /* the in-page question (review 5.9) */
+  dialog#dAsk { background: var(--panel); color: var(--text); border: 1px solid #333a45; border-radius: 12px; padding: 0; width: min(500px, calc(100vw - 32px)); }
+  dialog#dAsk::backdrop { background: rgba(0,0,0,.7); }
+  #dAsk h3 { margin: 0; padding: 16px 18px; font: 800 14px var(--sans); letter-spacing: .1em; text-transform: uppercase; border-bottom: 1px solid var(--line); }
+  #dAsk h3.warn { color: var(--warn); }
+  #dAsk .dbody { padding: 14px 18px; display: grid; gap: 10px; font-size: 14px; line-height: 1.45; }
+  #dAsk .dbody p { margin: 0; }
+  #dAsk .dfoot { display: flex; gap: 10px; justify-content: flex-end; padding: 12px 18px; border-top: 1px solid var(--line); }
+  #dAsk button { font: 700 13px var(--sans); letter-spacing: .06em; padding: 9px 16px; border-radius: 6px; border: 1px solid #333a45; background: var(--panel-2); color: var(--text); cursor: pointer; }
+  #dAsk button.primary { background: #2c5aa0; border-color: #2c5aa0; color: #fff; }
+  #dAsk button.warn { background: var(--warn); border-color: var(--warn); color: var(--alarm-ink); }
+  #dAsk button:disabled { opacity: .45; cursor: default; }
 </style>
 </head>
 <body>
@@ -152,6 +164,11 @@
 </header>
 <div id="banner" class="idle">CONNECTING…</div>
 <main id="main"></main>
+<dialog id="dAsk">
+  <h3 id="askTitle"></h3>
+  <div class="dbody" id="askBody"></div>
+  <div class="dfoot"><button id="askNo">Cancel</button><button id="askYes">OK</button></div>
+</dialog>
 <div id="lost"><div><b>MONITOR LINK LOST</b><span>No data from the monitor server — status shown may be stale.</span></div></div>
 
 <script>
@@ -310,17 +327,38 @@ setInterval(() => {
   $('clock').textContent = new Date().toLocaleTimeString([], { hour12: false });
 }, 250);
 
-$('arm').onclick = () => {
+const KIND_CLASS = { danger: 'warn', plain: '' };
+// the in-page question (review 5.9): a promise, true for the go button. Live updates keep running behind it,
+// Enter doesn't answer it (the focus starts on Cancel), Esc is Cancel. text: plain text (a blank line starts a
+// new paragraph); no: '' leaves only the go button.
+function ask({ title, html, text, yes = 'OK', no = 'Cancel', kind = '', wait = 0 }) {
+  if (html == null) html = String(text ?? '').split(/\n\s*\n/).map(p => `<p>${esc(p.trim()).replace(/\n/g, '<br>')}</p>`).join('');
+  return new Promise(res => {
+    const d = $('dAsk'), y = $('askYes'), n = $('askNo');
+    $('askTitle').textContent = title; $('askTitle').className = kind === 'danger' ? 'warn' : '';
+    $('askBody').innerHTML = html; y.textContent = yes; n.textContent = no || ''; n.hidden = !no;
+    y.className = KIND_CLASS[kind] ?? 'primary';
+    clearTimeout(d._t); y.disabled = wait > 0; if (wait > 0) d._t = setTimeout(() => { y.disabled = false; }, wait);
+    // a key already down when the question opened (the Enter that saved a field) can't answer it: only a key
+    // pressed while it's open counts
+    d._fresh = true;
+    if (!d._keys) { d._keys = true; for (const t of ['keydown', 'keypress', 'keyup']) d.addEventListener(t, e => { if (t === 'keydown') d._fresh = false; else if (d._fresh) { e.preventDefault(); e.stopPropagation(); } }, true); }
+    const done = v => { d.close(); y.onclick = n.onclick = d.oncancel = null; res(v); };
+    y.onclick = () => done(true); n.onclick = () => done(false); d.oncancel = e => { e.preventDefault(); done(false); };
+    d.showModal(); (no ? n : y).focus();
+  });
+}
+$('arm').onclick = async () => {
   if (!state) return;
   const next = !state.armed;
-  if (!next && !confirm('Disarm? Devices that stop recording will no longer raise an alarm.')) return;
+  if (!next && !(await ask({ title: 'Disarm', kind: 'danger', yes: 'Disarm', text: 'Disarm? Devices that stop recording will no longer raise an alarm.' }))) return;
   fetch('/api/arm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ armed: next }) });
 };
-$('main').onclick = e => {
+$('main').onclick = async e => {
   const btn = e.target.closest('[data-bypass]'); if (!btn) return;
   const on = btn.dataset.on === '1', id = btn.dataset.bypass;
   const name = state?.devices.find(d => d.id === id)?.name || id;
-  if (on && !confirm(`Bypass ${name}? It will be ignored by all alarms until restored.`)) return;
+  if (on && !(await ask({ title: 'Bypass', kind: 'danger', yes: 'Bypass', text: `Bypass ${name}? It will be ignored by all alarms until restored.` }))) return;
   fetch('/api/bypass', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, bypass: on }) });
 };
 const setSound = v => { soundOn = v; $('sound').textContent = v ? 'Sound on' : 'Sound off'; $('sound').classList.toggle('on', v); try { localStorage.setItem('rm-sound', v ? '1' : '0'); } catch {} };

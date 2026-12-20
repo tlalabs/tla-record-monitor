@@ -670,6 +670,27 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > isn't named for a load). The address, model and drive are in its tooltip and in Settings; offline,
 > the line still shows the address and the error. The source label is a size up and brighter.
 > Tested in Chromium against the mocks (named clips, the tooltip) and in the demo.
+>
+> **5.9 (done): no more browser pop-ups.** Every `confirm()` and `alert()` on the three pages (16 of
+> them: Stop, Stop + EDL, Disarm, Bypass, the codec change, Format's last check, the EDL buttons, renames,
+> and in Settings the PIN, profiles, import, export and Discard) is now an in-page question (`ask()`)
+> in the pages' own style. The status behind it keeps updating while it's open, so a Stop is confirmed
+> against the live picture; Enter never answers it (the focus starts on Cancel, and a key already down
+> when it opened, such as the Enter that saved a name, doesn't count); Esc is Cancel. Format's last
+> check sits on top of the Format dialog, red, with Erase held off for a second.
+>
+> **2.3 (done): Stop is harder to hit by accident.** Stop and Stop + EDL ask in the page, listing what
+> stops, whether the EDL closes, and what keeps recording (in green). While the show is armed and a
+> selected device is recording, the Stop button in that question is greyed out for a second, so a
+> double click or a quick Enter can't stop a show. New in Settings → Advanced: **PIN for Stop** (off by
+> default). With it on and a PIN set, stopping a device that is recording needs the PIN, as Format does
+> (the Control page asks for it; `/api/cmd` answers `401 { pin: true }` without an unlocked session, and
+> the refusal goes in the log). Record never asks, nor does a Stop on a device that isn't recording, nor
+> closing the EDL log.
+> Tested against the mocks on Node 18.15 in Chromium: a new suite (21 checks: the Stop question, Enter,
+> the held button, live updates behind it, disarmed, PIN for Stop through the API and the page, Disarm on
+> the monitor page, Discard and a profile question in Settings, no native pop-up anywhere), and the
+> suites that answered the old pop-ups (Format, Settings, the monitor page, renames, Stop + EDL wording).
 
 ---
 

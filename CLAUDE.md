@@ -72,7 +72,9 @@ deck keep only 10 characters of the names it formats (read-back test; `MOCKCUT 0
 `deck 1 drop` + Enter takes mock deck 1 off the network (it keeps recording) until `deck 1 up`; a test
 script sends `MOCKDROP 8000` to the deck's port instead (back after 8 s). That's the line TC dropout test
 (and the ISO one: `MOCKDROP 8000 STOP` also stops it recording while it's gone). `MOCKTC 12:00:00:00` to a
-deck's port jumps its timecode there (the timecode check). Each mock HyperDeck records `QuickTimeProResHQ`
+deck's port jumps its timecode there (the timecode check); `MOCKNUDGE 7` shifts it 7 frames (the spread),
+`MOCKDF 1` makes it report drop frame (`;`, `MOCKDF 0` back), and `MOCKSYNC` sets every deck and the
+TASCAM to that deck's timecode. The mock TASCAM's timecode is record run like a deck's (from rec-ready). Each mock HyperDeck records `QuickTimeProResHQ`
 and answers `configuration`; it takes `configuration: file format: …` for the protocol's every-model
 codecs (`150 invalid state` while recording, `151 invalid codec` for H.265, DNxHR or anything else).
 `MOCKCODEC QuickTimeProResLT` to its port changes it as the front panel would (the codec check), and
@@ -213,11 +215,18 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     with no single most every deck gets `CODECS DIFFER`. Offline decks aren't flagged.
     `warnings.codecCheck`. Also run straight after a codec command. A snapshot's `lead` is the issue
     that set its level (the banner shows it, not `issues[0]`).
-  - `tcCheck` (item 6): every second, each recording HyperDeck against the line TC deck; more than
-    `TC_CHECK_FRAMES` (10) apart twice running sets `_tcOff` (tile issue `TC +5 s 12 fr vs HD 01`,
-    `tcCheck.info()` for the Control page, `-- TC CHECK` lines while logging). `warnings.tcCheck`.
-    Three outcomes a second per deck: match, out, or unchecked (check off, no line TC deck, either deck
-    not recording or reporting, frame modes differ). Only a real match within the margin says
+  - `tcCheck` (item 6, reworked in review 1.2–1.6): every second, each recording HyperDeck and the
+    TASCAM (not REAPER, not bypassed decks) against a reference; more than `TC_CHECK_FRAMES` (10) apart
+    twice running sets `_tcOff` (tile issue `TC +5 s 12 fr vs HD 01` / `vs others` / `vs the other 3`,
+    `tcCheck.info()` for the Control page's `#tcSum` line and `#tcWarn` box, `-- TC CHECK` lines while
+    logging). `warnings.tcCheck`. The reference: the line TC deck when chosen and live; with none
+    chosen, the majority (`cluster()`: the largest group within 10 frames, more than half of the
+    decks), else every deck `differ` (`TC DECKS DIFFER`); a line TC deck that is the odd one out
+    against a majority of at least 2 others is flagged itself (`oddref`), the others compared with the
+    majority. `stdMode` is the decks' majority frame mode (`;` = drop frame); a deck in the other mode
+    gets `_tcMode` (`TC DROP FRAME (HD 01 is non-drop)`). `spread` / `maxSpread` (frames, among the
+    decks that agree) for the Control page. Per deck a second: match, out, or unchecked (check off,
+    no reference, not recording or reporting, frame modes differ). Only a real match within the margin says
     "matches"; an out deck that can't be compared any more goes through `park()` (tile cleared, a line
     saying why, the last offset kept in `last` with the time it was last compared), and
     `summary(when)` writes the out and not-checked decks at the start and Stop of a log (review 1.1).

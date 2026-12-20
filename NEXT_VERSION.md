@@ -573,6 +573,33 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > drive") and asking about bypasses at "New day" (4.3).
 > Tested in Chromium against the mocks: each state with one bypassed deck, three by name, none, and a
 > phone-width page.
+>
+> **1.2–1.6 (done): a smarter timecode check.**
+> - **1.2, no line TC deck chosen:** the check used to do nothing. Now the decks are checked against
+>   each other: more than half within 10 frames of each other are taken as right, and a deck away
+>   from them shows `TC +30 s vs others`. With no majority (two decks apart, or three all different),
+>   every deck shows **TC DECKS DIFFER**, logged once.
+> - **1.3, the line TC deck is the one that's wrong:** with at least 2 other decks agreeing among
+>   themselves (more than half) and the line TC deck away from them, the line TC deck is flagged
+>   (`TC −30 min vs the other 3`), not all the others, and the Control page says the line TC deck is
+>   the one that disagrees. The others are compared with each other meanwhile.
+> - **1.4, the TASCAM:** its timecode is checked like a HyperDeck's. REAPER isn't (its position isn't
+>   timecode); the Control page says so.
+> - **1.5, drop frame:** a HyperDeck reporting drop frame (`;`) while most decks are non-drop (or the
+>   other way round) shows `TC DROP FRAME (HD 01 is non-drop)`, logged on change. It was only
+>   left unchecked before.
+> - **1.6, the spread:** the Devices heading on the Control page reads *TC check: 3 decks agree with
+>   HD 01 (line TC) · spread 2 fr (most 4 fr while recording)*, amber when something's out. On a
+>   real show this says how close to the 10-frame margin the decks run.
+> - Bypassed decks are left out of the check.
+> - Mocks: the mock TASCAM reports record-run timecode, `MOCKSYNC` (every deck to one deck's
+>   timecode), `MOCKDF 1|0` (drop frame), `MOCKNUDGE <frames>`.
+> Tested against the mocks on Node 18.15: a new suite (24 checks: majority, no majority, three decks
+> two-against-one, the odd line TC deck, the TASCAM out, drop frame, spread, bypassed deck left out,
+> REAPER note), the timecode suites from item 6 (one case now expects TC DECKS DIFFER where it used
+> to stay quiet), the EDL, log and Control page suites, and demo mode (17 decks agree).
+> Still to check on the show PC: the TASCAM against the decks on one generator, a deck in drop frame,
+> the spread on a real show, in `REAL_KIT_CHECKS.md`.
 
 ---
 

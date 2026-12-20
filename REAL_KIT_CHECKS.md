@@ -175,6 +175,20 @@ decks recording, the switcher cutting, logging started.
       the NOT RECORDING cut comes in as a gap named `CAM 2 - HD 02 NOT RECORDING` (or however the
       camera is named).
 
+More of the timecode check (review 1.2–1.6), same setup, all decks and the TASCAM recording:
+
+- [ ] The Devices heading on the Control page reads *TC check: N decks agree with HD 01 (line TC)*.
+      Note the spread it shows after a few minutes: ________ and the most while recording: ________
+      (under 10 frames is fine; close to 10 means the margin is too tight for this kit).
+- [ ] The TASCAM's tile shows no **TC … vs HD 01** while it's fed the same generator. If it does,
+      note how far out: ________ (the DA-6400 may read a frame or two behind).
+- [ ] Set **Line TC from** to none. The heading says *against the majority*, and no tile is flagged.
+- [ ] With line TC from HD 01 again, pull the timecode cable into HD 01 only (if your loop lets the
+      others still get timecode). HD 01 is flagged (**TC … vs the other N**), not the other decks, and
+      the Control page says the line TC deck is the one that disagrees. Plug it back in.
+- [ ] If a deck can be set to drop frame between shows: set one, record. Its tile shows
+      **TC DROP FRAME**. Set it back.
+
 ## 8. TSL switcher: Carbonite, Ultrix (item 4)
 
 - [ ] Settings → Switcher → TSL. Test says tally is arriving (if not: Windows Firewall, and the

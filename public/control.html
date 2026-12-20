@@ -174,7 +174,7 @@
 
 <main>
   <section>
-    <h2>Devices <span class="drv" id="drvSum" hidden></span></h2>
+    <h2>Devices <span class="drv" id="drvSum" hidden></span> <span class="drv" id="tcSum" hidden></span></h2>
     <div class="bar">
       <button class="small" data-sel="all">All</button>
       <span id="grpBtns"></span>
@@ -827,9 +827,19 @@ function renderEdl() {
   const lw = e.line && e.line.warn;
   $('edlLine').hidden = !lw;
   if (lw) $('edlLine').innerHTML = `<b>${e.line.state === 'waiting' ? (e.line.what === 'decks' ? 'WAITING FOR DECKS' : 'WAITING FOR LINE TC') : 'LINE TC: ' + esc(e.line.deck) + ' NOT REPORTING'}</b> — ${esc(lw)}`;
-  const tw = (S.tcCheck && S.tcCheck.off) || [];
-  $('tcWarn').hidden = !tw.length;
-  if (tw.length) $('tcWarn').innerHTML = `<b>TIMECODE CHECK</b> — ${tw.map(o => `${esc(o.name)} is ${esc(o.text)} ${esc(S.tcCheck.ref)} (reads ${esc(o.tc)} where ${esc(S.tcCheck.ref)} reads ${esc(o.refTc)})`).join('; ')}. Check ${tw.length > 1 ? 'their' : 'its'} timecode feed: ${tw.length > 1 ? 'their' : 'its'} clips won't line up with the other decks by timecode in the edit.`;
+  const tc = S.tcCheck || {}, tw = tc.off || [], td = tc.differ || [], tm = tc.modes || [];
+  const tcParts = [
+    ...tw.map(o => { const lineDeck = !o.line && / \(line TC\)$/.test(o.ref) ? o.ref.replace(/ \(line TC\)$/, '') : '';
+      return `${esc(o.name)}${o.line ? ' (line TC)' : ''} is ${esc(o.text)} ${esc(lineDeck || o.ref)} (reads ${esc(o.tc)} where ${lineDeck ? esc(lineDeck) + ' reads' : 'they read'} ${esc(o.refTc)})`; }),
+    ...(td.length ? [`the decks disagree and no majority does (${td.map(o => `${esc(o.name)} ${esc(o.tc)}`).join(', ')}): choose the line TC deck`] : []),
+    ...tm.map(o => `${esc(o.name)} is in another frame mode (${esc(o.text)})`)];
+  $('tcWarn').hidden = !tcParts.length;
+  if (tcParts.length) $('tcWarn').innerHTML = `<b>TIMECODE CHECK</b> — ${tcParts.join('; ')}. ${tw.some(o => o.line) ? 'The line TC deck is the one that disagrees with the others: check it. ' : ''}Check ${tcParts.length > 1 ? 'their' : 'its'} timecode feed: ${tcParts.length > 1 ? 'their' : 'its'} clips won't line up with the other decks by timecode in the edit.`;
+  // one line on what the timecode check is doing (review 1.2)
+  const ts = $('tcSum');
+  ts.hidden = !tc.line; ts.textContent = tc.line ? 'TC check: ' + tc.line : '';
+  ts.classList.toggle('mixed', !!tcParts.length);
+  ts.title = `Recording HyperDecks${S.devices.some(d => d.type === 'tascam') ? ' and the TASCAM' : ''}, compared every second; more than ${tc.margin} frames apart twice running is a warning. Spread: the largest difference between the decks that agree.${tc.note ? ' ' + tc.note + '.' : ''}`;
   const iso = e.iso || [];
   $('edlIso').hidden = !iso.length;
   if (iso.length) $('edlIso').innerHTML = `<b>ISO TC COUNTED ON: ${esc(iso.join(', '))} NOT REPORTING</b> — ${iso.length > 1 ? 'they were' : 'it was'} recording when ${iso.length > 1 ? 'they' : 'it'} dropped off, so cuts to ${iso.length > 1 ? 'them' : 'it'} are logged with the timecode counted on from the last reading (amber, with a *). The .txt says whether it matched when ${iso.length > 1 ? "they're" : "it's"} back.`;

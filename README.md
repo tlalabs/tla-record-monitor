@@ -467,16 +467,27 @@ counted timecode in amber with a `*`; a gap shows `HD 07 NOT RECORDING` in amber
 isn't rolling, the log flags that too.
 
 **Timecode check.** The decks are fed one timecode (a generator looped through them), so each
-recording HyperDeck should read what the line TC deck reads. If one is more than 10 frames out (a
-loop cable pulled, a deck on internal timecode), its tile turns amber with `TC +5 s 12 fr vs HD 01`,
-the Control page shows **TIMECODE CHECK** with both timecodes, and the .txt gets a `-- TC CHECK` line.
+recording HyperDeck, and the TASCAM, should read what the line TC deck reads. If one is more than 10
+frames out (a loop cable pulled, a deck on internal timecode), its tile turns amber with
+`TC +5 s 12 fr vs HD 01`, the Control page shows **TIMECODE CHECK** with both timecodes, and the .txt
+gets a `-- TC CHECK` line. With no line TC deck chosen, the decks are checked against each other: the
+ones that agree (more than half) are right, and any deck away from them shows `TC … vs others`; if
+there's no majority, every deck shows **TC DECKS DIFFER**. If the line TC deck itself is the odd one
+out (it reads 30 minutes off while three others agree), it's the one flagged (`TC −30 min vs the other
+3`) and the Control page says the line TC deck is the one that disagrees (check its feed, or choose
+another line TC deck). A deck set to drop frame while the
+others are non-drop (or the other way round) shows **TC DROP FRAME (HD 01 is non-drop)**: fix it in
+the deck's timecode setup. The Devices heading on the Control page shows the check in one line:
+*TC check: 3 decks agree with HD 01 (line TC) · spread 2 fr (most 4 fr while recording)*. The spread
+is how far apart the agreeing decks read, which tells you how close to the 10-frame margin your real
+decks run. REAPER isn't checked (its position isn't timecode), and bypassed decks are left out.
 The .txt says a deck "matches" only after it was compared and found within 10 frames. If a deck that
 was out can no longer be compared (it or the line TC deck stops or drops off, or the check is switched
 off), the warning clears and the line says why and that it hasn't been checked since, with how far out
 it was when last compared; the start and Stop of a log list any such deck again.
 Its cuts still use its own timecode, so the EDL conforms; what goes wrong is lining its clips up with
-the other decks by timecode in the edit. Fix the timecode feed. It needs a line TC deck chosen on the
-Control page, and can be switched off in Settings → Alarms → **Timecode check**.
+the other decks by timecode in the edit. Fix the timecode feed. It can be switched off in Settings →
+Alarms → **Timecode check**.
 
 **Codec check.** Each HyperDeck's recording codec is read when it connects and every couple of
 seconds after (so a change on the deck's front panel shows), and shown on its tile and in the Control

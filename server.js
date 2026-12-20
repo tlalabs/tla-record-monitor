@@ -700,7 +700,9 @@ class Device {
     }
     if (s.tcStale) { issues.push('TC NOT ADVANCING'); bump('warn'); }
     s.tcOff = s.online && this._tcOff ? this._tcOff : null; // the timecode check (item 6)
-    if (s.tcOff) { issues.push(`TC ${s.tcOff.short} vs ${s.tcOff.ref}`); bump('warn'); }
+    if (s.tcOff) { issues.push(s.tcOff.differ ? 'TC DECKS DIFFER' : `TC ${s.tcOff.short} vs ${s.tcOff.label}`); bump('warn'); }
+    s.tcMode = s.online && this._tcMode ? this._tcMode : null; // another frame mode from the other decks (review 1.5)
+    if (s.tcMode) { issues.push(`TC ${s.tcMode.df ? 'DROP FRAME' : 'NON-DROP'} (${s.tcMode.vs})`); bump('warn'); }
     if (this.c.type === 'hyperdeck') {
       s.codecLabel = codecLabel(s.codec);
       s.codecOff = s.online && this._codecOff ? this._codecOff : null; // the codec check: not what most decks record
@@ -2298,73 +2300,175 @@ const edl = {
 };
 setInterval(() => edl.flushAll(), 3000);
 setInterval(() => { if (edl.active) edl.persist(); }, 2000); // when the monitor was last known to be running, for a restart
-// ---------- timecode check (item 6) ----------
-// The decks are fed the same timecode (a generator looped through them), so every HyperDeck that's
-// recording should read what the line TC deck reads. More than TC_CHECK_FRAMES apart, twice running,
-// is a warning: on the deck's tile, on the Control page, and as a -- TC CHECK line in the EDL log.
+// ---------- timecode check (item 6; review 1.2 to 1.6) ----------
+// The decks are fed the same timecode (a generator looped through them), so every deck that's recording
+// should read the same. Compared every second: the recording HyperDecks, and the TASCAM when it reports
+// timecode (REAPER's position isn't timecode, so it's left out). Against the line TC deck when one is
+// chosen; with none, against the majority (most of the decks within the margin of each other). If most
+// of the others agree with each other but not with the line TC deck, the line TC deck is the odd one out
+// and is flagged instead of all the others. More than TC_CHECK_FRAMES apart, twice running, is a warning
+// on the deck's tile, on the Control page, and as a -- TC CHECK line in the EDL log. A deck in another
+// frame mode (drop / non-drop) from the others is flagged for that and not compared.
 // A broken timecode loop or a deck on internal timecode shows up here before it shows up in the edit.
 const TC_CHECK_FRAMES = 10;
 const offText = fr => { const a = Math.abs(fr), s = Math.floor(a / NOM), f = a % NOM; return s >= 60 ? framesToTc(a, false) : `${s ? s + ' s ' : ''}${f} fr`; };
+const rawDf = tc => String(tc || '').includes(';'); // the deck's own frame mode, as it reports it
 const tcCheck = {
   pending: {}, // deck id → frames off at the last check (out once it's off twice running)
   last: {},    // deck id → { name, text, ref, at }: out when last compared (at), not compared since
+  modeSaid: {}, // deck id → the frame-mode warning last logged
+  state: { mode: 'off', text: '', agree: 0, compared: 0, spread: null, maxSpread: null, maxAt: 0, quietSince: 0 },
   // Each deck gets one of three outcomes every second: compared and within the margin (match), compared
-  // and out (out), or not compared (unchecked: the check is off, no line TC deck, it or the line TC deck
-  // isn't recording or reporting, or their frame modes differ). Only a real match says "matches".
+  // and out (out), or not compared (unchecked: the check is off, nothing to compare with, it isn't
+  // recording or reporting, or it's in another frame mode). Only a real match says "matches".
   run(now = Date.now()) {
-    const ref = runtime.edlRef ? devices.find(d => d.c.id === runtime.edlRef) : null;
+    const chosen = runtime.edlRef ? devices.find(d => d.c.id === runtime.edlRef) : null;
+    const kinds = d => d.c.type === 'hyperdeck' || d.c.type === 'tascam';
     const live = d => d.s.online && d._tcFresh && d.s.recording && d._tc;
     const idle = d => !d.s.online || !d._tcFresh ? "isn't reporting" : !d.s.recording ? 'stopped recording' : 'has no timecode';
-    // why nothing is compared at all, or '' when the check can run
-    const off = W.tcCheck === false ? 'The timecode check was switched off in Settings'
-      : !ref ? (runtime.edlRef ? 'The line TC deck was removed, so the timecode check is off' : 'No line TC deck is chosen, so the timecode check is off')
-      : !live(ref) ? `${ref.c.name} (line TC) ${idle(ref)}, so the timecode check is off until it records again` : '';
-    for (const d of devices) {
-      if (d === ref || d.c.type !== 'hyperdeck') continue;
+    const checked = devices.filter(kinds);
+    const L = checked.filter(d => live(d));
+    const voters = L.filter(d => !runtime.bypass[d.c.id]);
+    // frame modes (review 1.5): the HyperDecks' own (the TASCAM doesn't say), the one most of them use
+    const modeOf = d => d.c.type === 'hyperdeck' ? rawDf(d._tc) : null;
+    const nDf = voters.filter(d => modeOf(d) === true).length, nNd = voters.filter(d => modeOf(d) === false).length;
+    const refLive = chosen && live(chosen);
+    const stdMode = nDf > nNd ? true : nNd > nDf ? false : refLive && modeOf(chosen) != null ? modeOf(chosen) : null;
+    const modeOk = d => modeOf(d) == null || stdMode == null || modeOf(d) === stdMode;
+    const M = TC_CHECK_FRAMES, df = stdMode != null ? stdMode : isDf(L[0] && L[0]._tc), DAY = dayFrames(df);
+    const wrap = x => ((x % DAY) + DAY + DAY / 2) % DAY - DAY / 2;
+    const fr = d => tcToFrames(d.tcAt(now), df);
+    const cluster = list => { // the biggest group within the margin of one deck (its centre)
+      let best = null;
+      for (const c of list) {
+        const m = list.filter(d => Math.abs(wrap(fr(d) - fr(c))) <= M);
+        const sp = m.length ? Math.max(...m.map(d => wrap(fr(d) - fr(c)))) - Math.min(...m.map(d => wrap(fr(d) - fr(c)))) : 0;
+        if (!best || m.length > best.m.length || (m.length === best.m.length && sp < best.sp)) best = { c, m, sp };
+      }
+      return best;
+    };
+    const cmp = voters.filter(modeOk); // compared with each other
+    // the reference: { deck, label (for the tile), text (for sentences) } or why there's none
+    let ref = null, off = '', oddRef = null, noMajority = false;
+    if (W.tcCheck === false) off = 'The timecode check was switched off in Settings';
+    else if (chosen && !refLive) off = `${chosen.c.name} (line TC) ${idle(chosen)}, so the timecode check is off until it records again`;
+    else if (chosen && !modeOk(chosen)) {
+      const b = cluster(cmp);
+      if (b && b.m.length >= 2) { ref = { deck: b.c, label: 'others', text: 'the other decks', many: b.m.length }; }
+      else off = `${chosen.c.name} (line TC) is in another frame mode from the other decks, so they can't be compared with it`;
+    } else if (chosen) {
+      const others = cmp.filter(d => d !== chosen);
+      const b = others.length >= 2 ? cluster(others) : null;
+      if (b && b.m.length > others.length / 2 && Math.abs(wrap(fr(chosen) - fr(b.c))) > M) { // review 1.3: the line TC deck is the odd one out
+        oddRef = { deck: chosen, n: b.m.length, center: b.c };
+        ref = { deck: b.c, label: 'others', text: 'the other decks', many: b.m.length };
+      } else ref = { deck: chosen, label: chosen.c.name, text: `${chosen.c.name} (line TC)` };
+    } else if (cmp.length < 2) off = cmp.length ? `Only ${cmp[0].c.name} is recording, so there's nothing to compare its timecode with` : '';
+    else { // review 1.2: no line TC deck chosen: the majority
+      const b = cluster(cmp);
+      if (b.m.length > cmp.length / 2) ref = { deck: b.c, label: 'others', text: 'the other decks', many: b.m.length };
+      else noMajority = true;
+    }
+    // frame mode flags
+    for (const d of checked) {
+      try {
+        const bad = W.tcCheck !== false && live(d) && !modeOk(d);
+        const others = stdMode ? 'drop frame' : 'non-drop';
+        d._tcMode = bad ? { df: modeOf(d), vs: chosen && refLive && modeOk(chosen) && d !== chosen ? `${chosen.c.name} is ${others}` : `the others are ${others}` } : null;
+        const say = bad ? `${d.c.name} is recording ${modeOf(d) ? 'drop-frame' : 'non-drop'} timecode (${d._tc}); ${d._tcMode.vs}. Check its timecode settings: a deck in another frame mode can't be compared, and its clips won't line up by timecode in the edit.` : '';
+        if (say !== (this.modeSaid[d.c.id] || '')) {
+          if (say) this.note(say, now);
+          else if (this.modeSaid[d.c.id] && live(d)) this.note(`${d.c.name} is in the same frame mode as the other decks again (${modeOf(d) ? 'drop frame' : 'non-drop'}).`, now);
+          this.modeSaid[d.c.id] = say;
+        }
+      } catch (e) { log(`timecode check: ${d.c.name}: ${e.message}`); }
+    }
+    // the spread among the decks that agree (review 1.6), and the most seen while they record
+    const st = this.state, base = ref ? ref.deck : null;
+    const agreeing = base ? cmp.filter(d => Math.abs(wrap(fr(d) - fr(base))) <= M) : [];
+    st.spread = agreeing.length >= 2 ? Math.max(...agreeing.map(fr)) - Math.min(...agreeing.map(fr)) : null;
+    if (agreeing.length >= 2) {
+      st.quietSince = 0;
+      if (st.maxSpread == null || st.spread > st.maxSpread) { st.maxSpread = st.spread; st.maxAt = now; }
+    } else if (!L.length) { if (!st.quietSince) st.quietSince = now; else if (now - st.quietSince > 5000) { st.maxSpread = null; st.maxAt = 0; } }
+    st.compared = cmp.length;
+    st.agree = agreeing.length - (ref && ref.deck === chosen ? 1 : 0); // with a line TC deck: the others that agree with it
+    st.mode = W.tcCheck === false ? 'off' : off ? 'waiting' : noMajority ? 'nomajority' : !ref ? 'waiting' : oddRef ? 'oddref' : chosen ? 'ref' : 'majority';
+    st.text = off; st.ref = ref ? ref.text : ''; st.refName = chosen ? chosen.c.name : '';
+    st.oddRef = oddRef ? oddRef.deck.c.name : '';
+
+    for (const d of checked) {
       try {
         let was = d._tcOff;
-        if (was && ref && was.ref !== ref.c.name) { // the line TC deck changed: start again against the new one
-          this.park(d, was, now, `The line TC deck is now ${ref.c.name}, so ${d.c.name} is compared with it from now on`); was = null;
+        if (chosen && d === chosen && !oddRef && modeOk(chosen)) { // the line TC deck itself, when it's the reference
+          delete this.pending[d.c.id];
+          if (was && was.line) { // it was the odd one out
+            if (!live(d)) this.park(d, was, now, `${d.c.name} (line TC) ${idle(d)}`, true);
+            else if (ref && ref.deck === chosen) { d._tcOff = null; this.note(`${d.c.name} (line TC) matches the other decks again; they're compared with it again.`, now); }
+            else d._tcOff = null;
+          } else if (was) d._tcOff = null;
+          continue;
         }
-        let result = 'unchecked', diff = 0, why = off, own = false;
+        let result = 'unchecked', diff = 0, why = off, own = false, label = ref ? ref.label : '', text2 = ref ? ref.text : '', vsTc = '';
         if (!why && !live(d)) { why = `${d.c.name} ${idle(d)}`; own = true; }
-        if (!why && isDf(d._tc) !== isDf(ref._tc)) why = `${d.c.name} and ${ref.c.name} are now in different frame modes (drop and non-drop), so they can't be compared`;
-        if (!why) {
-          const df = isDf(d._tc), DAY = dayFrames(df);
-          diff = ((tcToFrames(d.tcAt(now), df) - tcToFrames(ref.tcAt(now), df)) % DAY + DAY + DAY / 2) % DAY - DAY / 2;
-          result = Math.abs(diff) > TC_CHECK_FRAMES ? 'out' : 'match';
-        }
-        if (result !== 'out') delete this.pending[d.c.id];
+        if (!why && !modeOk(d)) { why = `${d.c.name} is in another frame mode`; own = true; }
+        if (!why && noMajority) {
+          result = 'differ';
+        } else if (!why && ref) {
+          if (oddRef && d === oddRef.deck) { label = `the other ${oddRef.n}`; text2 = `the other ${oddRef.n} decks, which agree with each other`; }
+          diff = d === ref.deck ? 0 : wrap(fr(d) - fr(ref.deck));
+          vsTc = ref.deck.tcAt(now);
+          result = Math.abs(diff) > M ? 'out' : 'match';
+        } else if (!why) why = 'Nothing to compare with';
+        if (result === 'match' || result === 'unchecked') delete this.pending[d.c.id];
         if (result === 'unchecked') { if (was) this.park(d, was, now, why, own); continue; }
         if (result === 'match') {
           const gone = this.last[d.c.id]; delete this.last[d.c.id];
-          if (was) { d._tcOff = null; this.note(`${d.c.name}'s timecode matches ${ref.c.name} (line TC) again.`, now); }
-          else if (gone) this.note(`${d.c.name}'s timecode matches ${ref.c.name} (line TC) now: it was ${gone.text} ${gone.ref} when last compared, at ${hms(gone.at)}.`, now);
+          if (was && was.label !== label) d._tcOff = null; // the reference changed (the line TC deck is the odd one out): the note on that says it
+          else if (was) { d._tcOff = null; this.note(`${d.c.name}'s timecode matches ${text2} again.`, now); }
+          else if (gone) this.note(`${d.c.name}'s timecode matches ${text2} now: it was ${gone.text} ${gone.ref.replace(/ \(line TC\)$/, '')} when last compared, at ${hms(gone.at)}.`, now);
           continue;
         }
-        if (!was && this.pending[d.c.id] == null) { this.pending[d.c.id] = diff; continue; } // once could be a late reading
+        const key = result === 'differ' ? 'differ' : diff;
+        if (!was && this.pending[d.c.id] == null) { this.pending[d.c.id] = key; continue; } // once could be a late reading
         delete this.pending[d.c.id]; delete this.last[d.c.id];
+        if (result === 'differ') {
+          const moved = !was || !was.differ;
+          d._tcOff = { differ: true, frames: 0, short: 'DECKS DIFFER', text: 'not agreeing with', ref: 'the other decks', label: 'no majority', tc: d.tcAt(now), refTc: '', since: was ? was.since : now, at: now };
+          if (moved && !this._differSaid) {
+            this._differSaid = now;
+            this.note(`The recording decks' timecodes don't agree, and no majority of them does: ${cmp.map(x => `${x.c.name} reads ${x.tcAt(now)}`).join(', ')}. With no line TC deck chosen there's no telling which is right: check their timecode feeds, or choose the line TC deck on the Control page.`, now);
+          }
+          continue;
+        }
         const text = `${offText(diff)} ${diff > 0 ? 'ahead of' : 'behind'}`, short = `${diff > 0 ? '+' : '−'}${offText(diff)}`;
-        const moved = !was || Math.abs(was.frames - diff) > TC_CHECK_FRAMES;
-        d._tcOff = { frames: diff, short, text, ref: ref.c.name, tc: d.tcAt(now), refTc: ref.tcAt(now), since: was ? was.since : now, at: now };
-        if (moved) this.note(`${d.c.name}'s timecode is ${text} ${ref.c.name} (line TC): it reads ${d._tcOff.tc} where ${ref.c.name} reads ${d._tcOff.refTc}. Check its timecode feed: its clips won't line up with the other decks by timecode in the edit (its cuts in this log still use its own timecode).`, now);
+        const moved = !was || was.differ || was.label !== label || Math.abs(was.frames - diff) > M;
+        d._tcOff = { frames: diff, short, text, ref: text2, label, tc: d.tcAt(now), refTc: vsTc, since: was && !was.differ ? was.since : now, at: now, line: !!(oddRef && d === oddRef.deck) };
+        if (!moved) continue;
+        if (oddRef && d === oddRef.deck)
+          this.note(`${d.c.name} (line TC) is ${offText(diff)} ${diff > 0 ? 'ahead of' : 'behind'} the other ${oddRef.n} decks, which agree with each other: it reads ${d._tcOff.tc} where they read ${vsTc}. ${d.c.name} is probably the one that's off (internal timecode, or its timecode feed): check it. The other decks are compared with each other until it's back. This log's line TC comes from ${d.c.name}.`, now);
+        else this.note(`${d.c.name}'s timecode is ${text} ${text2}: it reads ${d._tcOff.tc} where ${ref.deck === chosen ? ref.deck.c.name : 'they'} read${ref.deck === chosen ? 's' : ''} ${vsTc}. Check its timecode feed: its clips won't line up with the other decks by timecode in the edit${edl.active ? ' (its cuts in this log still use its own timecode)' : ''}.`, now);
       } catch (e) { log(`timecode check: ${d.c.name}: ${e.message}`); }
     }
+    if (!noMajority) this._differSaid = 0;
     for (const id of Object.keys(this.last)) if (!devices.some(d => d.c.id === id)) delete this.last[id];
   },
   // a deck that was out can't be compared any more: clear its tile, say why, and keep the last offset
   // own: the reason is the deck's own ("HD 02 stopped recording while … ahead of HD 01: not checked since")
   park(d, was, now, why, own = false) {
     d._tcOff = null;
+    if (was.differ) return; // "the decks differ" isn't an offset to remember
     this.last[d.c.id] = { name: d.c.name, text: was.text, ref: was.ref, at: was.at }; // at: when it was last compared
-    this.note(own ? `${why} while ${was.text} ${was.ref} (line TC): not checked since.`
-      : `${why}. ${d.c.name} was ${was.text} ${was.ref} when last compared, and hasn't been checked since.`, now);
+    this.note(own ? `${why} while ${was.text} ${was.ref}: not checked since.`
+      : `${why}. ${d.c.name} was ${was.text} ${was.ref.replace(/ \(line TC\)$/, '')} when last compared, and hasn't been checked since.`, now);
   },
   // at the start and end of a log: decks out, or out when last compared
   summary(when) {
     const out = [];
-    for (const d of devices) if (d._tcOff) out.push(`${d.c.name}'s timecode is ${d._tcOff.text} ${d._tcOff.ref} (line TC) ${when}. Check its timecode feed: its clips won't line up with the other decks by timecode in the edit (its cuts in this log still use its own timecode).`);
-    for (const g of Object.values(this.last)) out.push(`${g.name} hasn't been checked since ${hms(g.at)} (${when}): it was ${g.text} ${g.ref} when last compared.`);
+    for (const d of devices) if (d._tcOff && !d._tcOff.differ) out.push(`${d.c.name}${d._tcOff.line ? ' (line TC)' : ''}'s timecode is ${d._tcOff.text} ${d._tcOff.ref} ${when}. Check its timecode feed: its clips won't line up with the other decks by timecode in the edit${d._tcOff.line ? '' : ' (its cuts in this log still use its own timecode)'}.`);
+    if (devices.some(d => d._tcOff && d._tcOff.differ)) out.push(`The recording decks' timecodes don't agree, and no majority of them does (${when}).`);
+    for (const d of devices) if (d._tcMode) out.push(`${d.c.name} is recording ${d._tcMode.df ? 'drop-frame' : 'non-drop'} timecode; ${d._tcMode.vs} (${when}).`);
+    for (const g of Object.values(this.last)) out.push(`${g.name} hasn't been checked since ${hms(g.at)} (${when}): it was ${g.text} ${g.ref.replace(/ \(line TC\)$/, '')} when last compared.`);
     return out;
   },
   note(text, at) {
@@ -2373,9 +2477,20 @@ const tcCheck = {
     const t = new Date(at);
     edl.txt.add(`-- TC CHECK\t${t.toTimeString().slice(0, 8)}.${pad(t.getMilliseconds(), 3)}\t${edl.stamp(at).lineTc}\t${text}\r\n`);
   },
+  // for the Control page: one line on what the check is doing (review 1.2), and the decks out
   info() {
-    const ref = edl.chosen();
-    return { on: W.tcCheck !== false, ref: ref ? ref.c.name : '', off: devices.filter(d => d._tcOff && d.s.online).map(d => ({ id: d.c.id, name: d.c.name, text: d._tcOff.text, tc: d._tcOff.tc, refTc: d._tcOff.refTc })) };
+    const st = this.state, ref = edl.chosen();
+    const off = devices.filter(d => d._tcOff && d.s.online && !d._tcOff.differ).map(d => ({ id: d.c.id, name: d.c.name, text: d._tcOff.text, ref: d._tcOff.ref, tc: d._tcOff.tc, refTc: d._tcOff.refTc, line: !!d._tcOff.line }));
+    const differ = devices.filter(d => d._tcOff && d._tcOff.differ && d.s.online).map(d => ({ name: d.c.name, tc: d._tcOff.tc }));
+    const modes = devices.filter(d => d._tcMode).map(d => ({ name: d.c.name, text: `${d._tcMode.df ? 'drop frame' : 'non-drop'}; ${d._tcMode.vs}` }));
+    const sp = st.spread == null ? '' : ` · spread ${st.spread} fr${st.maxSpread != null && st.maxSpread > st.spread ? ` (most ${st.maxSpread} fr while recording)` : ''}`;
+    const vs = st.mode === 'ref' ? ` with ${st.refName} (line TC)` : st.mode === 'majority' ? ' (no line TC deck: against the majority)' : st.mode === 'oddref' ? `; ${st.oddRef} (line TC) is the odd one out` : '';
+    const line = st.mode === 'off' ? 'off (Settings → Alarms)'
+      : st.mode === 'nomajority' ? 'the decks disagree and no majority does: choose the line TC deck'
+      : st.mode === 'waiting' ? `waiting: ${st.text ? st.text.replace(/, so .*$/, '').replace(/^Only (.*) is recording.*$/, 'only $1 recording') : 'no decks recording'}`
+      : `${st.agree} deck${st.agree === 1 ? '' : 's'} agree${st.agree === 1 ? 's' : ''}${vs}${sp}`;
+    return { on: W.tcCheck !== false, ref: ref ? ref.c.name : '', mode: st.mode, line, margin: TC_CHECK_FRAMES, spread: st.spread, maxSpread: st.maxSpread, off, differ, modes,
+      note: devices.some(d => d.c.type === 'reaper') ? "REAPER isn't checked (its position isn't timecode)" : '' };
   },
 };
 setInterval(() => tcCheck.run(), 1000);

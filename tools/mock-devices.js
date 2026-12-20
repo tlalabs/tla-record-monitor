@@ -77,16 +77,19 @@ const tcString = fr => { fr %= 30 * 86400; return `${p2(Math.floor(fr / 108000))
 
 // ---------- HyperDeck (TCP 9993 protocol) ----------
 const decks = {};
+const tcSync = []; // MOCKSYNC: every mock deck's and the TASCAM's timecode set to one value (a generator jam)
 // the codecs a mock deck takes (`configuration: file format:`): the protocol's list for every model (a
 // Studio HD Plus); anything else (H.265, DNxHR …) gets 151 invalid codec
 const MOCK_CODECS = ['H.264High_SDI', 'H.264High', 'H.264Medium', 'H.264Low', 'QuickTimeProResHQ', 'QuickTimeProRes', 'QuickTimeProResLT',
   'QuickTimeProResProxy', 'QuickTimeDNxHD220x', 'DNxHD220x', 'QuickTimeDNxHD145', 'DNxHD145', 'QuickTimeDNxHD45', 'DNxHD45'];
 function hyperdeck(port, modern) {
   const tag = `HD:${port}`, num = p2(port - 19900);
+  let dfOut = false; // MOCKDF 1: report drop-frame timecode (a ; before the frames)
   let status = 'stopped', tcBase = TC_START, recSince = 0, usbName = `DCK${num}_LOAD1`, cutTo = 0, codec = 'QuickTimeProResHQ', codecReset = 0;
   const sd = { 1: port === 19903 ? `DCK${num}_LOAD1` : null, 2: null }; // a mounted SD card has a name; null = empty slot
   const frames = () => status === 'record' ? tcBase + Math.floor((Date.now() - recSince) * 0.02997) : tcBase;
   const usbDev = 'usb-SanDisk_Extreme_1';
+  tcSync.push(f => { tcBase = f; recSince = Date.now(); });
   const socks = new Set(); let downUntil = 0;
   const drop = ms => { downUntil = ms ? Date.now() + ms : Infinity; for (const x of socks) x.destroy(); log(tag, `off the network${ms ? ` for ${ms / 1000} s` : ''} (still ${status === 'record' ? 'recording' : status})`); };
   decks[+num] = { setName: n => { usbName = n; log(tag, 'USB drive renamed', n); }, drop, up: () => { downUntil = 0; log(tag, 'back on the network'); } };
@@ -106,7 +109,7 @@ function hyperdeck(port, modern) {
         const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); let m;
         if (l === 'device info') s.write(`204 device info:\r\nmodel: HyperDeck Studio HD Plus\r\nsoftware version: ${modern ? '8.4' : '7.1'}\r\nslot count: 3\r\n\r\n`);
         else if (l === 'transport info') {
-          const tc = tcString(frames());
+          const tc = dfOut ? tcString(frames()).replace(/:(\d\d)$/, ';$1') : tcString(frames());
           s.write(`208 transport info:\r\nstatus: ${status}\r\nslot id: 3\r\n${modern ? `device name: ${usbDev}\r\n` : ''}display timecode: ${tc}\r\ntimecode: ${tc}\r\n\r\n`);
         } else if ((m = l.match(/^slot info: slot id: (\d)/))) s.write(slotInfo(+m[1]));
         else if (l === 'external drive list') {
@@ -150,6 +153,9 @@ function hyperdeck(port, modern) {
         else if ((m = l.match(/^MOCKTC (\d\d)[:;](\d\d)[:;](\d\d)[:;](\d\d)$/))) { // jump its timecode (a deck on other timecode)
           tcBase = ((+m[1] * 60 + +m[2]) * 60 + +m[3]) * 30 + +m[4]; recSince = Date.now(); s.write('200 ok\r\n'); log(tag, `timecode set to ${tcString(tcBase)}`);
         }
+        else if ((m = l.match(/^MOCKDF ([01])$/))) { dfOut = m[1] === '1'; s.write('200 ok\r\n'); log(tag, `reports ${dfOut ? 'drop-frame' : 'non-drop'} timecode`); }
+        else if ((m = l.match(/^MOCKNUDGE (-?\d+)$/))) { tcBase += +m[1]; s.write('200 ok\r\n'); log(tag, `timecode moved ${m[1]} frames`); }
+        else if (l === 'MOCKSYNC') { const f = frames(); for (const set of tcSync) set(f); s.write('200 ok\r\n'); log(tag, `every mock deck's timecode set to ${tcString(f)} (MOCKSYNC)`); }
         else if ((m = l.match(/^MOCKRESET (\d+)$/))) { codecReset = +m[1]; s.write('200 ok\r\n'); log(tag, codecReset ? `a codec change restarts it (off the network for ${codecReset / 1000} s)` : 'a codec change no longer restarts it'); }
         else if ((m = l.match(/^MOCKCODEC (\S+)$/))) { codec = m[1]; s.write('200 ok\r\n'); log(tag, `codec changed on the front panel to ${codec}`); }
         else if ((m = l.match(/^MOCKCUT (\d+)$/))) { cutTo = +m[1]; s.write('200 ok\r\n'); log(tag, cutTo ? `formats keep only ${cutTo} characters of a name` : 'formats keep the whole name'); }
@@ -161,7 +167,11 @@ function hyperdeck(port, modern) {
 
 // ---------- TASCAM DA-6400 (TELNET, TCP 23) ----------
 function tascam(port, password = 'DA-6400') {
-  let mecha = '10', frames = 0, busy = false;
+  // timecode as a mock HyperDeck's: from --tc, running while recording, counted from record-ready (the
+  // monitor sends Record 600 ms after it, while the decks start at once: on a shared generator they'd agree)
+  let mecha = '10', busy = false, tcBase = TC_START, recSince = 0, readyAt = 0;
+  const frames = () => mecha === '81' ? tcBase + Math.floor((Date.now() - recSince) * 0.02997) : tcBase;
+  tcSync.push(f => { tcBase = f; recSince = Date.now(); });
   net.createServer(s => {
     s.on('error', () => {}); // (also on a second client turned away: it may reset the connection)
     if (busy) { s.end('Another User Already Connected\r\n'); return; }
@@ -182,16 +192,16 @@ function tascam(port, password = 'DA-6400') {
         if (!l) continue;
         const c = l.slice(1), send = x => s.write('0' + x + '\n\r');
         if (c === '50') send('D0' + mecha);
-        else if (c === '5814') { if (mecha === '81') frames += 7; send(`D8141100${p2(Math.floor(frames / 30) % 60)}${p2(frames % 30)}`); }
+        else if (c === '5814') { const f = frames(); send(`D814${p2(Math.floor(f / 108000) % 24)}${p2(Math.floor(f / 1800) % 60)}${p2(Math.floor(f / 30) % 60)}${p2(f % 30)}`); }
         else if (c === '5813') send('D81302150000');
         else if (c === '0F') send('8F0130');
         else if (c === '7F1001') send('FF1081002401' + '0005');
         else if (c === '7F0800FF') send('FF08800100' + '1'.repeat(48) + '0'.repeat(16));
         else if (c === '7F0850FF') send('FF08D0480000');
         else if (c === '7F0822FF') send('FF08A224');
-        else if (c === '1301') { mecha = '82'; send('F600'); log('TASCAM rec ready'); }
-        else if (c === '1300') { if (mecha === '82') { mecha = '81'; send('F600'); } log('TASCAM record'); }
-        else if (c === '10') { mecha = '10'; log('TASCAM stop'); }
+        else if (c === '1301') { mecha = '82'; readyAt = Date.now(); send('F600'); log('TASCAM rec ready'); }
+        else if (c === '1300') { if (mecha === '82') { mecha = '81'; recSince = readyAt || Date.now(); send('F600'); } log('TASCAM record'); }
+        else if (c === '10') { tcBase = frames(); mecha = '10'; log('TASCAM stop'); }
         else if (c === '7F10440000') { send('FF10C400'); setTimeout(() => send('FF10C411'), 1000); log('TASCAM format'); }
         else if (c.startsWith('7F082A') || c === '7F086011') log('TASCAM name', c);
         else if (c === 'exit') s.end();

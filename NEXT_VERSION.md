@@ -563,6 +563,14 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > Tested against the mocks on Node 18.15: each case (a cut-off Record didn't record, 2.1 MB refused
 > and the show name kept, an unknown and a null target reported, the monitor still running), and the
 > suites that drive these endpoints (2.1's origin checks, 2.2's log, the switchers).
+>
+> **4.4, first half (done): a bypass can't hide behind an alarm.** The monitor banner showed how many
+> devices were bypassed only when everything was fine. Now every state (disarmed, alarm, check, all
+> recording) has `1 BYPASSED: HD 02` at its right, with the names up to three (`5 BYPASSED` beyond
+> that, all of them in its tooltip). Still to do (later in the list): a note on a bypass ("spare, no
+> drive") and asking about bypasses at "New day" (4.3).
+> Tested in Chromium against the mocks: each state with one bypassed deck, three by name, none, and a
+> phone-width page.
 
 ---
 

@@ -497,7 +497,9 @@ Settings → Alarms → **Codec check**. The codec is changed from the Control p
 | **ProRes HQ** (small, right of the source label) | The HyperDeck's recording codec; amber and outlined when it isn't what most decks record |
 | Grey, faded | Bypassed |
 
-**Armed / Disarmed**: disarm during setup and breaks. **Bypass**: hover a tile.
+**Armed / Disarmed**: disarm during setup and breaks. **Bypass**: hover a tile. While anything is
+bypassed, the banner says so at its right in every state, alarm included: `2 BYPASSED: HD 03, HD 07`
+(the names up to three; hover it for all of them), so a bypass left on from rehearsal is never hidden.
 **Drives summary.** Next to the Devices heading, the Control page shows which load the drives in the
 decks are from, read from their names: `Drives: LOAD 2 on all 16` when they match, amber when they
 don't (`Drives: LOAD 2 on 15 drives · LOAD 1 on HD 07`). A drive whose name doesn't fit a template

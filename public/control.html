@@ -4,15 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Record Control</title>
+<link rel="stylesheet" href="/assets/common.css">
 <style>
-  :root {
-    --bg: #0b0d10; --panel: #14171c; --panel-2: #1b1f26; --line: #262b33; --line-2: #333a45;
-    --text: #e8ebef; --muted: #8a93a0; --dim: #59616c;
-    --rec: #e5242f; --ok: #1fbf6a; --warn: #f5a300; --danger: #ff4d4d;
-    --mono: "JetBrains Mono", "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
-    --sans: "Inter", "SF Pro Text", "Segoe UI", system-ui, sans-serif;
-  }
-  * { box-sizing: border-box; }
   html, body { margin: 0; background: var(--bg); color: var(--text); font: 14px var(--sans); }
   header { display: flex; align-items: center; gap: 14px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: #0e1115; position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
   .title { font-weight: 800; letter-spacing: .14em; font-size: 15px; }
@@ -20,11 +13,6 @@
   .demo { font: 700 11px var(--mono); color: #140c00; background: var(--warn); padding: 3px 7px; border-radius: 3px; }
   .ver { font: 600 11px var(--mono); color: var(--muted); margin-left: -8px; }
   .spacer { flex: 1; }
-  .tabs { display: inline-flex; border: 1px solid var(--line-2, #333a45); border-radius: 8px; overflow: hidden; }
-  .tabs a { font: 800 13px var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); text-decoration: none; padding: 10px 18px; background: var(--panel-2); }
-  .tabs a + a { border-left: 1px solid var(--line-2, #333a45); }
-  .tabs a:hover { color: var(--text); }
-  .tabs a.on { background: var(--text); color: var(--bg); }
   .nav { font: 700 12px var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); text-decoration: none; padding: 9px 12px; border-radius: 6px; border: 1px solid var(--line); }
   .nav:hover { color: var(--text); }
   #showName { width: 380px; max-width: 46vw; }
@@ -308,11 +296,11 @@
   <div class="dfoot"><button id="pinCancel">Cancel</button><button class="rec" id="pinGo" style="background:#2c5aa0;border-color:#2c5aa0">Unlock</button></div>
 </dialog>
 
+<script src="/assets/common.js"></script>
 <script>
-const $ = id => document.getElementById(id);
-const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+// the in-page question (assets/common.js): Record red by default, Stop white, Format red with a red title
+ask.kind = 'rec'; ask.kinds = { rec: 'rec', stop: 'stop', danger: 'danger', plain: '' }; ask.danger = 'danger';
 const safe = (s, max = 64) => String(s || '').replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, max);
-const fmtRem = s => { if (s == null) return '—'; s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return h ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m ${String(s % 60).padStart(2, '0')}s`; };
 const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json());
 const focused = el => document.activeElement === el;
 
@@ -951,29 +939,6 @@ function readyStrip() {
     : `<b>Before you roll</b> ${r.items.map(i => `<span>${esc(i.text)}</span>`).join('')}`;
   if (el._h !== h) { el._h = h; el.innerHTML = h; }
 }
-// the in-page question (review 5.9): a promise, true for the go button. Live updates keep running behind it,
-// Enter doesn't answer it (the focus starts on Cancel), Esc is Cancel. wait: the go button is held off that
-// many ms, so a quick double press can't answer it.
-// text: plain text instead of html (a blank line starts a new paragraph). no: '' leaves only the go button
-// (a message, not a question). On top of another dialog (Format's) it opens above it.
-function ask({ title, html, text, yes = 'OK', no = 'Cancel', kind = 'rec', wait = 0 }) {
-  if (html == null) html = paras(text);
-  return new Promise(res => {
-    const d = $('dAsk'), y = $('askYes'), n = $('askNo');
-    $('askTitle').textContent = title; $('askTitle').className = kind === 'danger' ? 'danger' : '';
-    $('askBody').innerHTML = html; y.textContent = yes; n.textContent = no || ''; n.hidden = !no;
-    y.className = kind === 'stop' ? 'stop' : kind === 'danger' ? 'danger' : kind === 'plain' ? '' : 'rec';
-    clearTimeout(d._t); y.disabled = wait > 0; if (wait > 0) d._t = setTimeout(() => { y.disabled = false; }, wait);
-    // a key already down when the question opened (the Enter that saved a field) can't answer it: only a key
-    // pressed while it's open counts
-    d._fresh = true;
-    if (!d._keys) { d._keys = true; for (const t of ['keydown', 'keypress', 'keyup']) d.addEventListener(t, e => { if (t === 'keydown') d._fresh = false; else if (d._fresh) { e.preventDefault(); e.stopPropagation(); } }, true); }
-    const done = v => { d.close(); y.onclick = n.onclick = d.oncancel = null; res(v); };
-    y.onclick = () => done(true); n.onclick = () => done(false); d.oncancel = e => { e.preventDefault(); done(false); };
-    d.showModal(); (no ? n : y).focus();
-  });
-}
-function paras(t) { return String(t ?? '').split(/\n\s*\n/).map(p => `<p>${esc(p.trim()).replace(/\n/g, '<br>')}</p>`).join(''); }
 // which load the drives in the decks show, read from their names: amber when they're not all one load
 function driveSummary() {
   const el = $('drvSum'), d = S.drives;

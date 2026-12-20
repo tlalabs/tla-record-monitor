@@ -330,6 +330,12 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     second, grouped; a warning must last two samples; not in the first 10 s). `GET /api/log?n=` /
     `?since=<seq>` serves it to the Control page's Activity list. Every route that changes something
     passes `from` (runCommand, formatRoute, saveSettings and the POST routes).
+- `public/assets/` (review 6.4): what the three pages share, served read-only by `asset()` at `/assets/<file>`
+  (GET and HEAD, `.css .js .svg .png .woff2 .ico` only, one folder down at most, never outside the folder,
+  `no-cache`). `common.css`: the colour and font variables (`:root`) and the page tabs; each page's own
+  `<style>` comes after it. `common.js`: `$`, `esc()`, `fmtRem()`, `paras()` and `ask()` (each page sets
+  `ask.kind`, `ask.kinds` and `ask.danger` for its own button colours). Change these once, not three times.
+  Each page still has its own `post()` (Settings' answers with the status as well).
 - `public/index.html`: monitor page. The tiles are built once per device list (`buildTiles()`, keyed by
   the groups and device IDs) and updated in place (`updateTile()`); the banner and pills too. `setText()`
   / `setHtml()` / `setCls()` / `setAttr()` write only what changed, so the alarm flash and REC pulse run
@@ -343,9 +349,9 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   And the video format (review 3.1): a chip before the codec on the tile (`NO INPUT` in red with no
   picture), the Control page's Video column. The tile's chips wrap under the source label rather than
   squeeze it.
-- `public/control.html`: control page. `readyStrip()` shows `S.ready`; `ask()` is the in-page question
+- `public/control.html`: control page. `readyStrip()` shows `S.ready`; `ask()` (`assets/common.js`) is the in-page question
   (`#dAsk`: a promise; focus on Cancel so Enter never confirms; `wait` holds the go button off; `text` plain text, `no: ''` a message with only OK; a key already down when it
-  opened can't answer it). The three pages each have the same `ask()` and `#dAsk`; there's no `confirm()` or
+  opened can't answer it). The three pages share `ask()` (`assets/common.js`) and each has a `#dAsk`; there's no `confirm()` or
   `alert()` anywhere (review 5.9). Stop and Stop + EDL use it, with Stop held off a second while armed (review
   2.3); with `pinForStop` and a PIN, `/api/cmd` stop on a recording device answers `401 {pin: true}`
   without an unlocked session (`stopNeedsPin()`), and `run()` asks for the PIN. The table is built once and updated in place, so typing in

@@ -54,6 +54,18 @@ test('end to end against the mock devices', { timeout: 300000 }, async t => {
     await until('both decks and the TASCAM online, with drives', async () => { const s = await state(); return s.devices.every(d => d.online) && dev(s, 'hd01').slots && dev(s, 'hd01').slots.length; }, 20000);
   });
 
+  await t.test('the pages\' shared files (/assets): only from that folder, only GET and HEAD', async () => {
+    let r = await fetch(U + '/assets/common.css');
+    assert.strictEqual(r.status, 200); assert.match(r.headers.get('content-type'), /^text\/css/); assert.match(await r.text(), /--rec:/);
+    r = await fetch(U + '/assets/common.js', { method: 'HEAD' });
+    assert.strictEqual(r.status, 200); assert.match(r.headers.get('content-type'), /^text\/javascript/);
+    for (const bad of ['/assets/../server.js', '/assets/%2e%2e/server.js', '/assets/..%2fserver.js', '/assets/common.json', '/assets/nothing.css', '/assets/a/b/c.css'])
+      assert.strictEqual((await fetch(U + bad)).status, 404, bad);
+    r = await fetch(U + '/assets/common.css', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    assert.notStrictEqual(r.status, 200);
+    for (const pg of ['/', '/control', '/settings']) assert.match(await (await fetch(U + pg)).text(), /\/assets\/common\.js/, pg);
+  });
+
   await t.test('record', async () => {
     const r = await api('/api/cmd', { action: 'record', targets: ALL });
     assert.strictEqual(r.status, 200);

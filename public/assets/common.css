@@ -1,0 +1,15 @@
+/* Shared by the Monitor, Control and Settings pages (review 6.4): the colours, the fonts and the page tabs.
+   Each page's own <style> comes after this, so it can still set anything for itself. */
+:root {
+  --bg: #0b0d10; --panel: #14171c; --panel-2: #1b1f26; --line: #262b33; --line-2: #333a45;
+  --text: #e8ebef; --muted: #8a93a0; --dim: #59616c;
+  --rec: #e5242f; --ok: #1fbf6a; --warn: #f5a300; --danger: #ff4d4d; --alarm: #f5a300; --alarm-ink: #140c00;
+  --mono: "JetBrains Mono", "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --sans: "Inter", "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+.tabs { display: inline-flex; border: 1px solid var(--line-2); border-radius: 8px; overflow: hidden; }
+.tabs a { font: 800 13px var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); text-decoration: none; padding: 10px 18px; background: var(--panel-2); }
+.tabs a + a { border-left: 1px solid var(--line-2); }
+.tabs a:hover { color: var(--text); }
+.tabs a.on { background: var(--text); color: var(--bg); }

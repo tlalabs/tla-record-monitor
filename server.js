@@ -3222,6 +3222,22 @@ const page = (res, f, frame = true) => {
   if (!frame) Object.assign(h, { 'Content-Security-Policy': "frame-ancestors 'self'", 'X-Frame-Options': 'SAMEORIGIN' });
   res.writeHead(200, h); fs.createReadStream(path.join(__dirname, 'public', f)).pipe(res);
 };
+// review 6.4: the pages' shared stylesheet and scripts, from public/assets and nowhere else. GET and HEAD only,
+// a fixed list of file types, names of letters, numbers, . _ and - (one folder down at most), never a path
+// that leaves the folder. no-cache: a page always checks for a newer copy, so an update shows straight away.
+const ASSET_DIR = path.join(__dirname, 'public', 'assets');
+const ASSET_TYPES = { '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ico': 'image/x-icon' };
+function asset(req, res, name) {
+  const type = ASSET_TYPES[path.extname(name).toLowerCase()], file = path.join(ASSET_DIR, name);
+  const nope = () => { res.writeHead(404); res.end(); };
+  if (!['GET', 'HEAD'].includes(req.method) || !type || !/^[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)?$/.test(name) || !file.startsWith(ASSET_DIR + path.sep)) return nope();
+  fs.stat(file, (e, st) => {
+    if (e || !st.isFile()) return nope();
+    res.writeHead(200, { 'Content-Type': type, 'Content-Length': st.size, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+    if (req.method === 'HEAD') return res.end();
+    fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
+  });
+}
 // Every POST must be JSON, and must not come from another web site. A page on another site open in a
 // browser on the show network could otherwise press Record or Stop here without anyone seeing it:
 // browsers send Origin and Sec-Fetch-Site with a POST, and can't send a JSON one to another site
@@ -3570,6 +3586,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Disposition': `attachment; filename="${f}"` });
       return fs.createReadStream(p).pipe(res);
     }
+    if (url.startsWith('/assets/')) return asset(req, res, url.slice(8));
     // a fresh install has no devices yet: Monitor and Control send you to Settings until the first save
     if (url === '/' || url === '/index.html') return SETUP ? redirect(res, '/settings') : page(res, 'index.html');
     if (url === '/control' || url === '/control.html') return SETUP ? redirect(res, '/settings') : page(res, 'control.html', false);

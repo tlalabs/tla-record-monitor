@@ -718,6 +718,14 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > when the EDL settings change, and `loadOf()` is given the drive templates. Checked line by line (every
 > removed line is in `lib/`, those two aside), with a lint for undefined names, `npm test`, and the full set
 > of scratch suites. The device drivers, switchers, EDL logger and HTTP side stay in `server.js` for now.
+>
+> **6.4 (done): shared front-end files.** `public/assets/common.css` (the colours, fonts and the page tabs) and
+> `public/assets/common.js` (`$`, `esc()`, `fmtRem()` and the in-page question `ask()`), loaded by all three
+> pages before their own styles and script, so a change is made once. They're served by one read-only route,
+> `/assets/<file>`: GET and HEAD only, a fixed list of file types, that folder only (a path that tries to
+> leave it is a 404). The pages look and behave exactly as before. Each page keeps its own `post()` (the
+> Settings page's also answers with the status). Tested: the route in `npm test` (types, HEAD, paths out of
+> the folder, POST), and every page suite in Chromium.
 
 ---
 

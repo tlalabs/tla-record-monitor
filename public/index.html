@@ -4,15 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Record Monitor</title>
+<link rel="stylesheet" href="/assets/common.css">
 <style>
-  :root {
-    --bg: #0b0d10; --panel: #14171c; --panel-2: #1b1f26; --line: #262b33;
-    --text: #e8ebef; --muted: #8a93a0; --dim: #59616c;
-    --rec: #e5242f; --ok: #1fbf6a; --warn: #f5a300; --alarm: #f5a300; --alarm-ink: #140c00;
-    --mono: "JetBrains Mono", "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
-    --sans: "Inter", "SF Pro Text", "Segoe UI", system-ui, sans-serif;
-  }
-  * { box-sizing: border-box; }
   html, body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); }
   body { min-height: 100vh; display: flex; flex-direction: column; }
 
@@ -20,11 +13,6 @@
   .title { font-weight: 800; letter-spacing: .14em; font-size: 15px; white-space: nowrap; }
   .demo { font: 700 11px var(--mono); color: var(--alarm-ink); background: var(--warn); padding: 3px 7px; border-radius: 3px; letter-spacing: .08em; }
   .ver { font: 600 11px var(--mono); color: var(--muted); margin-left: -8px; white-space: nowrap; }
-  .tabs { display: inline-flex; border: 1px solid var(--line-2, #333a45); border-radius: 8px; overflow: hidden; }
-  .tabs a { font: 800 13px var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); text-decoration: none; padding: 10px 18px; background: var(--panel-2); }
-  .tabs a + a { border-left: 1px solid var(--line-2, #333a45); }
-  .tabs a:hover { color: var(--text); }
-  .tabs a.on { background: var(--text); color: var(--bg); }
   .nav { font: 700 12px var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); text-decoration: none; padding: 9px 12px; border-radius: 6px; border: 1px solid var(--line); }
   .nav:hover { color: var(--text); border-color: #3a414c; }
   .pill { font: 700 12px var(--mono); letter-spacing: .04em; padding: 6px 10px; border-radius: 6px; background: var(--panel-2); color: var(--muted); white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
@@ -171,23 +159,16 @@
 </dialog>
 <div id="lost"><div><b>MONITOR LINK LOST</b><span>No data from the monitor server — status shown may be stale.</span></div></div>
 
+<script src="/assets/common.js"></script>
 <script>
-const $ = id => document.getElementById(id);
+ask.kinds = { danger: 'warn', plain: '' }; ask.danger = 'warn';
 let state = null, lastMsg = 0, soundOn = false, actx = null;
 try { soundOn = localStorage.getItem('rm-sound') === '1'; } catch {}
 
-const fmtRem = s => {
-  if (s == null) return '—';
-  s = Math.max(0, Math.floor(s));
-  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, sec = s % 60;
-  if (h) return `${h}h ${String(m).padStart(2, '0')}m`;
-  return `${m}m ${String(sec).padStart(2, '0')}s`;
-};
 const fmtEl = s => { // time recorded: 1:23:45, or 12:34 under an hour
   const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, sec = s % 60;
   return h ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`;
 };
-const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 let vtitles = {}, swLetter = 'V', swWord = 'vMix input';
 const vtitle = n => n != null ? (vtitles[n] || `${swWord} ${n}`) : '';
@@ -327,27 +308,6 @@ setInterval(() => {
   $('clock').textContent = new Date().toLocaleTimeString([], { hour12: false });
 }, 250);
 
-const KIND_CLASS = { danger: 'warn', plain: '' };
-// the in-page question (review 5.9): a promise, true for the go button. Live updates keep running behind it,
-// Enter doesn't answer it (the focus starts on Cancel), Esc is Cancel. text: plain text (a blank line starts a
-// new paragraph); no: '' leaves only the go button.
-function ask({ title, html, text, yes = 'OK', no = 'Cancel', kind = '', wait = 0 }) {
-  if (html == null) html = String(text ?? '').split(/\n\s*\n/).map(p => `<p>${esc(p.trim()).replace(/\n/g, '<br>')}</p>`).join('');
-  return new Promise(res => {
-    const d = $('dAsk'), y = $('askYes'), n = $('askNo');
-    $('askTitle').textContent = title; $('askTitle').className = kind === 'danger' ? 'warn' : '';
-    $('askBody').innerHTML = html; y.textContent = yes; n.textContent = no || ''; n.hidden = !no;
-    y.className = KIND_CLASS[kind] ?? 'primary';
-    clearTimeout(d._t); y.disabled = wait > 0; if (wait > 0) d._t = setTimeout(() => { y.disabled = false; }, wait);
-    // a key already down when the question opened (the Enter that saved a field) can't answer it: only a key
-    // pressed while it's open counts
-    d._fresh = true;
-    if (!d._keys) { d._keys = true; for (const t of ['keydown', 'keypress', 'keyup']) d.addEventListener(t, e => { if (t === 'keydown') d._fresh = false; else if (d._fresh) { e.preventDefault(); e.stopPropagation(); } }, true); }
-    const done = v => { d.close(); y.onclick = n.onclick = d.oncancel = null; res(v); };
-    y.onclick = () => done(true); n.onclick = () => done(false); d.oncancel = e => { e.preventDefault(); done(false); };
-    d.showModal(); (no ? n : y).focus();
-  });
-}
 $('arm').onclick = async () => {
   if (!state) return;
   const next = !state.armed;

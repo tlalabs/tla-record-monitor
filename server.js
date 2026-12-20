@@ -299,7 +299,7 @@ const DEFAULTS = {
   tsl: { port: 40001, version: 'auto', tally31: 1, side: 'any', color: 'red', from: '', longestDissolve: 5 },
   atem: { host: '', port: 9910, me: 1, reentry: true, superSource: true, keyComments: false },
   edl: { fps: 29.97, dropFrame: null, folder: 'edl', splitAt999: false, recordStart: null },
-  drives: { exfat: 'DCK{drive}_LOAD{load}', hfs: 'Deck{drive}_Load{load}' },
+  drives: { exfat: 'DCK{drive}_LOAD{load}', hfs: 'Deck{drive}_Load{load}', loads: 9 }, // loads: the sets of drives the show carries (review 4.2)
 };
 const DEVICE_TYPES = {
   hyperdeck: { label: 'HyperDeck', port: 9993, group: 'Video', fields: {} },
@@ -506,6 +506,9 @@ function validate(c) {
     }
   });
   const hds = c.devices.filter(d => d.type === 'hyperdeck' && typeof d.driveId === 'string' && /^[A-Za-z0-9]{1,4}$/.test(d.driveId));
+  const loadsOk = Number.isInteger(c.drives.loads) && c.drives.loads >= 1 && c.drives.loads <= 9;
+  if (!loadsOk) bad(['drives', 'loads'], 'Loads: 1 to 9 sets of drives');
+  const topLoad = loadsOk ? c.drives.loads : 9; // templates must fit at the highest load in use
   for (const [fsType, key] of Object.entries(FS_KEY)) {
     const t = c.drives[key], P = ['drives', key], label = `${fsType} drive names`;
     if (!str(t, 60) || !t.trim()) { bad(P, `${label}: a template such as ${DEFAULTS.drives[key]}`); continue; }
@@ -515,11 +518,11 @@ function validate(c) {
     if (!VOL_RE.test(fillDrive(t, { drive: '0', load: 1, slot: 1, show: 'X', date: '000000' }))) { bad(P, `${label}: letters, numbers, _ and - only, plus the tokens`); continue; }
     let worst = null;
     for (const d of hds) {
-      const n = fillDrive(t, { drive: d.driveId, load: 9, slot: 'USB', show: safeName(c.showName) || 'SHOW', date: ymd() });
+      const n = fillDrive(t, { drive: d.driveId, load: topLoad, slot: 'USB', show: safeName(c.showName) || 'SHOW', date: ymd() });
       if (!worst || n.length > worst.n.length) worst = { n, d };
     }
     if (worst && worst.n.length > FS_LIMIT[fsType])
-      bad(P, `${label}: ${worst.d.name}'s drive would be ${worst.n} at Load 9, ${worst.n.length} characters; ${fsType} allows ${FS_LIMIT[fsType]}`);
+      bad(P, `${label}: ${worst.d.name}'s drive would be ${worst.n} at Load ${topLoad}, ${worst.n.length} characters; ${fsType} allows ${FS_LIMIT[fsType]}`);
   }
   return errs;
 }
@@ -2691,7 +2694,7 @@ const TOP = { title: 'Title', showName: 'Show name', httpPort: 'HTTP port', poll
   'tsl.port': 'TSL port', 'tsl.version': 'TSL version', 'tsl.tally31': 'TSL 3.1 program tally', 'tsl.side': 'TSL 5.0 tally', 'tsl.color': 'TSL 5.0 program colour',
   'tsl.from': 'TSL only from', 'tsl.longestDissolve': 'Longest dissolve (seconds)', 'atem.host': 'ATEM IP address', 'atem.port': 'ATEM port',
   'atem.me': 'ATEM program M/E', 'atem.reentry': 'Follow M/E re-entry', 'atem.superSource': 'SuperSource as a box', 'atem.keyComments': 'Key comments in the .txt', 'edl.fps': 'Frame rate', 'edl.dropFrame': 'Drop frame', 'edl.folder': 'EDL folder',
-  'edl.splitAt999': 'EDL in 999-cut parts', 'edl.recordStart': 'EDL timeline start', 'drives.exfat': 'exFAT drive names', 'drives.hfs': 'HFS+ drive names' };
+  'edl.splitAt999': 'EDL in 999-cut parts', 'edl.recordStart': 'EDL timeline start', 'drives.exfat': 'exFAT drive names', 'drives.hfs': 'HFS+ drive names', 'drives.loads': 'Loads' };
 const getPath = (o, k) => k.split('.').reduce((x, s) => x == null ? x : x[s], o);
 const showVal = (v, k = '') => k === 'edl.dropFrame' ? (v == null ? 'auto' : v ? 'on' : 'off') : k === 'switcher.type' ? SW_TYPES[v] || String(v)
   : v === true ? 'on' : v === false ? 'off' : v === null || v === undefined || v === '' ? '(none)' : String(v);
@@ -3246,7 +3249,7 @@ const snapshot = () => {
     edl: edl.info(),
     tcCheck: tcCheck.info(),
     codecs: CODECS,
-    format: { templates: cfg.drives, limits: FS_LIMIT, lastLoad: runtime.lastLoad, lastLoadAt: runtime.lastLoadAt, lastWhen: whenText(runtime.lastLoadAt), lastFs: runtime.lastFs, allowed: cfg.allowFormat !== false },
+    format: { templates: cfg.drives, limits: FS_LIMIT, loads: loadCount(), lastLoad: runtime.lastLoad, lastLoadAt: runtime.lastLoadAt, lastWhen: whenText(runtime.lastLoadAt), lastFs: runtime.lastFs, allowed: cfg.allowFormat !== false },
     drives: loadSummary(),
     summary: {
       total: list.length, recording: active.filter(d => d.recording && d.online).length, active: active.length,
@@ -3346,7 +3349,8 @@ function formatPlan(b) {
     const k = x.name.toLowerCase();
     if (k && seen.has(k)) problems.push(`${x.what}: same name as ${seen.get(k)} (${x.name})`); else seen.set(k, x.what);
   }
-  if (drives.length && !(Number.isInteger(load) && load >= 1 && load <= 9)) problems.push('Load must be 1 to 9');
+  const loads = loadCount();
+  if (drives.length && !(Number.isInteger(load) && load >= 1 && load <= loads)) problems.push(loads < 9 ? `Load must be 1 to ${loads}: this show carries ${loads} set${loads === 1 ? '' : 's'} of drives (Settings → Drive names → Loads)` : 'Load must be 1 to 9');
   const known = drives.filter(x => x.curLoad), warnings = [];
   const list = xs => xs.length <= 4 ? xs.map(x => `${x.what} (${x.cur})`).join(', ') : `${xs.slice(0, 3).map(x => x.what).join(', ')} and ${xs.length - 3} more`;
   const sig = xs => xs.map(x => `${x.what}=${x.cur}`).join('|');
@@ -3384,6 +3388,8 @@ async function formatRoute(req, res, b, from = '') {
   return json(res, 200, { results });
 }
 // which load the drives in the decks show, for the Control page ("LOAD 2 in 16 decks")
+// the sets of drives the show carries (Settings → Drive names → Loads, 1 to 9; review 4.2)
+const loadCount = () => { const n = cfg.drives && cfg.drives.loads; return Number.isInteger(n) && n >= 1 && n <= 9 ? n : 9; };
 function loadSummary() {
   const loads = {}, unknown = [];
   let any = false;

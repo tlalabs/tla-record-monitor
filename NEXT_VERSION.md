@@ -543,6 +543,16 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > Tested in Chromium, demo mode, all selected with two decks stopped: the count, only the two decks
 > listed, the check above the rows and in view, each message in turn, Format enabled only at the end;
 > everything left out; and the item 3 Format test against 16 mock decks (unchanged, all passed).
+>
+> **4.2 (done): Loads, the number of drive sets the show carries.** Settings → Drive names → **Loads**
+> (1 to 9, default 9, so nothing changes until it's set). With 3, the Format dialog offers Load 2 after
+> Load 1, Load 3 after 2, and Load 1 after 3; − and + go round 1 to 3; a higher load is refused by the
+> dialog and by the server's load check ("this show carries 3 sets of drives"). The templates are
+> checked at the highest load in use, and the Settings preview shows that load. Lowering it after a
+> higher load was formatted just starts again at Load 1.
+> Tested against the mocks on Node 18.15 (the API: the setting saved and refused out of range, Format
+> refused at Load 4) and in Chromium (the dialog's next load, − and + wrapping, the Settings field and
+> preview); the full regression.
 
 ---
 

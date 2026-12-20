@@ -580,7 +580,8 @@ const yymmdd = (t = new Date()) => `${String(t.getFullYear()).slice(2)}${String(
 const fmtFsType = () => $('fmtFs').value === 'HFS+' ? 'HFS+' : 'exFAT';
 const fmtLimit = () => (S.format && S.format.limits[fmtFsType()]) || (fmtFsType() === 'HFS+' ? 27 : 11);
 const fmtTemplate = () => ((S.format && S.format.templates) || {})[fmtFsType() === 'HFS+' ? 'hfs' : 'exfat'] || 'DCK{drive}_LOAD{load}';
-const fmtLoadVal = () => /^[1-9]$/.test($('fmtLoad').value) ? +$('fmtLoad').value : null;
+const fmtLoads = () => (S.format && S.format.loads) || 9; // the sets of drives the show carries (review 4.2)
+const fmtLoadVal = () => /^[1-9]$/.test($('fmtLoad').value) && +$('fmtLoad').value <= fmtLoads() ? +$('fmtLoad').value : null;
 const driveFill = (d, s) => fmtTemplate().replace(/\{(\w+)\}/g, (m, k) => {
   const v = { drive: d.driveId || '', load: fmtLoadVal() ?? '', slot: s.ext ? 'USB' : s.slot, show: safe(S.showName), date: yymmdd() };
   return k in v ? String(v[k]) : m;
@@ -590,7 +591,7 @@ function fmtRows() {
   const fsType = fmtFsType(), max = fmtLimit();
   $('fmtHint').innerHTML = `Names from <b>${esc(fmtTemplate())}</b> (change it in Settings → Drive names). Letters, numbers, _ and - only; ${fsType} allows ${max} characters.`;
   const last = S.format && S.format.lastLoad;
-  $('fmtLast').textContent = last ? `Last formatted: Load ${last}, ${S.format.lastWhen}${S.format.lastFs ? ' (' + S.format.lastFs + ')' : ''}` : 'No load formatted yet';
+  $('fmtLast').textContent = (last ? `Last formatted: Load ${last}, ${S.format.lastWhen}${S.format.lastFs ? ' (' + S.format.lastFs + ')' : ''}` : 'No load formatted yet') + (fmtLoads() < 9 ? ` · ${fmtLoads()} load${fmtLoads() === 1 ? '' : 's'} in this show` : '');
   // devices that can't be formatted aren't listed one per row: counted in the box at the top (review 5.8)
   const all = selected().filter(d => d.caps.includes('format'));
   const out = { recording: [], offline: [], 'no media': [] };
@@ -652,7 +653,7 @@ function fmtValidate() {
     if (why) fmtBad.push(`${who}: ${why}`);
   }
   const hasHd = fmtTargets().some(t => t.slots.length);
-  if (hasHd && !fmtLoadVal()) fmtBad.push('Load: 1 to 9');
+  if (hasHd && !fmtLoadVal()) fmtBad.push(`Load: 1 to ${fmtLoads()}${fmtLoads() < 9 ? ` (this show carries ${fmtLoads()} set${fmtLoads() === 1 ? '' : 's'} of drives)` : ''}`);
   $('fmtLoad').classList.toggle('bad', hasHd && !fmtLoadVal());
   checkFmt();
 }
@@ -721,14 +722,14 @@ $('bFormat').onclick = async () => {
   const f = S.format || {};
   fmtEdits = {}; fmtChecked = {}; fmtCheckRes = null; fmtAckFor = '';
   $('fmtFs').value = f.lastFs === 'HFS+' ? 'HFS+' : 'exFAT';
-  $('fmtLoad').value = f.lastLoad ? f.lastLoad % 9 + 1 : 1; // the next load, 9 wraps to 1
+  $('fmtLoad').value = f.lastLoad && f.lastLoad < fmtLoads() ? f.lastLoad + 1 : 1; // the next load; after the last one (Settings → Loads), Load 1
   $('fmtConfirm').value = ''; $('fmtCheck').hidden = true; $('fmtUnknown').hidden = true;
   fmtRows(); $('dFormat').showModal();
 };
 $('fmtFs').onchange = fmtRows;
 $('fmtLoad').oninput = () => { const v = $('fmtLoad').value.replace(/[^1-9]/g, '').slice(-1); if ($('fmtLoad').value !== v) $('fmtLoad').value = v; fmtRefill(); };
 $('fmtLoad').onfocus = () => $('fmtLoad').select();
-const bumpLoad = n => { const v = fmtLoadVal() || (n > 0 ? 0 : 1); $('fmtLoad').value = ((v - 1 + n + 9) % 9) + 1; fmtRefill(); };
+const bumpLoad = n => { const L = fmtLoads(), v = fmtLoadVal() || (n > 0 ? 0 : 1); $('fmtLoad').value = ((v - 1 + n + L) % L) + 1; fmtRefill(); };
 $('loadUp').onclick = () => bumpLoad(1); $('loadDn').onclick = () => bumpLoad(-1);
 $('fmtRows').addEventListener('change', e => { if (e.target.classList.contains('fs')) { fmtChecked[e.target.dataset.k] = e.target.checked; fmtValidate(); fmtScheduleCheck(); } });
 $('fmtRows').addEventListener('input', e => {

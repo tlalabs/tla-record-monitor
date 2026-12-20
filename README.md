@@ -157,17 +157,21 @@ name from these tokens:
 | Token | Becomes |
 |---|---|
 | `{drive}` | the deck's drive ID, `01` (required, or every deck's drive would get the same name) |
-| `{load}` | the load number, 1 to 9, chosen in the Format dialog |
+| `{load}` | the load number, 1 to **Loads**, chosen in the Format dialog |
 | `{slot}` | the card slot number, or `USB` |
 | `{show}` | the show name (file-safe) |
 | `{date}` | today as YYMMDD |
 
 The defaults are `DCK{drive}_LOAD{load}` for exFAT (`DCK01_LOAD2`) and `Deck{drive}_Load{load}` for
 HFS+ (`Deck01_Load2`). Under each template the page shows the first deck's name and the longest name
-any deck gets at Load 9. Save refuses a template whose longest name is over the limit (exFAT 11
+any deck gets at the highest load. Save refuses a template whose longest name is over the limit (exFAT 11
 characters, HFS+ 27), an unknown token, or one without `{drive}`. A template change takes effect at
 the next format; it reconnects nothing and is allowed while logging. A template that puts `{load}`
 somewhere is also how the monitor reads a drive's load back from its current name.
+
+**Loads** (1 to 9, default 9) is how many sets of drives the show carries and rotates. With 3, the
+Format dialog offers Load 1, 2, 3 and then Load 1 again, its − and + go round 1 to 3, and Format
+refuses Load 4 or higher (the server too). The templates only have to fit at the highest load.
 
 **What Save does.** Every field is checked first (valid IP addresses and ports, no two devices on
 the same address, critical below low, and so on); mistakes are listed and marked in red, and
@@ -500,7 +504,8 @@ A **load** is one set of drives, one per deck, with the same load number. To for
 select the decks (All), press **Format…**.
 
 - **Filesystem** starts on the one used last; **Load** starts on the next load (last formatted
-  Load 1 → Load 2; after 9 it goes back to 1). Change it with − / + or type 1 to 9. The dialog shows
+  Load 1 → Load 2; after the last load (Settings → Drive names → Loads, 9 unless set) it goes back
+  to 1). Change it with − / + or type the number. The dialog shows
   when the last load was formatted ("Last formatted: Load 1, today 18:42").
 - Every drive gets its name from the template with no typing: `DCK01_LOAD2` … `DCK16_LOAD2`.
   Switching to HFS+ changes them to `Deck01_Load2` … The template itself is changed in Settings.

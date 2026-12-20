@@ -122,7 +122,7 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     X reach both processes on Windows; elsewhere it passes the signal on (review 2.5).
   - settings model: `DEFAULTS`, `DEVICE_TYPES`, `normalize()` (fills defaults, keeps unknown keys;
     `fillDriveIds()` gives each HyperDeck a `driveId`), `serialize()` (writes `configVersion: 3`),
-    `validate()` (returns `[{path, msg}]`; drive IDs unique, templates fit at Load 9)
+    `validate()` (returns `[{path, msg}]`; drive IDs unique, templates fit at the highest load, `drives.loads`, 1 to 9, default 9: review 4.2; `loadCount()`)
   - drive names: `cfg.drives.exfat` / `.hfs` templates with `{drive} {load} {slot} {show} {date}`,
     `FS_LIMIT`, `fillDrive()`, `tplPattern()` / `loadOf()` (read the load back from a volume name),
     `nameProblem()`

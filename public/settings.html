@@ -272,9 +272,10 @@ const F = {
     { k: 'startArmed', label: 'Start armed', type: 'bool', text: 'Armed when the server starts' },
   ],
   drives: [
+    { k: 'drives.loads', label: 'Loads', type: 'num', unit: 'sets of drives (1 to 9)', hint: 'How many sets of drives this show rotates. The Format dialog offers the next load and goes back to Load 1 after the last one, and won\'t format a higher load. Default 9.' },
     { k: 'drives.exfat', label: 'exFAT', type: 'text', max: 60, preview: 'exFAT' },
     { k: 'drives.hfs', label: 'HFS+', type: 'text', max: 60, preview: 'HFS+',
-      hint: 'The Format dialog names each drive from these, and switches template with the filesystem. Tokens: <b>{drive}</b> the deck\'s drive ID (Drive column above) · <b>{load}</b> the load, 1 to 9, set in the Format dialog · <b>{slot}</b> the card slot number, or USB · <b>{show}</b> the show name · <b>{date}</b> YYMMDD. Letters, numbers, _ and - only. exFAT allows 11 characters, HFS+ 27.' },
+      hint: 'The Format dialog names each drive from these, and switches template with the filesystem. Tokens: <b>{drive}</b> the deck\'s drive ID (Drive column above) · <b>{load}</b> the load, 1 to Loads, set in the Format dialog · <b>{slot}</b> the card slot number, or USB · <b>{show}</b> the show name · <b>{date}</b> YYMMDD. Letters, numbers, _ and - only. exFAT allows 11 characters, HFS+ 27.' },
   ],
   adv: [
     { k: 'pollMs', label: 'Poll interval', type: 'num', unit: 'ms', hint: 'How often transport and timecode are read. Default 250.' },
@@ -705,7 +706,8 @@ function liveCheck(el) {
   if (f === 'name' && !v) bad = 'a name is needed';
   if (f === 'edl.recordStart' && v && !/^([01]\d|2[0-3])[:;][0-5]\d[:;][0-5]\d[:;]\d\d$/.test(v)) bad = 'a timecode like 01:00:00:00';
   if (f === 'driveId' && !/^[A-Za-z0-9]{1,4}$/.test(v)) bad = 'drive ID: 1 to 4 letters or numbers';
-  if (f && f.startsWith('drives.')) bad = tplProblem(v);
+  if (f === 'drives.loads') bad = Number.isInteger(+v) && v !== '' && +v >= 1 && +v <= 9 ? '' : 'Loads: 1 to 9';
+  else if (f && f.startsWith('drives.')) bad = tplProblem(v);
   el.classList.toggle('bad', !!bad); el.title = bad;
 }
 // ---------- drive names: the live example under each template ----------
@@ -728,10 +730,11 @@ function drivePreview() {
     if (why) { el.textContent = why; el.classList.add('bad'); continue; }
     const v = (d, load) => fillDrive(t, { drive: d.driveId, load, slot: 'USB', show: safe(form.showName) || 'SHOW', date: yymmdd() });
     if (!hds.length) { const n = v({ driveId: '01' }, 1); el.textContent = `e.g. ${n} (${n.length} of ${max})`; el.classList.toggle('bad', n.length > max); continue; }
+    const top = Number.isInteger(form.drives.loads) && form.drives.loads >= 1 && form.drives.loads <= 9 ? form.drives.loads : 9; // the highest load in use
     let worst = hds[0];
-    for (const d of hds) if (v(d, 9).length > v(worst, 9).length) worst = d;
-    const first = v(hds[0], 1), long = v(worst, 9);
-    el.textContent = `${hds[0].name} → ${first} · longest: ${worst.name} at Load 9 → ${long}, ${long.length} of ${max}${long.length > max ? ': TOO LONG' : ''}`;
+    for (const d of hds) if (v(d, top).length > v(worst, top).length) worst = d;
+    const first = v(hds[0], 1), long = v(worst, top);
+    el.textContent = `${hds[0].name} → ${first} · longest: ${worst.name} at Load ${top} → ${long}, ${long.length} of ${max}${long.length > max ? ': TOO LONG' : ''}`;
     el.classList.toggle('bad', long.length > max);
   }
 }

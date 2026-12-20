@@ -150,6 +150,16 @@
   #fmtCheck label { display: flex; gap: 8px; align-items: center; color: var(--text); font-weight: 700; }
   .drv { font: 600 11px var(--mono); letter-spacing: .04em; color: var(--dim); margin-left: 12px; text-transform: none; }
   .drv.mixed { color: var(--warn); }
+  /* review 4.1: Ready to roll */
+  .ready { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 8px 18px; border-bottom: 1px solid var(--line); font: 600 12px var(--sans); }
+  .ready b { font: 800 12px var(--sans); letter-spacing: .12em; text-transform: uppercase; }
+  .ready.ok { background: #0f2a1c; color: #5ff0a0; }
+  .ready.open { background: #2a2108; color: var(--warn); }
+  .ready.open span::before { content: '• '; opacity: .7; }
+  .ready.rolling { color: var(--muted); }
+  /* the in-page question (review 5.9): live updates keep running behind it */
+  #dAsk .dbody p { margin: 0; line-height: 1.45; }
+  #dAsk ul { margin: 0; padding-left: 18px; line-height: 1.5; color: var(--warn); }
   .warnbox { background: #2a1a08; border: 1px solid #5a3a0a; color: var(--warn); padding: 10px 12px; border-radius: 6px; font-size: 13px; line-height: 1.45; }
   .dangerbox { background: #1f1012; border: 1px solid #5a2020; color: #ffb3b3; padding: 10px 12px; border-radius: 6px; font-size: 13px; line-height: 1.45; }
   #fmtConfirm { width: 160px; font-size: 15px; letter-spacing: .1em; }
@@ -176,6 +186,7 @@
 <main>
   <section>
     <h2>Devices <span class="drv" id="drvSum" hidden></span> <span class="drv" id="tcSum" hidden></span></h2>
+    <div class="ready" id="ready" hidden></div>
     <div class="bar">
       <button class="small" data-sel="all">All</button>
       <span id="grpBtns"></span>
@@ -273,6 +284,11 @@
   </div>
 </dialog>
 
+<dialog id="dAsk">
+  <h3 id="askTitle"></h3>
+  <div class="dbody" id="askBody"></div>
+  <div class="dfoot"><button id="askNo">Cancel</button><button class="rec" id="askYes">OK</button></div>
+</dialog>
 <dialog id="dPin">
   <h3>PIN needed</h3>
   <div class="dbody">
@@ -465,6 +481,10 @@ $('bRec').onclick = () => {
 $('bRoll').onclick = async () => {
   const t = selected().filter(d => d.caps.includes('record'));
   if (!t.length) return;
+  // review 4.1: open items from the pre-roll check are shown once; it never blocks the roll
+  const open = S.ready && S.ready.state === 'open' ? S.ready.items : [];
+  if (open.length && !(await ask({ title: 'Roll anyway?', yes: '● Rec + EDL', no: 'Not yet',
+    html: `<p>Before you roll, these aren't right yet:</p><ul>${open.map(i => `<li>${esc(i.text)}</li>`).join('')}</ul><p>Record ${t.length === 1 ? esc(t[0].name) : `the ${t.length} selected devices`}${S.edl.active ? '' : ' and start the EDL log'} anyway?</p>` }))) return;
   const jobs = [run('record', t.map(d => ({ id: d.id })))];
   if (S.edl.active) logLine('EDL already logging — kept the current file');
   else if (!S.sw.configured) logLine(`EDL not started: ${S.sw.range ? S.sw.label + ' is' : 'no switcher is'} not set up (Settings → Switcher)`, 'bad');
@@ -889,10 +909,36 @@ function render(s) {
   if (!focused(sn) && sn.value !== (s.showName || '')) { sn.value = s.showName || ''; sn.scrollLeft = sn.scrollWidth; }
   showSafePreview();
   if (built !== s.devices.map(d => d.id).join(',')) buildRows();
-  groupButtons(); updateRows(); renderEdl(); driveSummary();
+  groupButtons(); updateRows(); renderEdl(); driveSummary(); readyStrip();
   const w = $('setErr');
   w.hidden = !s.settingsError;
   if (s.settingsError) { w.textContent = 'SETTINGS NOT SAVED'; w.title = `config.json: ${s.settingsError}. The changes are live, and are saved as soon as the file can be written.`; }
+}
+// review 4.1: Ready to roll, from the server's check (so Rec + EDL asks about the same list)
+function readyStrip() {
+  const el = $('ready'), r = S.ready;
+  if (!r || !S.devices.length) { el.hidden = true; return; }
+  el.hidden = false;
+  el.className = 'ready ' + (r.state === 'ready' ? 'ok' : r.state);
+  const h = r.state === 'ready' ? `<b>Ready to roll</b> every device online, stopped and set up the same; armed`
+    : r.state === 'rolling' ? `<b>Rolling</b> every device is recording`
+    : `<b>Before you roll</b> ${r.items.map(i => `<span>${esc(i.text)}</span>`).join('')}`;
+  if (el._h !== h) { el._h = h; el.innerHTML = h; }
+}
+// the in-page question (review 5.9): a promise, true for the go button. Live updates keep running behind it,
+// Enter doesn't answer it (the focus starts on Cancel), Esc is Cancel. wait: the go button is held off that
+// many ms, so a quick double press can't answer it.
+function ask({ title, html, yes = 'OK', no = 'Cancel', kind = 'rec', wait = 0 }) {
+  return new Promise(res => {
+    const d = $('dAsk'), y = $('askYes'), n = $('askNo');
+    $('askTitle').textContent = title; $('askTitle').className = kind === 'danger' ? 'danger' : '';
+    $('askBody').innerHTML = html; y.textContent = yes; n.textContent = no;
+    y.className = kind === 'stop' ? 'stop' : kind === 'danger' ? 'danger' : 'rec';
+    y.disabled = wait > 0; if (wait > 0) setTimeout(() => { y.disabled = false; }, wait);
+    const done = v => { d.close(); y.onclick = n.onclick = d.oncancel = null; res(v); };
+    y.onclick = () => done(true); n.onclick = () => done(false); d.oncancel = e => { e.preventDefault(); done(false); };
+    d.showModal(); n.focus();
+  });
 }
 // which load the drives in the decks show, read from their names: amber when they're not all one load
 function driveSummary() {

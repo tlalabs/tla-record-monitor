@@ -240,6 +240,16 @@ device that doesn't exist does the rest and lists that one as `no such device` i
 
 Switch between pages with the **Monitor / Control / Settings** tabs at the top left of any page.
 
+**Ready to roll.** A strip under the Devices heading does the pre-roll check for you. Green
+**READY TO ROLL** when every device (bypassed ones aside) is online and stopped, the drives are all
+from one load, each has more room than the low-media alarm, the clip names are set and carry the show
+name, every HyperDeck has a picture on its input and is set up like the others (codec, video format,
+inputs, timecode), the switcher is connected with every ISO deck mapped (the line TC deck may be
+unmapped: it's usually the line cut), a line TC deck is chosen, and the show is armed. Otherwise amber
+**BEFORE YOU ROLL** with a short list of what isn't right. Once everything records it says
+**ROLLING**. **● Rec + EDL** with anything still on the list asks once (*Roll anyway?*, listing them);
+it never stops you rolling. Enter answers *Not yet*, so a stray key press can't roll.
+
 **Renaming a device:** click the ✎ next to its name (or double-click the name), type, press
 Enter. Esc, or an empty name, cancels. The new name is used everywhere: monitor tiles, logs, and
 EDL files (reel names use the first 8 letters and numbers), and it's saved with the settings, so

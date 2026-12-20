@@ -650,6 +650,19 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > Tested against the mocks on Node 18.15: a new suite (12 checks: stopped, already recording at start,
 > counted from Record, the run-out time, the least room, a dropout while recording, Stop and Record
 > again, nothing recording), the monitor page suites, and the pages in Chromium (demo).
+>
+> **4.1 (done): the pre-roll check.** A "Ready to roll" strip at the top of the Control page's Devices
+> section, worked out by the server (`ready` in the snapshot) so the page and Rec + EDL see the same
+> list: offline, already recording, drives from more than one load, room under the low-media alarm,
+> clip names not set or not carrying the show name (read from the deck where it reports it), no video
+> input, set up differently (codec, video format, inputs, timecode mode), the switcher not connected,
+> HyperDecks with no switcher source (the line TC deck aside), no line TC deck, disarmed. Bypassed
+> devices are left out. Green when clear, ROLLING once everything records. Rec + EDL with open items
+> asks once in an in-page question (the first use of 5.9's `ask()`: the page keeps updating behind it,
+> Enter answers *Not yet*); it never blocks.
+> Tested against the mocks on Node 18.15: a new suite (14 checks: each kind of item, the line TC deck
+> unmapped, a bypassed device, recording and rolling) and a Chromium check (the strip, the question,
+> Enter, live updates behind it, ready going straight through).
 
 ---
 

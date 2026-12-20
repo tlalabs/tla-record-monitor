@@ -3485,6 +3485,36 @@ function leastRoom(list) {
   const d = rec.reduce((a, b) => b.remainingSec < a.remainingSec ? b : a);
   return { name: d.name, sec: d.remainingSec, until: d.untilText };
 }
+// review 4.1: the pre-roll check for the Control page's "Ready to roll" strip and Rec + EDL. Each open item is
+// { k, text }. 'rolling' once every active device is recording (the check is for before the roll). Never
+// blocks anything: Rec + EDL asks once.
+function readyCheck(list) {
+  const act = list.filter(d => !d.bypassed), items = [];
+  const names = l => l.length <= 4 ? l.join(', ') : `${l.slice(0, 3).join(', ')} and ${l.length - 3} more`;
+  const add = (k, text, l) => { if (l.length) items.push({ k, text: `${text}: ${names(l)}`, who: l }); };
+  if (act.length && act.every(d => d.online && d.recording)) return { state: 'rolling', items: [] };
+  add('offline', 'Offline', act.filter(d => !d.online).map(d => d.name));
+  add('recording', 'Already recording', act.filter(d => d.online && d.recording).map(d => d.name));
+  const ls = loadSummary();
+  if (ls && (Object.keys(ls.loads).length > 1 || ls.unknown.length)) items.push({ k: 'loads', text: `Drives not all from one load: ${Object.entries(ls.loads).map(([l, w]) => `LOAD ${l} on ${w.length}`).concat(ls.unknown.length ? [`${ls.unknown.length} not named for a load`] : []).join(', ')}`, who: [] });
+  add('room', `Under ${W.lowRemainingMinutes} min of room`, act.filter(d => d.online && d.remainingSec != null && d.remainingSec < W.lowRemainingMinutes * 60).map(d => `${d.name} (${Math.floor(d.remainingSec / 60)} min)`));
+  const show = safeName(cfg.showName || '').toLowerCase();
+  const named = d => (d.deckPrefix != null ? d.deckPrefix : d.prefix) || '';
+  const canName = act.filter(d => d.online && d.caps && d.caps.includes('prefix'));
+  add('names', 'Clip names not set', canName.filter(d => !named(d)).map(d => d.name));
+  if (show) add('show', `Clip names not for ${cfg.showName}`, canName.filter(d => named(d) && !named(d).toLowerCase().includes(show)).map(d => `${d.name} (${named(d)})`));
+  add('input', 'No video input', act.filter(d => d.noInput).map(d => d.name));
+  add('setup', 'Set up differently', act.filter(d => d.online && (d.codecOff || d.vfOff || (d.setupOff && d.setupOff.length) || d.tcMode))
+    .map(d => `${d.name} (${[d.codecOff && 'codec', d.vfOff && 'video format', ...(d.setupOff || []).map(o => o.tag), d.tcMode && 'TC mode'].filter(Boolean).join(', ')})`));
+  if (sw && cfg.switcher.type !== 'none') {
+    const si = sw.info();
+    if (!si.online) items.push({ k: 'switcher', text: `${si.label || 'The switcher'} isn't ${cfg.switcher.type === 'tsl' ? 'sending tally' : 'connected'}`, who: [] });
+    add('mapping', `No ${SRC_WORD[cfg.switcher.type] || 'switcher source'}`, act.filter(d => d.type === 'hyperdeck' && d.src == null && d.id !== runtime.edlRef).map(d => d.name));
+  }
+  if (!runtime.edlRef || !list.some(d => d.id === runtime.edlRef)) items.push({ k: 'linetc', text: 'No line TC deck chosen (the EDL uses the PC clock)', who: [] });
+  if (!runtime.armed) items.push({ k: 'armed', text: 'Disarmed', who: [] });
+  return { state: items.length ? 'open' : 'ready', items };
+}
 const snapshot = () => {
   const list = devices.map(d => d.snapshot());
   const active = list.filter(d => d.level !== 'bypass');
@@ -3505,6 +3535,7 @@ const snapshot = () => {
       least: leastRoom(list),
     },
     devices: list,
+    ready: readyCheck(list),
   };
 };
 

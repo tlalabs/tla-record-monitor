@@ -260,6 +260,8 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     Control page asks (`info().resumable`; `/api/edl` actions `resume` and `close-old`), and
     `closeOld()` ends the last cut at `aliveAt` with a `-- RESTART` and END line. `start()` closes a
     pending one first.
+  - `readyCheck(list)` (review 4.1): the pre-roll check, `snapshot.ready` = { state: ready | open | rolling,
+    items [{k, text, who}] }; bypassed devices left out; the line TC deck may be unmapped.
   - `edlShows()` / `zipFiles()`: the EDL file list grouped by show, and its .zip download (deflate
     from Node's own zlib).
   - `Sim` / `SimVMix` / `SimTsl` / `SimAtem`: demo-mode simulators (demo drives are named from the
@@ -325,7 +327,8 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   And the video format (review 3.1): a chip before the codec on the tile (`NO INPUT` in red with no
   picture), the Control page's Video column. The tile's chips wrap under the source label rather than
   squeeze it.
-- `public/control.html`: control page. The table is built once and updated in place, so typing in
+- `public/control.html`: control page. `readyStrip()` shows `S.ready`; `ask()` is the in-page question
+  (`#dAsk`: a promise; focus on Cancel so Enter never confirms; `wait` holds the go button off; review 5.9). The table is built once and updated in place, so typing in
   a field isn't wiped by the 4×/s updates. Keep that property for any new inputs. The Activity list
   (bottom) polls `/api/log?since=` every 2 s and only adds lines.
 - `public/settings.html`: settings page (the House settings section is `F.house()`, `type: 'house'` selects:

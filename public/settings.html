@@ -57,6 +57,8 @@
   .banner { padding: 10px 14px; border-radius: 8px; font-size: 13px; line-height: 1.45; border: 1px solid; }
   .banner.info { background: #0f1a2a; border-color: #2c4a75; color: #b9d0f0; }
   .banner.warn { background: #2a1a08; border-color: var(--warn); color: var(--warn); }
+  .banner.nudge { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+  .banner.nudge a { color: #ffd28a; font-weight: 800; } .banner.nudge button { padding: 3px 10px; font-size: 11px; }
   .banner.demo { background: #2a2208; border-color: #6b5a12; color: #f0d77a; }
   .banner code { font: 12px var(--mono); }
 
@@ -687,10 +689,20 @@ function renderBanners() {
   else if (info.oldLayout) b.push(['info', 'config.json is in the v2.4 layout. The next save rewrites it in the new layout; the current file is kept as config.backup.json.']);
   if (S && S.settingsError) b.push(['warn', `<b>SETTINGS NOT SAVED TO DISK.</b> config.json: ${esc(S.settingsError)}. The changes are live, and are saved as soon as the file can be written.`]);
   if (S && S.restartPort) b.push(['info', `The HTTP port is set to ${esc(S.restartPort)}: the pages move there the next time the server starts (they're on ${esc(info.listenPort)} now).`]);
+  if (S && S.pinNudge && !info.pinSet) b.push(['warn nudge', 'No PIN is set: anyone who can open these pages can change the settings and format media. <a href="#pin" data-nudge="go">Set a PIN</a> <button data-nudge="off" title="Hide this notice on every screen">Dismiss</button>']);
   if (edlLocked()) b.push(['info', `<b>The EDL is logging</b> (${S.edl.count} cut${S.edl.count === 1 ? '' : 's'}). Frame rate and the EDL settings are locked until it stops. Saving keeps it logging; changes that would affect the log ask first.`]);
   const html = b.map(([c, t]) => `<div class="banner ${c}">${t}</div>`).join('');
   if ($('banners').innerHTML !== html) $('banners').innerHTML = html;
 }
+// review 2.4: the "no PIN" notice: Set a PIN goes to the PIN section, Dismiss hides it on every screen
+$('banners').addEventListener('click', async e => {
+  const n = e.target.closest('[data-nudge]'); if (!n) return;
+  e.preventDefault();
+  if (n.dataset.nudge === 'go') return goPin();
+  const r = await post('/api/pin-nudge', { dismissed: true });
+  if (S) S.pinNudge = !!r.pinNudge; renderBanners();
+});
+function goPin() { const s = $('fPin').closest('section'); s.scrollIntoView({ behavior: 'smooth', block: 'start' }); setTimeout(() => { const b = $('pinChange') || $('fPin').querySelector('button,input'); if (b) b.focus({ preventScroll: true }); }, 400); }
 let lockShown = null;
 function edlLock() {
   const l = edlLocked(); if (l === lockShown) return; lockShown = l;
@@ -711,6 +723,7 @@ function renderAll() {
   lockShown = edlLocked();
   $('lockBtn').hidden = !info.pinSet;
   markErrors(); dirtyUpdate();
+  if (location.hash === '#pin' && !renderAll.went) { renderAll.went = true; goPin(); } // from the Control page's "Set a PIN"
 }
 const flat = c => {
   const out = {};

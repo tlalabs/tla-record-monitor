@@ -558,7 +558,7 @@ let cfg = normalize(cfgRaw);
 let cfgDisk = { v3: cfgRaw.configVersion === 3, hash: SETUP ? null : sha(cfgText) }; // what config.json on disk holds
 let diskNames = Object.fromEntries((Array.isArray(cfgRaw.devices) ? cfgRaw.devices : []).filter(isObj).map(d => [d.id, d.name]));
 
-let runtime = { armed: cfg.startArmed !== false, bypass: {}, prefix: {}, edlRef: '', edlOffset: 0, lastLoad: null, lastLoadAt: null, lastFs: '', edlRun: null };
+let runtime = { armed: cfg.startArmed !== false, bypass: {}, prefix: {}, edlRef: '', edlOffset: 0, lastLoad: null, lastLoadAt: null, lastFs: '', edlRun: null, pinNudgeOff: false };
 let savedRt = {};
 try { savedRt = JSON.parse(fs.readFileSync(RUNTIME, 'utf8')); } catch {}
 if (!isObj(savedRt)) savedRt = {};
@@ -582,6 +582,7 @@ function saveRuntime() {
   const out = { armed: runtime.armed, bypass: runtime.bypass, prefix: runtime.prefix, edlRef: runtime.edlRef, edlOffset: runtime.edlOffset,
     lastLoad: runtime.lastLoad, lastLoadAt: runtime.lastLoadAt, lastFs: runtime.lastFs,
     ...(runtime.edlRun ? { edlRun: runtime.edlRun } : {}), // EDL logging is on, to these files (review 2.5)
+    ...(runtime.pinNudgeOff ? { pinNudgeOff: true } : {}), // the "no PIN" notice was dismissed (review 2.4)
     labels: Object.fromEntries(cfg.devices.filter(d => d.label).map(d => [d.id, d.label])) };
   if (!cfgDisk.v3 || pendingFold) Object.assign(out, { // config.json doesn't hold these yet
     showName: cfg.showName,
@@ -3420,6 +3421,9 @@ function stopNeedsPin(b, req) {
   const ids = new Set((Array.isArray(b.targets) ? b.targets : []).filter(isObj).map(t => t.id));
   return devices.some(d => ids.has(d.c.id) && d.s.recording);
 }
+// review 2.4: with Format allowed and no PIN, anyone who can open the pages can change settings and erase media,
+// so Control and Settings say so in one line until it's dismissed (kept in runtime-state.json)
+const pinNudge = () => cfg.allowFormat !== false && !cfg.pin && !SETUP && !runtime.pinNudgeOff;
 function newPinSession(res) {
   const t = crypto.randomBytes(24).toString('hex');
   pinSessions.set(t, Date.now() + PIN_HOURS * 3600e3);
@@ -3534,7 +3538,7 @@ const snapshot = () => {
   return {
     title: cfg.title || 'RECORD MONITOR', version: V_SHORT, build: BUILD_TEXT, demo: DEMO, armed: runtime.armed, now: Date.now(), warnings: W,
     showName: cfg.showName, edlRef: runtime.edlRef, edlOffset: runtime.edlOffset,
-    setup: SETUP, pinRequired: !!cfg.pin, settingsError: cfgSave.error, restartPort: cfg.httpPort !== LISTEN_PORT ? cfg.httpPort : null,
+    setup: SETUP, pinRequired: !!cfg.pin, pinNudge: pinNudge(), settingsError: cfgSave.error, restartPort: cfg.httpPort !== LISTEN_PORT ? cfg.httpPort : null,
     sw: sw ? sw.info() : { configured: false, type: cfg.switcher.type, label: SW_TYPES[cfg.switcher.type] || '', field: srcField(), word: SRC_WORD[cfg.switcher.type] || '', range: SRC_RANGE[srcField()] || null, program: [], sources: [], changes: [] },
     edl: edl.info(),
     tcCheck: tcCheck.info(),
@@ -3829,6 +3833,11 @@ const server = http.createServer(async (req, res) => {
         const was = runtime.armed; runtime.armed = b.armed; saveRuntime();
         act(`show ${runtime.armed ? 'ARMED' : 'DISARMED'}${was === runtime.armed ? ' (it already was)' : ''}`, from);
         return json(res, 200, { armed: runtime.armed });
+      }
+      if (url === '/api/pin-nudge') { // review 2.4: the "no PIN" notice, dismissed (or brought back) for every screen
+        if (typeof b.dismissed !== 'boolean') return json(res, 400, { error: 'Send {"dismissed": true} or {"dismissed": false}' });
+        if (runtime.pinNudgeOff !== b.dismissed) { runtime.pinNudgeOff = b.dismissed; saveRuntime(); act(`the "no PIN set" notice ${b.dismissed ? 'dismissed' : 'brought back'}`, from); }
+        return json(res, 200, { dismissed: runtime.pinNudgeOff, pinNudge: pinNudge() });
       }
       if (url === '/api/bypass') {
         const d = devices.find(x => x.c.id === b.id);

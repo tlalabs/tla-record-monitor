@@ -215,7 +215,9 @@ as a .json. Profiles and exports include device passwords (never the PIN), so lo
 Name clips and the monitor never do, and Stop only if you turn on **PIN for Stop** (Settings →
 Advanced): then stopping a device that's recording needs the PIN too (a Stop on a device that isn't
 recording, and closing the EDL log, never do). An unlock lasts 12 hours on that browser, **Lock** ends it
-early, and five wrong tries lock that screen out for a minute. The pages are plain HTTP, so the PIN keeps
+early, and five wrong tries lock that screen out for a minute. While no PIN is set and Format is allowed,
+the Control and Settings pages say so in one amber line, with **Set a PIN** and **Dismiss** (dismissed for
+every screen, and remembered after a restart). The pages are plain HTTP, so the PIN keeps
 the crew out of Settings rather than stopping someone determined. **Forgotten PIN:** stop the server,
 delete the `"pin"` line from `config.json`, start it again.
 

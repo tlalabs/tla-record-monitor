@@ -106,6 +106,11 @@
   .files .sh .zip { margin-left: auto; white-space: nowrap; }
   .files .fl { display: flex; gap: 14px; flex-wrap: wrap; padding-left: 2px; }
   .files .live { color: var(--rec); }
+  /* review 2.4: no PIN set */
+  .nudge { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 7px 20px; background: #2a1a08; border-bottom: 1px solid #5a3a0a; color: var(--warn); font: 600 12px var(--sans); }
+  .nudge[hidden] { display: none; }
+  .nudge a { color: #ffd28a; font-weight: 800; }
+  .nudge button { padding: 3px 10px; font-size: 11px; }
   .savebad { background: #2a1a08; border: 1px solid #f5a300; color: var(--warn); padding: 10px 12px; border-radius: 6px; font-size: 13px; line-height: 1.45; }
   .hint { font-size: 12px; color: var(--dim); line-height: 1.45; }
   .hwarn { font: 800 12px var(--mono); letter-spacing: .06em; color: #140c00; background: var(--warn); padding: 6px 10px; border-radius: 5px; text-decoration: none; }
@@ -184,6 +189,8 @@
   <div class="spacer"></div>
   <a class="hwarn" id="setErr" href="/settings" hidden></a>
 </header>
+<div class="nudge" id="pinNudge" hidden>No PIN is set: anyone who can open these pages can change the settings and format media.
+  <a href="/settings#pin">Set a PIN</a><button id="nudgeOff" title="Hide this notice on every screen">Dismiss</button></div>
 
 <main>
   <section>
@@ -927,10 +934,12 @@ function render(s) {
   showSafePreview();
   if (built !== s.devices.map(d => d.id).join(',')) buildRows();
   groupButtons(); updateRows(); renderEdl(); driveSummary(); readyStrip();
+  if ($('pinNudge').hidden === !!s.pinNudge) $('pinNudge').hidden = !s.pinNudge;
   const w = $('setErr');
   w.hidden = !s.settingsError;
   if (s.settingsError) { w.textContent = 'SETTINGS NOT SAVED'; w.title = `config.json: ${s.settingsError}. The changes are live, and are saved as soon as the file can be written.`; }
 }
+$('nudgeOff').onclick = () => post('/api/pin-nudge', { dismissed: true }).then(r => { $('pinNudge').hidden = !r.pinNudge; });
 // review 4.1: Ready to roll, from the server's check (so Rec + EDL asks about the same list)
 function readyStrip() {
   const el = $('ready'), r = S.ready;

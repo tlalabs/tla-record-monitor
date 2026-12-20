@@ -691,6 +691,15 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > the held button, live updates behind it, disarmed, PIN for Stop through the API and the page, Disarm on
 > the monitor page, Discard and a profile question in Settings, no native pop-up anywhere), and the
 > suites that answered the old pop-ups (Format, Settings, the monitor page, renames, Stop + EDL wording).
+>
+> **2.4 (done): a nudge for a PIN.** With Format allowed and no PIN set, the Control page (a thin amber
+> line under the header) and the Settings page (a banner at the top) say *No PIN is set: anyone who can
+> open these pages can change the settings and format media*, with **Set a PIN** (opens Settings at the
+> PIN section, its button ready) and **Dismiss**. Dismissing hides it on every screen and is kept in
+> `runtime-state.json` (`pinNudgeOff`), so it stays gone after a restart; setting a PIN or turning Format
+> off also hides it.
+> Tested in Chromium against the mocks: a new suite (13 checks: both pages, Set a PIN, Dismiss on each
+> page and on the other screen, runtime-state.json, Format off, a PIN set and turned off again).
 
 ---
 

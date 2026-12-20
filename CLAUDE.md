@@ -346,7 +346,7 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   Since v3 it also holds deck names, source labels (`label`), switcher mapping (`vmixInput`,
   `tslSource`, `atemInput`: one each, so a deck keeps its mapping for every switcher) and show name.
 - `runtime-state.json` (created at run time): armed, bypass, clip prefixes, EDL reference deck and
-  offset, `edlRun` while logging (what a restart carries on from), the load formatted last (`lastLoad`, `lastLoadAt`, `lastFs`), plus a copy of the labels so
+  offset, `pinNudgeOff` (the "no PIN set" notice dismissed: review 2.4, `pinNudge()`, `POST /api/pin-nudge`), `edlRun` while logging (what a restart carries on from), the load formatted last (`lastLoad`, `lastLoadAt`, `lastFs`), plus a copy of the labels so
   v2.4 still shows them after a rollback.
 - Written next to the config at run time, all git-ignored: `config.backup.json`,
   `config.outside-edit.json`, `config_unsaved.json`, `profiles/`, `edl-demo/`, `monitor-crash.log`,

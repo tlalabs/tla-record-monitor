@@ -99,8 +99,14 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
 ## Files
 
 - `server.js`: everything server-side, in one file, in this order:
-  - `VERSION` (3.0.0; `package.json` and `package-lock.json` say the same: change all three), shown
-    as `V_SHORT` (3.0) on the pages, in the window title and first line, and in each .txt header.
+  - `VERSION` (3.1.0; `package.json` and `package-lock.json` say the same: change all three), shown
+    as `V_SHORT` (3.1) on the pages, in the window title and first line, and in each .txt header.
+    **Every release zip gets a new version** (the user: never two builds with the same number): the
+    patch for fixes, the minor for new features or a change to what goes in the EDL files (review 1.7).
+    `BUILD` / `BUILD_TEXT`: `build.json` next to `server.js` (commit and date, written into the zip when
+    it's made, git-ignored), else the commit from `.git` (`dev build`, read from the files, not by
+    running git), else `build unknown`. Shown beside the version in the first line, the .txt header,
+    Settings → Advanced, `monitor-crash.log`, and as the tooltip on each page's version.
   - `--shortcut` / `--startup`: `shellLink()` writes a .lnk byte by byte (MS-SHLLINK: header, an ID
     list This PC › drive › folders › file with v3 `BEEF0004` long names, LinkInfo with the ANSI and
     Unicode path, then description, relative path, start-in folder, arguments and icon). The relative

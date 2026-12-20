@@ -829,7 +829,7 @@ async function loadFiles() {
 function render(s) {
   S = s;
   $('demo').hidden = !s.demo;
-  if (s.version) $('ver').textContent = 'v' + s.version;
+  if (s.version) { $('ver').textContent = 'v' + s.version; $('ver').title = s.build || ''; }
   const sn = $('showName');
   if (!focused(sn) && sn.value !== (s.showName || '')) { sn.value = s.showName || ''; sn.scrollLeft = sn.scrollWidth; }
   showSafePreview();

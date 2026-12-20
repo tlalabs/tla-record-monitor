@@ -23,9 +23,34 @@ const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
 
-// the version: shown on every page, in the server window and in each EDL log (package.json says the same)
-const VERSION = '3.0.0';
-const V_SHORT = VERSION.replace(/\.0$/, ''); // 3.0
+// the version: shown on every page, in the server window and in each EDL log (package.json says the same).
+// Every release zip gets a new one (review 1.7): never two builds with the same number.
+const VERSION = '3.1.0';
+const V_SHORT = VERSION.replace(/\.0$/, ''); // 3.1
+// which build this is (review 1.7). build.json, written into the release zip when it's made, says the
+// commit and date it was built from. Run from a git checkout instead, it's the commit there ("dev
+// build": it may have changes since). Neither: "build unknown". Shown with the version in Settings →
+// Advanced, the server window's first line, each .txt header and monitor-crash.log.
+function buildInfo() {
+  try {
+    const b = JSON.parse(fs.readFileSync(path.join(__dirname, 'build.json'), 'utf8'));
+    if (b && /^[0-9a-f]{7,40}$/.test(b.commit)) return { commit: b.commit.slice(0, 7), date: /^\d{4}-\d\d-\d\d$/.test(b.date) ? b.date : '', dev: false };
+  } catch {}
+  try {
+    const git = path.join(__dirname, '.git');
+    let head = fs.readFileSync(path.join(git, 'HEAD'), 'utf8').trim();
+    const ref = head.match(/^ref: (\S+)$/);
+    if (ref) {
+      const f = path.join(git, ...ref[1].split('/'));
+      head = fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim()
+        : ((fs.readFileSync(path.join(git, 'packed-refs'), 'utf8').split(/\r?\n/).find(l => l.endsWith(' ' + ref[1])) || '').split(' ')[0]);
+    }
+    if (/^[0-9a-f]{40}$/.test(head)) return { commit: head.slice(0, 7), date: '', dev: true };
+  } catch {}
+  return { commit: '', date: '', dev: false };
+}
+const BUILD = buildInfo();
+const BUILD_TEXT = BUILD.commit ? `${BUILD.dev ? 'dev build' : 'build'} ${BUILD.commit}${BUILD.date ? ' ' + BUILD.date : ''}` : 'build unknown';
 const args = process.argv.slice(2);
 const DEMO = args.includes('--demo');
 const DEBUG = args.includes('--debug');
@@ -2024,7 +2049,7 @@ const edl = {
     this.txt.add([
       `EDIT LOG — ${cfg.showName}`,
       `Started ${t.toLocaleString()}`,
-      `Logged by WPT Record Monitor ${V_SHORT}`,
+      `Logged by WPT Record Monitor ${V_SHORT} (${BUILD_TEXT})`,
       `Line TC source: ${chosen ? chosen.c.name + ' timecode' : 'computer time of day'}${runtime.edlOffset ? `  (offset ${runtime.edlOffset} frames)` : ''}`,
       `ISO TC = timecode on the deck recording that camera at the moment of the cut`,
       '',
@@ -3109,7 +3134,7 @@ const snapshot = () => {
   const list = devices.map(d => d.snapshot());
   const active = list.filter(d => d.level !== 'bypass');
   return {
-    title: cfg.title || 'RECORD MONITOR', version: V_SHORT, demo: DEMO, armed: runtime.armed, now: Date.now(), warnings: W,
+    title: cfg.title || 'RECORD MONITOR', version: V_SHORT, build: BUILD_TEXT, demo: DEMO, armed: runtime.armed, now: Date.now(), warnings: W,
     showName: cfg.showName, edlRef: runtime.edlRef, edlOffset: runtime.edlOffset,
     setup: SETUP, pinRequired: !!cfg.pin, settingsError: cfgSave.error, restartPort: cfg.httpPort !== LISTEN_PORT ? cfg.httpPort : null,
     sw: sw ? sw.info() : { configured: false, type: cfg.switcher.type, label: SW_TYPES[cfg.switcher.type] || '', field: srcField(), word: SRC_WORD[cfg.switcher.type] || '', range: SRC_RANGE[srcField()] || null, program: [], sources: [], changes: [] },
@@ -3283,7 +3308,7 @@ function settingsInfo() {
 function versions() {
   let atem = '';
   try { atem = JSON.parse(fs.readFileSync(path.join(__dirname, 'node_modules', 'atem-connection', 'package.json'), 'utf8')).version || ''; } catch {}
-  return { app: V_SHORT, node: process.version.replace(/^v/, ''), atem };
+  return { app: V_SHORT, build: BUILD_TEXT, node: process.version.replace(/^v/, ''), atem };
 }
 // the Settings page, profiles, Test and the PIN itself; [status, body] or null if it isn't one of these
 async function settingsRoute(req, res, url, q, b) {
@@ -3453,7 +3478,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(404); res.end();
   } catch (e) { if (!res.headersSent) json(res, 400, { error: e.message }); else res.end(); }
 }).listen(LISTEN_PORT, () => {
-  log(`WPT Record Monitor ${V_SHORT} · ${cfg.title || 'Record monitor'} ${DEMO ? '(DEMO MODE: settings are not saved; EDL logs go to edl-demo) ' : ''}${DEBUG ? '(DEBUG) ' : ''}— monitor http://localhost:${LISTEN_PORT}   control http://localhost:${LISTEN_PORT}/control   settings http://localhost:${LISTEN_PORT}/settings  (${devices.length} devices${sw ? ', ' + SW_TYPES[sw.kind] : ''})`);
+  log(`WPT Record Monitor ${V_SHORT} (${BUILD_TEXT}) · ${cfg.title || 'Record monitor'} ${DEMO ? '(DEMO MODE: settings are not saved; EDL logs go to edl-demo) ' : ''}${DEBUG ? '(DEBUG) ' : ''}— monitor http://localhost:${LISTEN_PORT}   control http://localhost:${LISTEN_PORT}/control   settings http://localhost:${LISTEN_PORT}/settings  (${devices.length} devices${sw ? ', ' + SW_TYPES[sw.kind] : ''})`);
   if (SETUP) log(`No config file yet (${cfgPath}). Open http://localhost:${LISTEN_PORT}/settings to add the devices; Save creates it.`);
   else if (!DEMO && pendingFold) log('Settings: deck names, labels and vMix mapping are read from runtime-state.json, as in v2.4. The next settings save moves them into config.json (the current one is kept as config.backup.json).');
   else if (!DEMO && !cfgDisk.v3) log('Settings: config.json is in the v2.4 layout. The next settings save rewrites it in the new layout (the current one is kept as config.backup.json).');
@@ -3492,7 +3517,7 @@ function crash(kind, e) {
   crashing = true;
   const text = (e && e.stack) || String(e);
   try { log(`THE MONITOR HIT AN ERROR IT CAN'T CARRY ON FROM (${kind}):\n${text}`); } catch {}
-  if (!DEMO) try { fs.appendFileSync(path.join(CFG_DIR, 'monitor-crash.log'), `${new Date().toString()}  WPT Record Monitor ${VERSION}, ${kind}${edl.active ? `, while logging to ${edl.name}` : ''}\n${text}\n\n`); } catch {}
+  if (!DEMO) try { fs.appendFileSync(path.join(CFG_DIR, 'monitor-crash.log'), `${new Date().toString()}  WPT Record Monitor ${VERSION} (${BUILD_TEXT}), ${kind}${edl.active ? `, while logging to ${edl.name}` : ''}\n${text}\n\n`); } catch {}
   try { edl.persist(); } catch {}
   try { edl.rescue(); } catch {}
   try { capture.flushSync(); } catch {}

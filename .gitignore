@@ -18,4 +18,6 @@ tools/runtime-state.json
 *.log
 
 node_modules/
+# written into the release zip (which build it is): never committed
+build.json
 captures/

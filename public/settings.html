@@ -654,7 +654,7 @@ function renderAll() {
   renderSwitch();
   $('fDrives').innerHTML = F.drives.map(fieldHtml).join(''); drivePreview();
   $('fAlarms').innerHTML = F.alarms.map(fieldHtml).join('');
-  $('fAdv').innerHTML = F.adv.map(fieldHtml).join('') + (info.versions ? `<span class="lab">Version</span><div class="ctl hint" id="verInfo" style="padding-top:6px">WPT Record Monitor ${esc(info.versions.app)} · Node.js ${esc(info.versions.node)} · ATEM library ${info.versions.atem ? esc(info.versions.atem) : 'not installed (only needed for an ATEM)'}</div>` : '');
+  $('fAdv').innerHTML = F.adv.map(fieldHtml).join('') + (info.versions ? `<span class="lab">Version</span><div class="ctl hint" id="verInfo" style="padding-top:6px">WPT Record Monitor ${esc(info.versions.app)}${info.versions.build ? ` (${esc(info.versions.build)})` : ''} · Node.js ${esc(info.versions.node)} · ATEM library ${info.versions.atem ? esc(info.versions.atem) : 'not installed (only needed for an ATEM)'}</div>` : '');
   renderPin(); renderProfiles();
   lockShown = edlLocked();
   $('lockBtn').hidden = !info.pinSet;
@@ -848,7 +848,7 @@ const es = new EventSource('/events');
 es.onmessage = e => {
   S = JSON.parse(e.data);
   $('demo').hidden = !S.demo;
-  if (S.version) $('ver').textContent = 'v' + S.version;
+  if (S.version) { $('ver').textContent = 'v' + S.version; $('ver').title = S.build || ''; }
   if (!info || !form) return;
   updateStatus(); updateVmixSelects(); renderBanners(); edlLock(); renderLive();
 };

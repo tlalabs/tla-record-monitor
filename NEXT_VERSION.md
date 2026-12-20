@@ -1,6 +1,6 @@
 # WPT Record Monitor — changes for v3
 
-Written for version 2.4. Now 3.0: items 1–6 and 8 are done in code (7 is the review fixes, one at a time), and every check still to do on the
+Written for version 2.4. Now 3.1: items 1–6 and 8 are done in code (7 is the review fixes, one at a time), and every check still to do on the
 real kit is in `REAL_KIT_CHECKS.md`. Items are in priority order. Each has the problem, the change, and
 how to check it's done.
 
@@ -489,6 +489,18 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > badge stay the same elements; selected text stays selected; Bypass and Restore with the pointer on
 > the tile; a rename and Record show on the same tile; a deck removed in Settings rebuilds the tiles;
 > the full regression.
+>
+> **1.7 (done): a new version for every build, and a build id.** The user: never two builds with the
+> same version number. This is **3.1** (it carries 1.1, 2.1, 2.5, 5.1 and item 8, and the EDL files
+> changed: `-- TC CHECK` wording, `-- RESTART` lines). From now on every release zip gets its own
+> number. Each also says which build it is: `build.json`, written into the zip when it's made, holds
+> the commit and its date, and the monitor shows `build a6dbe33 2026-12-20` beside the version in the
+> server window's first line, at the top of each .txt (`Logged by WPT Record Monitor 3.1 (build …)`),
+> in Settings → Advanced, in `monitor-crash.log`, and as the tooltip on each page's version. Run from a
+> git checkout it says `dev build` and the commit; from anything else, `build unknown`.
+> Tested: the version and build on the pages, Settings, the first line and the .txt header; build.json
+> read from an unzipped release on Node 18.15; the commit read from a checkout with loose and packed
+> refs; a build.json with nonsense in it ignored.
 
 ---
 

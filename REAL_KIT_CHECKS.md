@@ -18,10 +18,11 @@ Covers v3 items 1–6 and 8 (`NEXT_VERSION.md`) and the checks still open from v
 - [ ] Unzip the release next to (not over) the current monitor folder, and copy `config.json` and
       `runtime-state.json` across. Keep the old folder until the checks are done.
 - [ ] `node -v` says v18.15 or newer.
-- [ ] `node server.js` starts. The window's title bar and first line say **WPT Record Monitor 3.0**,
-      and every page has **v3.0** next to its title.
+- [ ] `node server.js` starts. The window's title bar and first line say **WPT Record Monitor 3.1**
+      (the first line also says which build, e.g. `build a6dbe33 2026-12-20`), and every page has
+      **v3.1** next to its title.
 - [ ] Windows Firewall asks whether Node.js may use the network: allow it on private networks.
-- [ ] Settings → Advanced → Version: WPT Record Monitor 3.0, the Node.js version, ATEM library
+- [ ] Settings → Advanced → Version: WPT Record Monitor 3.1 with the same build, the Node.js version, ATEM library
       3.11.1. (If it says the ATEM library is "not installed", the `node_modules` folder didn't come
       across from the zip.)
 - [ ] Ctrl+C, then `node server.js --shortcut --startup`. It lists three shortcuts it made: Desktop,
@@ -31,7 +32,7 @@ Covers v3 items 1–6 and 8 (`NEXT_VERSION.md`) and the checks still open from v
 - [ ] Before opening it for the first time, copy the desktop shortcut to a USB stick (right-click →
       Copy, then paste on the stick). Windows may rewrite a shortcut the first time it opens it; the
       copy shows whether it needed to.
-- [ ] Double-click the desktop shortcut. A command prompt titled **WPT Record Monitor 3.0** opens
+- [ ] Double-click the desktop shortcut. A command prompt titled **WPT Record Monitor 3.1** opens
       and the monitor runs. Nothing is blocked. (If Windows blocks it, note the exact message.)
 - [ ] The Start menu has **WPT Record Monitor**, and it starts the same way.
 - [ ] Start logging on the Control page, then close the server window with its **X**. Start it

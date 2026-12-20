@@ -211,7 +211,7 @@ function render(s) {
   state = s;
   document.title = (s.summary.alarms.length ? `⚠ ${s.summary.alarms.length} — ` : '') + s.title;
   setText($('title'), s.title);
-  if (s.version) setText($('ver'), 'v' + s.version);
+  if (s.version) { setText($('ver'), 'v' + s.version); setAttr($('ver'), 'title', s.build || ''); }
   $('demo').hidden = !s.demo;
   const arm = $('arm'); setText(arm, s.armed ? 'Armed' : 'Disarmed'); arm.classList.toggle('on', s.armed);
 

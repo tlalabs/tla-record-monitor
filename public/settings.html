@@ -133,7 +133,7 @@
 </head>
 <body>
 <header>
-  <div class="title">RECORD <small>SETTINGS</small></div><span class="ver" id="ver"></span>
+  <span class="brand" id="brand" hidden></span><div class="title">RECORD <small>SETTINGS</small></div><span class="ver" id="ver"></span>
   <nav class="tabs"><a href="/">Monitor</a><a href="/control">Control</a><a class="on" href="/settings">Settings</a></nav>
   <div class="demo" id="demo" hidden>DEMO</div>
   <div class="spacer"></div>
@@ -254,6 +254,7 @@ const F = {
   show: [
     { k: 'title', label: 'Title', type: 'text', max: 60, hint: 'Shown at the top of the monitor page.' },
     { k: 'showName', label: 'Show name', type: 'text', max: 40, hint: 'Used in clip names and EDL file names. Also editable at the top of the Control page.' },
+    { k: 'theme', label: 'Theme', type: 'theme', hint: () => `The look of the three pages: colours, fonts, and a logo in the header. The status colours (recording, warnings, alarms) stay the same in every theme. Themes are in public\\assets\\themes next to server.js.${info.themeMissing && form.theme === info.settings.theme ? ` <b style="color:var(--warn)">The file for ${esc(form.theme)} is missing: the pages use the standard look.</b>` : ''}` },
     { k: 'edl.fps', label: 'Frame rate', type: 'fps', edl: true },
     { k: 'edl.dropFrame', label: 'Drop frame', type: 'df', edl: true, hint: "Auto follows the decks' timecode (a ; means drop frame)." },
     { k: 'edl.folder', label: 'EDL folder', type: 'text', max: 260, edl: true, hint: () => `A folder name next to config.json, or a full path. Now: <b>${esc(info.edlDir)}</b>${info.demo ? ' (demo logs always go to edl-demo)' : ''}` },
@@ -312,6 +313,12 @@ function fieldHtml(f) {
     if (v && v !== 'off' && !seen.has(String(v).toLowerCase())) opts.push([v, v]);
     const list = [['', 'Same as most decks'], ...(f.codec ? [] : [['off', "Don't check"]]), ...opts];
     input = `<select ${attrs} data-t="str" style="max-width:240px">${list.map(([x, t]) => `<option value="${esc(x)}"${String(x) === String(v ?? '') ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
+  }
+  else if (f.type === 'theme') {
+    // review 8.2: the themes in public/assets/themes, and the one saved even when its file is gone
+    const list = [['', 'Standard'], ...(info.themes || []).map(t => [t.name, t.label])];
+    if (v && !list.some(([x]) => x === v)) list.push([v, `${v} (file missing)`]);
+    input = `<select ${attrs} data-t="str" style="max-width:240px">${list.map(([x, t]) => `<option value="${esc(x)}"${x === (v || '') ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
   }
   else if (f.type === 'df') input = `<select ${attrs} data-t="df" style="max-width:140px">${[['auto', null], ['on', true], ['off', false]].map(([t, x]) => `<option value="${t}"${x === v ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
   const hint = typeof f.hint === 'function' ? f.hint() : f.hint ? (f.k.startsWith('drives.') ? f.hint : esc(f.hint)) : '';
@@ -685,7 +692,7 @@ function renderAll() {
   $('fDrives').innerHTML = F.drives.map(fieldHtml).join(''); drivePreview();
   $('fAlarms').innerHTML = F.alarms.map(fieldHtml).join('');
   $('fHouse').innerHTML = F.house().map(fieldHtml).join('') + `<span class="lab"></span><div class="ctl hint">The monitor only reads these from the decks; it never changes them.</div>`;
-  $('fAdv').innerHTML = F.adv.map(fieldHtml).join('') + (info.versions ? `<span class="lab">Version</span><div class="ctl hint" id="verInfo" style="padding-top:6px">WPT Record Monitor ${esc(info.versions.app)}${info.versions.build ? ` (${esc(info.versions.build)})` : ''} · Node.js ${esc(info.versions.node)} · ATEM library ${info.versions.atem ? esc(info.versions.atem) : 'not installed (only needed for an ATEM)'}</div>` : '');
+  $('fAdv').innerHTML = F.adv.map(fieldHtml).join('') + (info.versions ? `<span class="lab">Version</span><div class="ctl hint" id="verInfo" style="padding-top:6px">${esc(info.versions.product || 'Record Monitor')} ${esc(info.versions.app)}${info.versions.build ? ` (${esc(info.versions.build)})` : ''} · Node.js ${esc(info.versions.node)} · ATEM library ${info.versions.atem ? esc(info.versions.atem) : 'not installed (only needed for an ATEM)'}</div>` : '');
   renderPin(); renderProfiles();
   lockShown = edlLocked();
   $('lockBtn').hidden = !info.pinSet;
@@ -881,6 +888,7 @@ setInterval(async () => {
 const es = new EventSource('/events');
 es.onmessage = e => {
   S = JSON.parse(e.data);
+  applyTheme(S.theme);
   $('demo').hidden = !S.demo;
   if (S.version) { $('ver').textContent = 'v' + S.version; $('ver').title = S.build || ''; }
   if (!info || !form) return;

@@ -37,3 +37,19 @@ function ask({ title, html, text, yes = 'OK', no = 'Cancel', kind = ask.kind, wa
   });
 }
 ask.kind = ''; ask.kinds = { plain: '' }; ask.danger = 'warn';
+
+// The theme Settings chose (review 8.2), from the snapshot's theme: its stylesheet after the page's own, and its
+// logo or mark before the title. The server puts both in before it sends the page; this follows a change live.
+const brandHtml = t => !t ? '' : t.logo ? `<img src="${esc(t.logo)}" alt="${esc(t.mark || t.label)}">` : t.mark ? `<span class="mark">${esc(t.mark)}</span>` : '';
+function applyTheme(t) {
+  const key = t ? [t.css, t.logo, t.mark].join('|') : '';
+  if (applyTheme.key === key) return;
+  applyTheme.key = key;
+  let l = $('themeCss');
+  if (t) {
+    if (!l) { l = document.createElement('link'); l.id = 'themeCss'; l.rel = 'stylesheet'; document.head.appendChild(l); }
+    if (l.getAttribute('href') !== t.css) l.setAttribute('href', t.css);
+  } else if (l) l.remove();
+  const b = $('brand');
+  if (b) { const h = brandHtml(t); if (b.innerHTML !== h) b.innerHTML = h; b.hidden = !h; }
+}

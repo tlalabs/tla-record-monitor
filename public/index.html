@@ -139,7 +139,7 @@
 </head>
 <body>
 <header>
-  <div class="title" id="title">RECORD MONITOR</div><span class="ver" id="ver"></span>
+  <span class="brand" id="brand" hidden></span><div class="title" id="title">RECORD MONITOR</div><span class="ver" id="ver"></span>
   <nav class="tabs"><a class="on" href="/">Monitor</a><a href="/control">Control</a><a href="/settings">Settings</a></nav>
   <div class="demo" id="demo" hidden>DEMO</div>
   <div class="pill" id="pgm" hidden></div>
@@ -254,6 +254,7 @@ function updateTile(d, W, pgm) {
 
 function render(s) {
   state = s;
+  applyTheme(s.theme);
   document.title = (s.summary.alarms.length ? `⚠ ${s.summary.alarms.length} — ` : '') + s.title;
   setText($('title'), s.title);
   if (s.version) { setText($('ver'), 'v' + s.version); setAttr($('ver'), 'title', s.build || ''); }

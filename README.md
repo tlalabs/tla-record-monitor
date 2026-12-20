@@ -1,4 +1,4 @@
-# WPT Record Monitor
+# TLA Record Monitor
 
 Live record-status monitoring and control for 16 Blackmagic HyperDecks, a TASCAM DA-6400
 and REAPER, plus an edit decision list built from the switcher's program tally: vMix, a TSL
@@ -16,7 +16,7 @@ Needs Node.js 18.15 or newer, and nothing else. The one exception is the ATEM: i
 (`atem-connection`) comes ready in the release zip's `node_modules` folder, so the show PC needs no
 internet. Keep that folder next to `server.js`. Without it, everything but the ATEM still works.
 
-This is version **3.3**. The number is next to the title on every page, in the server window's title
+This is version **3.4**. The number is next to the title on every page, in the server window's title
 bar and first line, at the top of each EDL .txt, and in Settings → Advanced (with the Node.js and
 ATEM library versions). Every release has its own number. Each also has a **build** (the code it was
 made from, and its date: `build a6dbe33 2026-12-20`), shown in the server window's first line, at the
@@ -54,7 +54,7 @@ Each shortcut opens a command prompt running the monitor, exactly as if you'd ty
 with `--keep-running` (below): Ctrl+C stops it as before, and the window stays open afterwards so any
 message can still be read (close it, or type `exit`). Shortcuts made before version 3.0's crash
 handling don't have `--keep-running`: run `--shortcut` again to remake them. A config in another folder or with another name gets its own shortcut,
-named after it, for example *WPT Record Monitor (Final)*. Run the command again after moving the
+named after it, for example *TLA Record Monitor (Final)*. Run the command again after moving the
 monitor's folder or installing a new Node.js. To remove a shortcut, delete it: the Startup one is in
 the folder that Windows key + R → `shell:startup` opens.
 
@@ -69,10 +69,10 @@ By hand, if you prefer: right-click the desktop → New → Shortcut, and type t
 with your own paths (`where node` in a command prompt shows where `node.exe` is):
 
 ```
-cmd /k ""C:\Program Files\nodejs\node.exe" "C:\WPT\wpt-record-monitor\server.js" "C:\WPT\wpt-record-monitor\config.json""
+cmd /k ""C:\Program Files\nodejs\node.exe" "C:\Shows\tla-record-monitor\server.js" "C:\Shows\tla-record-monitor\config.json""
 ```
 
-Name it *WPT Record Monitor*. To start it at sign-in, copy it into the `shell:startup` folder.
+Name it *TLA Record Monitor*. To start it at sign-in, copy it into the `shell:startup` folder.
 
 **If the monitor stops unexpectedly.** A dead monitor doesn't stop anything recording: the decks,
 the TASCAM and REAPER keep going on their own. What stops is the watching: the alarms go quiet, the
@@ -134,8 +134,9 @@ browser warns before you leave with unsaved changes. The live updates never over
   and live status with model and firmware.
   **More** opens the TASCAM password, or REAPER's login, record path, channels, sample rate and bit depth.
   **+ HyperDeck / + TASCAM / + REAPER** add a row; ✕ removes one.
-- **Show:** title, show name, frame rate, drop frame (auto / on / off), EDL folder, 999-cut parts,
-  timeline start.
+- **Show:** title, show name, theme (below), frame rate, drop frame (auto / on / off), EDL folder, 999-cut parts,
+  timeline start. A new install starts with no show name: the Control page's *Ready to roll* strip says so
+  until you type one in its Show box (clip and EDL file names use SHOW until then).
 - **Switcher:** None, vMix, TSL or ATEM, with each one's settings and a live tally list (see
   **Switchers** under Edit decision list).
 - **Drive names:** how Format names the drives, one template for exFAT and one for HFS+ (below).
@@ -145,6 +146,21 @@ browser warns before you leave with unsaved changes. The live updates never over
   default), *Don't check*, or a value (every deck not on it is flagged). The monitor only reads these
   from the decks; it never changes them (the codec is changed only from the Control page's **Codec…**).- **Advanced:** poll interval, slow poll, timeout, HTTP port (used from the next start; the page
   says so), allow format.
+
+**Theme** (Show section) changes how the three pages look: the colours, the fonts and a logo in the
+header. **Standard** is the plain look; **WPT** is black and gold with the WPT mark. It changes on every
+open screen as soon as you save, with no reload. The status colours stay the same in every theme
+(recording red, OK green, amber warnings, the flashing alarm), so a tile means the same thing on every
+show, and device names, drive names and timecode stay in the plain typeface, where 1 and I can't be
+mixed up. The window title, the shortcuts, the EDL files and the logs always say *TLA Record Monitor*,
+whichever theme is on.
+
+To show a logo, put it in `public\assets\themes` next to `server.js`, named after the theme:
+`wpt-logo.svg` or `wpt-logo.png` (about 3:1 wide; it's shown 30 pixels high). Without one, the header
+shows the theme's mark (the word *WPT*). A logo you add isn't in the next release zip, so copy it across
+when you update. A new theme is one `.css` file in that folder (copy `wpt.css`), an optional `.json`
+with its name in the list, and its logo; fonts go in the folder too, so the pages look the same with no
+internet.
 
 **Test** next to a device or the switcher checks it without changing anything: it never records, stops
 or formats. It reports OK with the model and firmware, or the exact problem (wrong IP, nothing on

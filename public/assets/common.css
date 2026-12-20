@@ -13,3 +13,7 @@
 .tabs a + a { border-left: 1px solid var(--line-2); }
 .tabs a:hover { color: var(--text); }
 .tabs a.on { background: var(--text); color: var(--bg); }
+/* the theme's logo or mark, before the title (review 8.2); empty and hidden in the standard look */
+.brand { display: inline-flex; align-items: center; flex: none; }
+.brand[hidden] { display: none; }
+.brand img { height: 30px; width: auto; display: block; }

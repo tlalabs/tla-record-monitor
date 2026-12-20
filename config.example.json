@@ -1,7 +1,8 @@
 {
   "configVersion": 3,
-  "title": "WPT RECORD MONITOR",
-  "showName": "WPT",
+  "title": "RECORD MONITOR",
+  "showName": "",
+  "theme": "",
   "httpPort": 3000,
   "pollMs": 250,
   "slowPollMs": 5000,

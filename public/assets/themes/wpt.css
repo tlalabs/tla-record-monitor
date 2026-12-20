@@ -1,0 +1,26 @@
+/* WPT theme (review 8.2): black and gold. Settings → Theme → WPT.
+   A theme sets only the page colours, the fonts and the header. The status colours (recording red, OK green,
+   amber warnings, the alarm) are left as they are, so a tile means the same thing on every show. The gold is
+   kept to the header, so it can't be taken for an amber warning.
+   The display face (Oswald, bundled: wpt-oswald.woff2, licence in wpt-oswald-OFL.txt) is for the title, the
+   tabs, headings and buttons only. Device names, drive names, timecode and help text stay in the plain face,
+   where 1 and I can't be confused (HD 11, DCK11_LOAD1).
+   A logo: put wpt-logo.svg or wpt-logo.png in this folder (about 3:1, it's shown 30 px high). Without one the
+   header shows the mark from wpt.json. */
+@font-face { font-family: 'WPT Display'; src: url(wpt-oswald.woff2) format('woff2'); font-weight: 200 700; font-display: block; }
+:root {
+  --bg: #060606; --panel: #121212; --panel-2: #1a1918; --line: #2a2723; --line-2: #3b3730;
+  --text: #f3f0ea; --muted: #a39b8e; --dim: #686155;
+  --gold: #c9a54c; --gold-hi: #e2c372;
+  --display: 'WPT Display', 'Arial Narrow', 'Segoe UI', sans-serif;
+}
+header { background: #000; border-bottom: 2px solid var(--gold); }
+.title { font-family: var(--display); font-weight: 600; font-size: 19px; letter-spacing: .1em; color: var(--gold); }
+.title small { color: var(--text); }
+.tabs { border-color: #4a4232; }
+.tabs a { font-family: var(--display); font-weight: 500; font-size: 14px; letter-spacing: .1em; background: #0d0d0c; }
+.tabs a + a { border-left-color: #4a4232; }
+.tabs a.on { background: var(--gold); color: #000; }
+.brand .mark { font-family: var(--display); font-weight: 700; font-size: 20px; letter-spacing: .06em; color: #000; background: var(--gold); padding: 1px 9px; border-radius: 3px; }
+h2, h3 { font-family: var(--display); font-weight: 500; letter-spacing: .06em; }
+button { font-family: var(--display); font-weight: 500; letter-spacing: .08em; }

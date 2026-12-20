@@ -169,7 +169,7 @@
 </head>
 <body>
 <header>
-  <div class="title">RECORD <small>CONTROL</small></div><span class="ver" id="ver"></span>
+  <span class="brand" id="brand" hidden></span><div class="title">RECORD <small>CONTROL</small></div><span class="ver" id="ver"></span>
   <nav class="tabs"><a href="/">Monitor</a><a class="on" href="/control">Control</a><a href="/settings">Settings</a></nav>
   <div class="demo" id="demo" hidden>DEMO</div>
   <label class="inline">Show <input id="showName" maxlength="40" placeholder="Show name"></label>
@@ -915,6 +915,7 @@ async function loadFiles() {
 // ---------- live data ----------
 function render(s) {
   S = s;
+  applyTheme(s.theme);
   $('demo').hidden = !s.demo;
   if (s.version) { $('ver').textContent = 'v' + s.version; $('ver').title = s.build || ''; }
   const sn = $('showName');

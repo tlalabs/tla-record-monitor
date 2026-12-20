@@ -1,4 +1,6 @@
-# WPT Record Monitor
+# TLA Record Monitor
+
+(WPT Record Monitor until 3.4: review 8.1. WPT is now a theme.)
 
 A record-status monitor, deck control panel and EDL logger for a live TV production kit:
 16 Blackmagic HyperDecks, a TASCAM DA-6400 multitrack recorder and REAPER, with vMix, a TSL
@@ -119,8 +121,8 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   is deleted when it passes, and named when it fails. `npm run test:unit`: the unit tests only. The device
   logic (the timecode check's outcomes, the load check) is covered end to end there.
 - `server.js`: everything else server-side, in one file, in this order:
-  - `VERSION` (3.3.0; `package.json` and `package-lock.json` say the same: change all three), shown
-    as `V_SHORT` (3.3) on the pages, in the window title and first line, and in each .txt header.
+  - `VERSION` (3.4.0; `package.json` and `package-lock.json` say the same: change all three), shown
+    as `V_SHORT` (3.4) on the pages, in the window title and first line, and in each .txt header.
     **Every release zip gets a new version** (the user: never two builds with the same number): the
     patch for fixes, the minor for new features or a change to what goes in the EDL files (review 1.7).
     `BUILD` / `BUILD_TEXT`: `build.json` next to `server.js` (commit and date, written into the zip when
@@ -136,7 +138,8 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     the usual paths).
     `makeShortcuts()` runs before the config is read and exits. Windows only; not yet tried on Windows.
   - `--keep-running`: `keepRunning()` (before the config is read; a top-level `return` ends the module
-    there) spawns the monitor again with `WPT_KEEP_RUNNING` set (how many starts) and restarts it 2 s
+    there) spawns the monitor again with `TLA_KEEP_RUNNING` set (how many starts; `KEPT`, which also reads the
+    3.3 name `WPT_KEEP_RUNNING`) and restarts it 2 s
     after any exit but 0 (clean: Ctrl+C, the window's X) and 2 (a problem to fix: no config, config
     unreadable, port in use); it gives up after 3 exits in a row within 30 s of starting. Ctrl+C and the
     X reach both processes on Windows; elsewhere it passes the signal on (review 2.5).
@@ -332,7 +335,14 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     passes `from` (runCommand, formatRoute, saveSettings and the POST routes).
 - `public/assets/` (review 6.4): what the three pages share, served read-only by `asset()` at `/assets/<file>`
   (GET and HEAD, `.css .js .svg .png .woff2 .ico` only, one folder down at most, never outside the folder,
-  `no-cache`). `common.css`: the colour and font variables (`:root`) and the page tabs; each page's own
+  `no-cache`). `themes/` (review 8.2): `<name>.css` (+ optional `<name>.json` `{label, mark}` and
+  `<name>-logo.svg|png`; fonts bundled there, e.g. `wpt-oswald.woff2`). `cfg.theme` picks one ('' = standard);
+  `theme()` (memoised 2 s) is in the snapshot, `listThemes()` in the Settings info; `page()` puts the theme's
+  `<link id="themeCss">` and the `#brand` logo or mark into the HTML before sending it, and `applyTheme()`
+  (`common.js`) follows a change live. A theme sets only page colours, fonts and the header: never the status
+  colours, and its display face only for the title, tabs, headings and buttons (1 vs I in device and drive
+  names). `PRODUCT` ('TLA Record Monitor') names the software in the window, shortcuts, .txt header, start-up
+  line and crash log; a theme never changes that. `common.css`: the colour and font variables (`:root`) and the page tabs; each page's own
   `<style>` comes after it. `common.js`: `$`, `esc()`, `fmtRem()`, `paras()` and `ask()` (each page sets
   `ask.kind`, `ask.kinds` and `ask.danger` for its own button colours). Change these once, not three times.
   Each page still has its own `post()` (Settings' answers with the status as well).

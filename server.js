@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// WPT Record Monitor — monitors and controls HyperDecks, a TASCAM DA-6400 and
+// TLA Record Monitor — monitors and controls HyperDecks, a TASCAM DA-6400 and
 // REAPER, follows the switcher's program tally (vMix, TSL from a Carbonite, Ultrix …, or a Blackmagic
 // ATEM), and writes an edit decision list.
 // No dependencies (Node 18.15+), except the ATEM library (atem-connection, in node_modules), which is
@@ -34,8 +34,11 @@ const { DEFAULTS, DECK_SETUP, DEVICE_TYPES, SW_TYPES, SRC_FIELD, SRC_WORD, SRC_R
 
 // the version: shown on every page, in the server window and in each EDL log (package.json says the same).
 // Every release zip gets a new one (review 1.7): never two builds with the same number.
-const VERSION = '3.3.0';
-const V_SHORT = VERSION.replace(/\.0$/, ''); // 3.3
+const VERSION = '3.4.0';
+const V_SHORT = VERSION.replace(/\.0$/, ''); // 3.4
+// the product's name (review 8.1): in the server window, the shortcuts, each .txt header, the start-up line and
+// monitor-crash.log. A theme (Settings → Theme, review 8.2) changes the look of the pages, never this.
+const PRODUCT = 'TLA Record Monitor';
 // which build this is (review 1.7). build.json, written into the release zip when it's made, says the
 // commit and date it was built from. Run from a git checkout instead, it's the commit there ("dev
 // build": it may have changes since). Neither: "build unknown". Shown with the version in Settings →
@@ -69,7 +72,7 @@ if (DEMO && !fs.existsSync(cfgPath)) cfgPath = path.join(__dirname, 'config.exam
 // the server window's title (Windows), so it's easy to find on the taskbar, and to tell a second copy from the show's
 if (process.platform === 'win32') try {
   const away = path.dirname(cfgPath) !== __dirname ? ` — ${path.dirname(cfgPath)}` : '';
-  process.title = `WPT Record Monitor ${V_SHORT}${DEMO ? ' (demo)' : ''}${away}`;
+  process.title = `${PRODUCT} ${V_SHORT}${DEMO ? ' (demo)' : ''}${away}`;
 } catch {}
 if (cfgArg && !fs.existsSync(cfgPath)) {
   console.error(`\nNo config file at ${cfgPath}\nCheck the file name, or start with just "node server.js" and set the devices up on the Settings page.\n`);
@@ -155,11 +158,11 @@ function makeShortcuts(startup) {
   if (process.platform !== 'win32') { console.error('\n--shortcut makes Windows shortcuts: run it on the Windows PC.\n'); process.exit(1); }
   const q = s => `"${s}"`, cfgDir = path.dirname(cfgPath), cfgFile = path.basename(cfgPath);
   const tag = [DEMO && 'demo', cfgDir !== __dirname && path.basename(cfgDir), cfgFile !== 'config.json' && !(DEMO && cfgFile === 'config.example.json') && path.basename(cfgFile, '.json')].filter(Boolean).join(', ');
-  const name = `WPT Record Monitor${tag ? ` (${tag})` : ''}.lnk`;
+  const name = `${PRODUCT}${tag ? ` (${tag})` : ''}.lnk`;
   // --keep-running: started again if it stops unexpectedly (review 2.5)
   const cmd = [q(process.execPath), q(path.join(__dirname, 'server.js')), '--keep-running', DEMO && '--demo', q(cfgPath)].filter(Boolean).join(' ');
   const shell = process.env.ComSpec || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
-  const desc = `Starts the WPT Record Monitor with ${cfgPath}${DEMO ? ' (demo)' : ''}`;
+  const desc = `Starts the ${PRODUCT} with ${cfgPath}${DEMO ? ' (demo)' : ''}`;
   const stat = p => { try { return fs.statSync(p); } catch { return null; } };
   const lnk = lnkDir => shellLink({ target: shell, args: `/k "${cmd}"`, workDir: __dirname, desc, icon: process.execPath, lnkDir, stat });
   try { lnk(''); } catch (e) { console.error(`\nNo shortcut made: ${e.message}\n`); process.exit(1); }
@@ -170,7 +173,7 @@ function makeShortcuts(startup) {
     catch (e) { made.push(`  ${where.padEnd(11)} NOT MADE: ${e.code || e.message} (${file})`); }
   }
   console.log([
-    '', `WPT Record Monitor ${V_SHORT}: shortcuts that open a command prompt running`, `  ${cmd}`, ...made, '',
+    '', `${PRODUCT} ${V_SHORT}: shortcuts that open a command prompt running`, `  ${cmd}`, ...made, '',
     startup ? 'The Startup one starts the monitor each time you sign in to Windows. To stop that, delete it.' : 'Add --startup to also start the monitor each time you sign in to Windows.',
     'If you move the monitor\'s folder, or install a new Node.js somewhere else, make them again.', '',
   ].join('\n'));
@@ -196,7 +199,7 @@ function keepRunning() {
   let child = null, stopping = false, quick = 0, starts = 0;
   const run = () => {
     const t0 = Date.now(); starts++;
-    child = spawn(process.execPath, childArgs, { stdio: 'inherit', env: Object.assign({}, process.env, { WPT_KEEP_RUNNING: String(starts) }) });
+    child = spawn(process.execPath, childArgs, { stdio: 'inherit', env: Object.assign({}, process.env, { TLA_KEEP_RUNNING: String(starts) }) });
     child.on('error', e => { say(`The monitor couldn't be started: ${e.message}`); process.exit(1); });
     child.on('exit', (code, sig) => {
       if (stopping || code === 0) process.exit(0);
@@ -214,7 +217,9 @@ function keepRunning() {
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => stop(sig));
   run();
 }
-if (args.includes('--keep-running') && !process.env.WPT_KEEP_RUNNING) return keepRunning();
+// WPT_KEEP_RUNNING: the name before review 8.1 (a 3.3 watcher still running across an update)
+const KEPT = process.env.TLA_KEEP_RUNNING || process.env.WPT_KEEP_RUNNING;
+if (args.includes('--keep-running') && !KEPT) return keepRunning();
 
 const CFG_DIR = path.dirname(cfgPath);
 const RUNTIME = path.join(CFG_DIR, 'runtime-state.json');
@@ -1918,7 +1923,7 @@ const edl = {
     this.txt.add([
       `EDIT LOG — ${cfg.showName}`,
       `Started ${t.toLocaleString()}`,
-      `Logged by WPT Record Monitor ${V_SHORT} (${BUILD_TEXT})`,
+      `Logged by ${PRODUCT} ${V_SHORT} (${BUILD_TEXT})`,
       `Line TC source: ${chosen ? chosen.c.name + ' timecode' : 'computer time of day'}${runtime.edlOffset ? `  (offset ${runtime.edlOffset} frames)` : ''}`,
       `ISO TC = timecode on the deck recording that camera at the moment of the cut`,
       '',
@@ -3005,7 +3010,7 @@ async function testTarget(b) {
 
 // ---------- settings: show profiles ----------
 // Each profile is a complete config file in the profiles folder (without the PIN), so it could also be
-// started directly: node server.js profiles\WPT_kit.json
+// started directly: node server.js profiles\Show_kit.json
 const profileFile = name => path.join(PROFILES, safeName(name, 40) + '.json');
 function listProfiles() {
   let files = [];
@@ -3052,9 +3057,13 @@ async function pinMatches(pin) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 const cookies = req => Object.fromEntries(String(req.headers.cookie || '').split(';').map(s => s.trim().split('=')).filter(p => p[0]).map(([k, ...v]) => [k, v.join('=')]));
+// the PIN session cookie (wptpin before review 8.1). Sessions are kept in memory, so a restart ends them all
+// anyway: nothing to carry over from the old name.
+const PIN_COOKIE = 'tlapin';
+const pinCookie = req => cookies(req)[PIN_COOKIE];
 function unlocked(req) {
   if (!cfg.pin) return true;
-  const t = cookies(req).wptpin, exp = t && pinSessions.get(t);
+  const t = pinCookie(req), exp = t && pinSessions.get(t);
   if (exp && exp > Date.now()) return true;
   if (t) pinSessions.delete(t);
   return false;
@@ -3072,7 +3081,7 @@ const pinNudge = () => cfg.allowFormat !== false && !cfg.pin && !SETUP && !runti
 function newPinSession(res) {
   const t = crypto.randomBytes(24).toString('hex');
   pinSessions.set(t, Date.now() + PIN_HOURS * 3600e3);
-  res.setHeader('Set-Cookie', `wptpin=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${PIN_HOURS * 3600}`);
+  res.setHeader('Set-Cookie', `${PIN_COOKIE}=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${PIN_HOURS * 3600}`);
   return t;
 }
 async function tryUnlock(req, res, pin) {
@@ -3161,6 +3170,7 @@ function readyCheck(list) {
   if (ls && (Object.keys(ls.loads).length > 1 || ls.unknown.length)) items.push({ k: 'loads', text: `Drives not all from one load: ${Object.entries(ls.loads).map(([l, w]) => `LOAD ${l} on ${w.length}`).concat(ls.unknown.length ? [`${ls.unknown.length} not named for a load`] : []).join(', ')}`, who: [] });
   add('room', `Under ${W.lowRemainingMinutes} min of room`, act.filter(d => d.online && d.remainingSec != null && d.remainingSec < W.lowRemainingMinutes * 60).map(d => `${d.name} (${Math.floor(d.remainingSec / 60)} min)`));
   const show = safeName(cfg.showName || '').toLowerCase();
+  if (!show) items.push({ k: 'noshow', text: 'No show name (the Show box above)', who: [] }); // review 8.1: no default show name
   const named = d => (d.deckPrefix != null ? d.deckPrefix : d.prefix) || '';
   const canName = act.filter(d => d.online && d.caps && d.caps.includes('prefix'));
   add('names', 'Clip names not set', canName.filter(d => !named(d)).map(d => d.name));
@@ -3182,7 +3192,7 @@ const snapshot = () => {
   const active = list.filter(d => d.level !== 'bypass');
   return {
     title: cfg.title || 'RECORD MONITOR', version: V_SHORT, build: BUILD_TEXT, demo: DEMO, armed: runtime.armed, now: Date.now(), warnings: W,
-    showName: cfg.showName, edlRef: runtime.edlRef, edlOffset: runtime.edlOffset,
+    showName: cfg.showName, theme: theme(), edlRef: runtime.edlRef, edlOffset: runtime.edlOffset,
     setup: SETUP, pinRequired: !!cfg.pin, pinNudge: pinNudge(), settingsError: cfgSave.error, restartPort: cfg.httpPort !== LISTEN_PORT ? cfg.httpPort : null,
     sw: sw ? sw.info() : { configured: false, type: cfg.switcher.type, label: SW_TYPES[cfg.switcher.type] || '', field: srcField(), word: SRC_WORD[cfg.switcher.type] || '', range: SRC_RANGE[srcField()] || null, program: [], sources: [], changes: [] },
     edl: edl.info(),
@@ -3220,7 +3230,14 @@ const json = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'applic
 const page = (res, f, frame = true) => {
   const h = { 'Content-Type': 'text/html; charset=utf-8', 'X-Content-Type-Options': 'nosniff' };
   if (!frame) Object.assign(h, { 'Content-Security-Policy': "frame-ancestors 'self'", 'X-Frame-Options': 'SAMEORIGIN' });
-  res.writeHead(200, h); fs.createReadStream(path.join(__dirname, 'public', f)).pipe(res);
+  // the theme (review 8.2) goes in before the page is sent, so it never shows in the standard look first
+  fs.readFile(path.join(__dirname, 'public', f), 'utf8', (e, html) => {
+    if (e) { res.writeHead(500); return res.end(); }
+    const t = theme();
+    if (t) html = html.replace('</head>', `<link id="themeCss" rel="stylesheet" href="${t.css}">\n</head>`)
+      .replace('<span class="brand" id="brand" hidden></span>', `<span class="brand" id="brand">${brandHtml(t)}</span>`);
+    res.writeHead(200, h); res.end(html);
+  });
 };
 // review 6.4: the pages' shared stylesheet and scripts, from public/assets and nowhere else. GET and HEAD only,
 // a fixed list of file types, names of letters, numbers, . _ and - (one folder down at most), never a path
@@ -3238,6 +3255,39 @@ function asset(req, res, name) {
     fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
   });
 }
+// ---------- themes (review 8.2) ----------
+// A theme is public/assets/themes/<name>.css, loaded after each page's own styles: the colours, the fonts and
+// the header only (the status colours stay as they are, so a tile means the same on every show). Optional:
+// <name>.json ({"label": "WPT", "mark": "WPT"}: the name in Settings, and the text shown in the header when
+// there's no logo) and a logo, <name>-logo.svg or <name>-logo.png. cfg.theme '' is the standard look.
+const THEME_DIR = path.join(ASSET_DIR, 'themes');
+const THEME_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/i;
+const themeMeta = name => { try { const j = JSON.parse(fs.readFileSync(path.join(THEME_DIR, name + '.json'), 'utf8')); return isObj(j) ? j : {}; } catch { return {}; } };
+function listThemes() {
+  let files = [];
+  try { files = fs.readdirSync(THEME_DIR); } catch {}
+  return files.filter(f => f.endsWith('.css') && THEME_RE.test(f.slice(0, -4))).map(f => f.slice(0, -4)).sort()
+    .map(name => { const m = themeMeta(name); return { name, label: typeof m.label === 'string' && m.label ? m.label.slice(0, 40) : name }; });
+}
+// the theme now: { name, label, css, logo, mark } with ?v= the file's time, so an edited file shows at once;
+// null for the standard look or a missing file. Read again at most every 2 s (the snapshot asks 4×/s).
+let themeMemo = { at: 0 };
+function theme() {
+  const name = cfg.theme || '';
+  if (themeMemo.name === name && Date.now() - themeMemo.at < 2000) return themeMemo.t;
+  let t = null;
+  const mt = f => { try { return Math.round(fs.statSync(path.join(THEME_DIR, f)).mtimeMs); } catch { return 0; } };
+  if (THEME_RE.test(name) && mt(name + '.css')) {
+    const m = themeMeta(name), logo = [`${name}-logo.svg`, `${name}-logo.png`].find(mt);
+    t = { name, label: typeof m.label === 'string' && m.label ? m.label.slice(0, 40) : name, css: `/assets/themes/${name}.css?v=${mt(name + '.css')}`,
+      logo: logo ? `/assets/themes/${logo}?v=${mt(logo)}` : null, mark: typeof m.mark === 'string' ? m.mark.slice(0, 20) : '' };
+  }
+  themeMemo = { name, at: Date.now(), t };
+  return t;
+}
+// the header's logo, or the theme's mark as text (common.js brandHtml() is the same for live changes)
+const escHtml = t => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const brandHtml = t => !t ? '' : t.logo ? `<img src="${escHtml(t.logo)}" alt="${escHtml(t.mark || t.label)}">` : t.mark ? `<span class="mark">${escHtml(t.mark)}</span>` : '';
 // Every POST must be JSON, and must not come from another web site. A page on another site open in a
 // browser on the show network could otherwise press Record or Stop here without anyone seeing it:
 // browsers send Origin and Sec-Fetch-Site with a POST, and can't send a JSON one to another site
@@ -3378,7 +3428,7 @@ function settingsInfo() {
     edlLogging: edl.active, cfgFile: cfgPath, edlDir: EDL_DIR, listenPort: LISTEN_PORT, saveError: cfgSave.error,
     profiles: listProfiles(), profilesDir: PROFILES, types: DEVICE_TYPES, fpsList: FPS_LIST, sampleRates: SAMPLE_RATES, codecs: CODECS, setupFields: DECK_SETUP.map(([k, , tag, label, opts]) => ({ k, tag, label, opts })),
     switchers: { types: SW_TYPES, field: SRC_FIELD, word: SRC_WORD, range: SRC_RANGE },
-    versions: versions(),
+    versions: versions(), themes: listThemes(), themeMissing: !!cfg.theme && !theme(),
   };
 }
 // what's running, for Settings → Advanced: this monitor, Node.js, and the ATEM library (read from its
@@ -3386,15 +3436,15 @@ function settingsInfo() {
 function versions() {
   let atem = '';
   try { atem = JSON.parse(fs.readFileSync(path.join(__dirname, 'node_modules', 'atem-connection', 'package.json'), 'utf8')).version || ''; } catch {}
-  return { app: V_SHORT, build: BUILD_TEXT, node: process.version.replace(/^v/, ''), atem };
+  return { product: PRODUCT, app: V_SHORT, build: BUILD_TEXT, node: process.version.replace(/^v/, ''), atem };
 }
 // the Settings page, profiles, Test and the PIN itself; [status, body] or null if it isn't one of these
 async function settingsRoute(req, res, url, q, b) {
   const post = req.method === 'POST';
   if (url === '/api/unlock') return post ? tryUnlock(req, res, b.pin) : [200, { required: !!cfg.pin, unlocked: unlocked(req) }];
   if (url === '/api/lock' && post) {
-    const t = cookies(req).wptpin; if (t) pinSessions.delete(t);
-    res.setHeader('Set-Cookie', 'wptpin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
+    const t = pinCookie(req); if (t) pinSessions.delete(t);
+    res.setHeader('Set-Cookie', `${PIN_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`);
     return [200, { ok: true }];
   }
   if (!url.startsWith('/api/settings') && !url.startsWith('/api/profiles') && url !== '/api/pin') return null;
@@ -3594,13 +3644,13 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(404); res.end();
   } catch (e) { if (!res.headersSent) json(res, 400, { error: e.message }); else res.end(); }
 }).listen(LISTEN_PORT, () => {
-  log(`WPT Record Monitor ${V_SHORT} (${BUILD_TEXT}) · ${cfg.title || 'Record monitor'} ${DEMO ? '(DEMO MODE: settings are not saved; EDL logs go to edl-demo) ' : ''}${DEBUG ? '(DEBUG) ' : ''}— monitor http://localhost:${LISTEN_PORT}   control http://localhost:${LISTEN_PORT}/control   settings http://localhost:${LISTEN_PORT}/settings  (${devices.length} devices${sw ? ', ' + SW_TYPES[sw.kind] : ''})`);
+  log(`${PRODUCT} ${V_SHORT} (${BUILD_TEXT}) · ${cfg.title || 'Record monitor'} ${DEMO ? '(DEMO MODE: settings are not saved; EDL logs go to edl-demo) ' : ''}${DEBUG ? '(DEBUG) ' : ''}— monitor http://localhost:${LISTEN_PORT}   control http://localhost:${LISTEN_PORT}/control   settings http://localhost:${LISTEN_PORT}/settings  (${devices.length} devices${sw ? ', ' + SW_TYPES[sw.kind] : ''})`);
   if (SETUP) log(`No config file yet (${cfgPath}). Open http://localhost:${LISTEN_PORT}/settings to add the devices; Save creates it.`);
   else if (!DEMO && pendingFold) log('Settings: deck names, labels and vMix mapping are read from runtime-state.json, as in v2.4. The next settings save moves them into config.json (the current one is kept as config.backup.json).');
   else if (!DEMO && !cfgDisk.v3) log('Settings: config.json is in the v2.4 layout. The next settings save rewrites it in the new layout (the current one is kept as config.backup.json).');
   if (SPLIT || REC_START) log(`EDL: ${[SPLIT && 'split into 999-event parts', REC_START && `timeline starts at ${REC_START}`].filter(Boolean).join(', ')}`);
   if (cfg.pin) log('Settings: the Settings page and Format are behind a PIN');
-  if (process.env.WPT_KEEP_RUNNING) log(`Started with --keep-running: if this monitor (process ${process.pid}) stops unexpectedly, it's started again${+process.env.WPT_KEEP_RUNNING > 1 ? ` (started again: ${+process.env.WPT_KEEP_RUNNING - 1} time${+process.env.WPT_KEEP_RUNNING > 2 ? 's' : ''} so far)` : ''}`);
+  if (KEPT) log(`Started with --keep-running: if this monitor (process ${process.pid}) stops unexpectedly, it's started again${+KEPT > 1 ? ` (started again: ${+KEPT - 1} time${+KEPT > 2 ? 's' : ''} so far)` : ''}`);
 });
 server.on('error', e => {
   if (e.code === 'EADDRINUSE') { console.error(`\nPort ${LISTEN_PORT} is already in use — the monitor is probably already running in another window. Close that one first.\n`); process.exit(2); }
@@ -3634,13 +3684,13 @@ function crash(kind, e) {
   crashing = true;
   const text = (e && e.stack) || String(e);
   try { log(`THE MONITOR HIT AN ERROR IT CAN'T CARRY ON FROM (${kind}):\n${text}`); } catch {}
-  if (!DEMO) try { fs.appendFileSync(path.join(CFG_DIR, 'monitor-crash.log'), `${new Date().toString()}  WPT Record Monitor ${VERSION} (${BUILD_TEXT}), ${kind}${edl.active ? `, while logging to ${edl.name}` : ''}\n${text}\n\n`); } catch {}
+  if (!DEMO) try { fs.appendFileSync(path.join(CFG_DIR, 'monitor-crash.log'), `${new Date().toString()}  ${PRODUCT} ${VERSION} (${BUILD_TEXT}), ${kind}${edl.active ? `, while logging to ${edl.name}` : ''}\n${text}\n\n`); } catch {}
   try { edl.persist(); } catch {}
   try { edl.rescue(); } catch {}
   try { capture.flushSync(); } catch {}
   try { flushConfig(); } catch {}
   try {
-    log(process.env.WPT_KEEP_RUNNING ? 'The error is in monitor-crash.log next to the config. Starting the monitor again…'
+    log(KEPT ? 'The error is in monitor-crash.log next to the config. Starting the monitor again…'
       : `The monitor has stopped (the error is in monitor-crash.log next to the config). The decks keep recording. Start it again${edl.active ? ': the EDL log carries on in the same files if that is within 5 minutes' : ''}.`);
   } catch {}
   diskLog.flushSync();

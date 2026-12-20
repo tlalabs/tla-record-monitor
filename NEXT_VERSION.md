@@ -1,6 +1,6 @@
-# WPT Record Monitor — changes for v3
+# TLA Record Monitor (WPT Record Monitor until 3.4) — changes for v3
 
-Written for version 2.4. Now 3.3: items 1–6 and 8 are done in code (7 is the review fixes, one at a time; 3.3 adds review 1.2–1.6, 2.3, 2.4, 3.1, 3.2, 3.4, 4.1, 5.3 and 5.9), and every check still to do on the
+Written for version 2.4. Now 3.4: items 1–6 and 8 are done in code (7 is the review fixes, one at a time; 3.4 adds review 6.1, 6.2 (first part), 6.4, 8.1 and 8.2: the product is now TLA Record Monitor, and WPT is a theme), and every check still to do on the
 real kit is in `REAL_KIT_CHECKS.md`. Items are in priority order. Each has the problem, the change, and
 how to check it's done.
 
@@ -726,6 +726,32 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > leave it is a 404). The pages look and behave exactly as before. Each page keeps its own `post()` (the
 > Settings page's also answers with the status). Tested: the route in `npm test` (types, HEAD, paths out of
 > the folder, POST), and every page suite in Chromium.
+>
+> **6.3 (skipped for now, at the user's request): test runs on GitHub.**
+>
+> **8.1 (done): the product is TLA Record Monitor.** The name is one constant, `PRODUCT`, used for the
+> server window's title, the shortcut names and descriptions, each .txt header (`Logged by TLA Record Monitor
+> 3.4 …`), the start-up line and `monitor-crash.log`. The package is `tla-record-monitor` (the release zip
+> unpacks to `tla-record-monitor\`), the PIN cookie `tlapin` (PIN sessions are kept in memory, so a restart
+> ends them anyway: nothing to carry over), the `--keep-running` variable `TLA_KEEP_RUNNING` (the old name is
+> still read, for a 3.3 watcher left running across an update). A new install starts with no show name, and
+> the pre-roll check says *No show name* until one is typed in (clip and EDL file names use SHOW until then);
+> an existing config keeps its own. Shortcuts made by 3.3 and before are named *WPT Record Monitor*: delete
+> them and run `--shortcut` again.
+>
+> **8.2 (done): themes.** Settings → Show → **Theme**: Standard (the plain look) or any theme in
+> `public/assets/themes`: `<name>.css`, loaded after each page's own styles, an optional `<name>.json` (its
+> name in the list, and the mark shown when there's no logo) and an optional `<name>-logo.svg` or `.png`.
+> The server puts the theme into each page before sending it (no flash of the standard look), and the
+> snapshot carries it, so a change shows on every open screen at once. A theme sets the page colours, fonts
+> and the header only; the status colours are left alone. The **WPT** theme: black and gold (the gold only in
+> the header, so it can't be taken for an amber warning), the WPT mark, and a condensed display face
+> (Oswald, bundled with its licence, SIL OFL) for the title, tabs, headings and buttons only: device names,
+> drive names and timecode stay in the plain face, where 1 and I can't be confused. A theme whose file is
+> missing keeps the standard look, and Settings says so. The window, files and logs always say TLA Record
+> Monitor. Tested in Chromium against the mocks (a new suite): the list, a save switching an open page live
+> and back, the theme in the HTML of a page opened after, the files served and the theme's .json and the
+> licence not, and in demo mode a missing theme and a logo file.
 
 ---
 

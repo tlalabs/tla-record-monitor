@@ -55,10 +55,14 @@
   .grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(205px, 1fr)); }
 
   .tile { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 12px 10px; display: flex; flex-direction: column; gap: 8px; min-height: 168px; overflow: hidden; }
-  .tile .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .name { font-weight: 800; font-size: 18px; letter-spacing: .04em; display: flex; align-items: center; gap: 7px; min-width: 0; }
-  .name .nt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-  .name .vin { flex: none; }
+  /* the name is never cut (review 5.2): with no room, the badge drops under it, and a long name wraps */
+  .tile .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; }
+  /* the badge sits beside the name when the whole name fits there; otherwise it drops under the name, which
+     then has the full width and wraps between words (a word wider than the tile breaks: break-word) */
+  .name { font-weight: 800; font-size: 18px; letter-spacing: .04em; line-height: 1.15; flex: 0 1 auto; max-width: 100%; overflow-wrap: break-word; }
+  .name .vin { display: inline-block; margin-left: 7px; vertical-align: 3px; line-height: normal; white-space: nowrap; }
+  .name .vin[hidden] { display: none; }
+  .tile .top .badge { flex: none; margin-left: auto; }
   .rem, .row > span { white-space: nowrap; }
   .src { font: 700 12px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: #9fb3d1; margin-top: -4px; white-space: nowrap; min-height: 14px; display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
   .src .sl { overflow: hidden; text-overflow: ellipsis; min-width: 0; }

@@ -286,7 +286,8 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   the groups and device IDs) and updated in place (`updateTile()`); the banner and pills too. `setText()`
   / `setHtml()` / `setCls()` / `setAttr()` write only what changed, so the alarm flash and REC pulse run
   their full cycle, the Bypass button stays under the pointer and text can be selected (review 5.1).
-  Keep it that way: never rebuild on every update.
+  Keep it that way: never rebuild on every update. The tile's name is never cut (review 5.2): the top
+  row wraps, so the badge drops under a name that doesn't fit beside it; no ellipsis on the name.
 - Both pages show the HyperDeck codec: the tile's source-label line (right), the Control page's Codec
   column and **Codec…** dialog (skips recording and offline decks, then a confirm naming decks and codec).
 - `public/control.html`: control page. The table is built once and updated in place, so typing in

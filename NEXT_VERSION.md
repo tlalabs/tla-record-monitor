@@ -524,6 +524,13 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > log folder that can't be written (warned once, then caught up with nothing lost); Ctrl+C; demo mode
 > (no file). Still to check on the show PC: the file appears next to `config.json`, and an action from
 > another screen shows that screen's address (in `REAL_KIT_CHECKS.md`).
+>
+> **5.2 (done): a tile never cuts the device name.** On a narrow screen a stopped deck's tile showed
+> `HD…` beside its STOPPED badge, just when it mattered. Now the badge sits beside the name only when
+> the whole name fits there; otherwise it drops under the name, which wraps between words (a single
+> word wider than the tile breaks rather than being cut). The switcher tag (V3) follows the last word.
+> Tested in Chromium, demo mode, with a stopped `CAM 12 WIDE ANGLE` and `HD03WIDEANGLECAMERALEFT` at
+> 360, 700, 1100, 1500 and 1920 pixels wide: no tile's name cut or covered by its badge.
 
 ---
 

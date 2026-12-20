@@ -13,7 +13,9 @@
     "criticalRemainingMinutes": 10,
     "staleTimecodeSeconds": 3,
     "tcCheck": true,
-    "codecCheck": true
+    "codecCheck": true,
+    "noInput": true,
+    "videoCheck": true
   },
   "switcher": {
     "type": "vmix",

@@ -79,6 +79,8 @@ and answers `configuration`; it takes `configuration: file format: …` for the 
 codecs (`150 invalid state` while recording, `151 invalid codec` for H.265, DNxHR or anything else).
 `MOCKCODEC QuickTimeProResLT` to its port changes it as the front panel would (the codec check), and
 `MOCKRESET 3000` makes a codec change answer `213 deck rebooting` and drop off for 3 s (`MOCKRESET 0`).
+Each mock HyperDeck reports `video format: 1080i5994`, and on current firmware (not 19902)
+`input video format`; `MOCKINPUT none` unplugs its input, `MOCKINPUT 1080p25` feeds another format.
 
 Besides the decks in `mock-config.json` (HyperDecks 19901 current firmware, 19902 older firmware,
 TASCAM 19923, vMix 18099), the mocks run spares for Settings tests: HyperDeck 19903, a second TASCAM
@@ -213,7 +215,13 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   - `codecCheck` (item 8): every second, the codec most online HyperDecks record (bypassed decks don't
     count); a deck on another gets `_codecOff` (tile issue `CODEC ProRes LT vs ProRes HQ`, warn), and
     with no single most every deck gets `CODECS DIFFER`. Offline decks aren't flagged.
-    `warnings.codecCheck`. Also run straight after a codec command. A snapshot's `lead` is the issue
+    `warnings.codecCheck`, also run straight after a codec command. `vfCheck` (review 3.1) is the same check (`sameCheck()`) for the video format
+    (`_vfOff`, `VIDEO 1080p25 vs 1080i59.94` / `VIDEO FORMATS DIFFER`, `warnings.videoCheck`); a deck
+    with no input isn't in it. The HyperDeck reads `video format` and `input video format` (current
+    firmware) from `transport info` (`s.videoFormat`, `s.inputFormat`, `vfLabel()`, `noteInput()` logs
+    changes); `input video format: none` (`NO_INPUT`) is `s.noInput`, tile issue `NO VIDEO INPUT`: alarm
+    while recording, warn while stopped (`warnings.noInput`). `s.vf` / `s.vfLabel`: the input's format,
+    else the deck's own. A snapshot's `lead` is the issue
     that set its level (the banner shows it, not `issues[0]`).
   - `tcCheck` (item 6, reworked in review 1.2–1.6): every second, each recording HyperDeck and the
     TASCAM (not REAPER, not bypassed decks) against a reference; more than `TC_CHECK_FRAMES` (10) apart
@@ -302,6 +310,9 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   row wraps, so the badge drops under a name that doesn't fit beside it; no ellipsis on the name.
 - Both pages show the HyperDeck codec: the tile's source-label line (right), the Control page's Codec
   column and **Codec…** dialog (skips recording and offline decks, then a confirm naming decks and codec).
+  And the video format (review 3.1): a chip before the codec on the tile (`NO INPUT` in red with no
+  picture), the Control page's Video column. The tile's chips wrap under the source label rather than
+  squeeze it.
 - `public/control.html`: control page. The table is built once and updated in place, so typing in
   a field isn't wiped by the 4×/s updates. Keep that property for any new inputs. The Activity list
   (bottom) polls `/api/log?since=` every 2 s and only adds lines.
@@ -394,6 +405,9 @@ hardware. Treat these as open questions, and use `--debug` captures from the rea
 - ISO decks (item 6): the same for an ISO deck on air; what timecode a stopped HyperDeck reports; for
   the timecode check, how far apart real decks on one looped timecode read (the 10-frame margin), and
   that a pulled timecode cable mid-chain shows up.
+- Video input (review 3.1): written from the protocol document. Open: that a real deck sends
+  `input video format: none` with no input (the exact field and value), the `video format` names, and
+  what a deck does when its input goes while recording.
 
 Confirmed on the real kit: the HyperDecks connect and report status; the TASCAM originally
 disconnected repeatedly (fixed in v2.1 by the login sequence above, but not yet re-confirmed).

@@ -293,7 +293,7 @@ const writeAtomic = (file, text) => { const tmp = file + '.tmp'; fs.writeFileSyn
 const DEFAULTS = {
   title: 'RECORD MONITOR', showName: 'WPT', httpPort: 3000, pollMs: 250, slowPollMs: 5000, timeoutMs: 4000,
   startArmed: true, allowFormat: true,
-  warnings: { lowRemainingMinutes: 30, criticalRemainingMinutes: 10, staleTimecodeSeconds: 3, tcCheck: true, codecCheck: true },
+  warnings: { lowRemainingMinutes: 30, criticalRemainingMinutes: 10, staleTimecodeSeconds: 3, tcCheck: true, codecCheck: true, noInput: true, videoCheck: true },
   switcher: { type: 'vmix', transitionAt: 'start' },
   vmix: { host: '', port: 8099 },
   tsl: { port: 40001, version: 'auto', tally31: 1, side: 'any', color: 'red', from: '', longestDissolve: 5 },
@@ -442,6 +442,8 @@ function validate(c) {
   if (!num(w.staleTimecodeSeconds, 1, 60)) bad(['warnings', 'staleTimecodeSeconds'], 'Timecode stalled: 1 to 60 seconds');
   if (typeof w.tcCheck !== 'boolean') bad(['warnings', 'tcCheck'], 'Timecode check: on or off');
   if (typeof w.codecCheck !== 'boolean') bad(['warnings', 'codecCheck'], 'Codec check: on or off');
+  if (typeof w.noInput !== 'boolean') bad(['warnings', 'noInput'], 'No video input: on or off');
+  if (typeof w.videoCheck !== 'boolean') bad(['warnings', 'videoCheck'], 'Video format check: on or off');
   if (!SW_TYPES[c.switcher.type]) bad(['switcher', 'type'], `Switcher: one of ${Object.values(SW_TYPES).join(', ')}`);
   if (!['start', 'end'].includes(c.switcher.transitionAt)) bad(['switcher', 'transitionAt'], 'Log a mix: at the start or at the end');
   const ts = c.tsl;
@@ -704,6 +706,14 @@ class Device {
     s.tcMode = s.online && this._tcMode ? this._tcMode : null; // another frame mode from the other decks (review 1.5)
     if (s.tcMode) { issues.push(`TC ${s.tcMode.df ? 'DROP FRAME' : 'NON-DROP'} (${s.tcMode.vs})`); bump('warn'); }
     if (this.c.type === 'hyperdeck') {
+      // review 3.1: no picture on the input (current firmware only says), and the video format: the
+      // input's when the deck reports it, else the deck's own
+      s.noInput = s.online && s.inputFormat === NO_INPUT;
+      if (s.noInput && W.noInput !== false) { issues.push('NO VIDEO INPUT'); bump(s.recording ? 'alarm' : 'warn'); }
+      s.vf = s.inputFormat && s.inputFormat !== NO_INPUT ? s.inputFormat : s.videoFormat || '';
+      s.vfLabel = vfLabel(s.vf);
+      s.vfOff = s.online && this._vfOff ? this._vfOff : null; // the video format check: not what most decks see
+      if (s.vfOff) { issues.push(s.vfOff.vs ? `VIDEO ${s.vfLabel} vs ${s.vfOff.vs}` : 'VIDEO FORMATS DIFFER'); bump('warn'); }
       s.codecLabel = codecLabel(s.codec);
       s.codecOff = s.online && this._codecOff ? this._codecOff : null; // the codec check: not what most decks record
       if (s.codecOff) { issues.push(s.codecOff.vs ? `CODEC ${s.codecLabel} vs ${s.codecOff.vs}` : 'CODECS DIFFER'); bump('warn'); }
@@ -778,11 +788,18 @@ const codecLabel = v => v ? CODEC_LABEL[v] || v : ''; // a value we don't know i
 // copied to another). Never anything else: it goes straight into a protocol line.
 const codecAllowed = v => typeof v === 'string' && /^[A-Za-z0-9._-]{1,40}$/.test(v)
   && (!!CODEC_LABEL[v] || devices.some(d => d.c.type === 'hyperdeck' && d.s.codec === v));
+// Video formats as a HyperDeck reports them in `transport info` (`video format`, and on current
+// firmware `input video format`: what's on its input, `none` with nothing there; review 3.1), shown
+// with the rate written out: 1080i5994 → 1080i59.94. Not yet checked against a real deck's reply.
+const VF_RATE = { 23976: '23.98', 2398: '23.98', 2997: '29.97', 5994: '59.94', 11988: '119.88', 4795: '47.95' };
+const vfLabel = v => { const m = /^(.*?[pi]|.*?PsF)(\d+)$/.exec(v || ''); return !v ? '' : m ? m[1] + (VF_RATE[m[2]] || m[2]) : v; };
+const NO_INPUT = 'none'; // what `input video format` says with no picture on the input
 const EXPECT = { transport: 208, slot: 202, dev: 202, devinfo: 204, extlist: 226, config: 211, user: 0 };
 class HyperDeck extends TcpDevice {
   constructor(c) { super(c); this.s.caps = ['record', 'stop', 'prefix', 'format', 'codec']; this.s.codec = ''; }
   onConnect() {
     this.media = {}; this.extDevices = []; this.extSupported = true; this.configSupported = true; this.slotCount = 2;
+    delete this.s.inputFormat; delete this.s.videoFormat; // read afresh (a spare deck swapped in on the same address)
     this.block = null; this.fifo = []; this.awaitToken = null; this.activeKey = null;
     this.q('device info', { kind: 'devinfo' });
     this.q('configuration', { kind: 'config' });
@@ -888,6 +905,8 @@ class HyperDeck extends TcpDevice {
       if (f.status) this.set({ state: f.status, stateLabel: HD_STATES[f.status] || f.status.toUpperCase(), recording: f.status === 'record' });
       const tc = f['display timecode'] || f.timecode;
       if (tc) this.noteTc(tc);
+      if (f['video format'] != null && f['video format'] !== this.s.videoFormat) this.set({ videoFormat: f['video format'] });
+      if (f['input video format'] != null && f['input video format'] !== this.s.inputFormat) this.noteInput(f['input video format']);
       if (f['device name']) this.activeKey = 'dev:' + f['device name'];
       else if (f['slot id'] && f['slot id'] !== 'none') this.activeKey = this.keyForSlot(f['slot id']);
       this.updateRemaining();
@@ -918,6 +937,14 @@ class HyperDeck extends TcpDevice {
       };
       this.updateRemaining();
     }
+  }
+  noteInput(v) { // the picture on its input (review 3.1), logged when it goes or comes back
+    const was = this.s.inputFormat;
+    if (v === NO_INPUT && was && was !== NO_INPUT) log(`${this.c.name}: no video on its input${this.s.recording ? ' while recording' : ''} (it was ${vfLabel(was)})`);
+    else if (was === NO_INPUT && v !== NO_INPUT) log(`${this.c.name}: video on its input again (${vfLabel(v)})`);
+    else if (v === NO_INPUT && was == null) log(`${this.c.name}: no video on its input`);
+    else if (was && was !== NO_INPUT && v !== NO_INPUT) log(`${this.c.name}: input video format is now ${vfLabel(v)} (was ${vfLabel(was)})`);
+    this.set({ inputFormat: v });
   }
   keyForSlot(id) { const m = Object.values(this.media).find(x => String(x.slot) === String(id)); return m ? m.key : 'slot:' + id; }
   updateRemaining() {
@@ -2495,36 +2522,54 @@ const tcCheck = {
 };
 setInterval(() => tcCheck.run(), 1000);
 
-// ---------- the codec check: a HyperDeck recording another codec than most ----------
-// Every second: the codec most of the online HyperDecks report (bypassed decks don't count towards it).
-// A deck on another one gets `_codecOff` = { vs: that codec } (tile issue CODEC ProRes LT vs ProRes HQ,
-// warn level). With no single most (two codecs on the same number of decks), every deck gets
-// { vs: '' } (CODECS DIFFER): there's no telling which is right. Off in Settings: no check.
-const codecCheck = {
-  said: {}, // deck id → what was last logged, so each change is logged once
-  run() {
-    const hds = devices.filter(d => d.c.type === 'hyperdeck');
-    const known = hds.filter(d => d.s.online && d.s.codec);
-    const n = new Map();
-    for (const d of known) if (!runtime.bypass[d.c.id]) n.set(d.s.codec, (n.get(d.s.codec) || 0) + 1);
-    const ranked = [...n.entries()].sort((a, b) => b[1] - a[1]);
-    const most = ranked.length && (ranked.length === 1 || ranked[0][1] > ranked[1][1]) ? ranked[0][0] : null;
-    const differ = W.codecCheck !== false && new Set(known.map(d => d.s.codec)).size > 1;
-    for (const d of hds) {
-      try {
-        const off = !differ || !known.includes(d) ? null : !most ? { vs: '' } : d.s.codec !== most ? { vs: codecLabel(most) } : null;
-        d._codecOff = off;
-        const say = off ? (off.vs ? `${d.c.name} records ${codecLabel(d.s.codec)}; most HyperDecks record ${off.vs}` : `${d.c.name} records ${codecLabel(d.s.codec)}; the HyperDecks don't all record one codec (${ranked.map(([v, k]) => `${codecLabel(v)} on ${k}`).join(', ')})`) : '';
-        if (say !== (this.said[d.c.id] || '')) {
-          if (say) log(`CODEC CHECK: ${say}`);
-          else if (this.said[d.c.id] && known.includes(d) && W.codecCheck !== false) log(`CODEC CHECK: ${d.c.name} records the same codec as the other HyperDecks again (${codecLabel(d.s.codec)})`);
-          this.said[d.c.id] = say;
-        }
-      } catch (e) { log(`codec check: ${d.c.name}: ${e.message}`); }
-    }
-    for (const id of Object.keys(this.said)) if (!hds.some(d => d.c.id === id)) delete this.said[id];
-  },
-};
+// ---------- the codec check and the video format check: a HyperDeck on another one than most ----------
+// Every second: the value most of the online HyperDecks report (bypassed decks don't count towards it).
+// A deck on another one gets `_codecOff` / `_vfOff` = { vs: that value } (tile issue CODEC ProRes LT vs
+// ProRes HQ, VIDEO 1080p25 vs 1080i59.94; warn level). With no single most (two values on the same number
+// of decks), every deck gets { vs: '' } (CODECS DIFFER, VIDEO FORMATS DIFFER): there's no telling which is
+// right. Off in Settings: no check. A deck with no picture on its input isn't in the video format check.
+function sameCheck(o) {
+  return {
+    said: {}, // deck id → what was last logged, so each change is logged once
+    run() {
+      const hds = devices.filter(d => d.c.type === 'hyperdeck');
+      const known = hds.filter(d => d.s.online && o.val(d));
+      const n = new Map();
+      for (const d of known) if (!runtime.bypass[d.c.id]) n.set(o.val(d), (n.get(o.val(d)) || 0) + 1);
+      const ranked = [...n.entries()].sort((a, b) => b[1] - a[1]);
+      const most = ranked.length && (ranked.length === 1 || ranked[0][1] > ranked[1][1]) ? ranked[0][0] : null;
+      const on = W[o.setting] !== false;
+      const differ = on && new Set(known.map(d => o.val(d))).size > 1;
+      for (const d of hds) {
+        try {
+          const off = !differ || !known.includes(d) ? null : !most ? { vs: '' } : o.val(d) !== most ? { vs: o.label(most) } : null;
+          d[o.prop] = off;
+          const say = off ? (off.vs ? o.out(d, off.vs) : o.differ(d, ranked.map(([v, k]) => `${o.label(v)} on ${k}`).join(', '))) : '';
+          if (say !== (this.said[d.c.id] || '')) {
+            if (say) log(`${o.tag}: ${say}`);
+            else if (this.said[d.c.id] && known.includes(d) && on) log(`${o.tag}: ${o.back(d)}`);
+            this.said[d.c.id] = say;
+          }
+        } catch (e) { log(`${o.tag.toLowerCase()}: ${d.c.name}: ${e.message}`); }
+      }
+      for (const id of Object.keys(this.said)) if (!hds.some(d => d.c.id === id)) delete this.said[id];
+    },
+  };
+}
+const codecCheck = sameCheck({
+  tag: 'CODEC CHECK', setting: 'codecCheck', prop: '_codecOff', val: d => d.s.codec, label: codecLabel,
+  out: (d, vs) => `${d.c.name} records ${codecLabel(d.s.codec)}; most HyperDecks record ${vs}`,
+  differ: (d, list) => `${d.c.name} records ${codecLabel(d.s.codec)}; the HyperDecks don't all record one codec (${list})`,
+  back: d => `${d.c.name} records the same codec as the other HyperDecks again (${codecLabel(d.s.codec)})`,
+});
+const vfOf = d => d.s.inputFormat && d.s.inputFormat !== NO_INPUT ? d.s.inputFormat : d.s.inputFormat === NO_INPUT ? '' : d.s.videoFormat || '';
+const vfCheck = sameCheck({
+  tag: 'VIDEO CHECK', setting: 'videoCheck', prop: '_vfOff', val: vfOf, label: vfLabel,
+  out: (d, vs) => `${d.c.name} is on ${vfLabel(vfOf(d))}; most HyperDecks are on ${vs}`,
+  differ: (d, list) => `${d.c.name} is on ${vfLabel(vfOf(d))}; the HyperDecks aren't all on one video format (${list})`,
+  back: d => `${d.c.name} is on the same video format as the other HyperDecks again (${vfLabel(vfOf(d))})`,
+});
+setInterval(() => vfCheck.run(), 1000);
 setInterval(() => codecCheck.run(), 1000);
 setInterval(() => { edl.lineCheck(); edl.isoCheck(); }, 250); // notes a line TC deck dropping off or coming back (and an ISO deck coming back), between cuts too
 
@@ -2588,6 +2633,10 @@ class Sim extends Device {
     super(c);
     this.s.caps = c.type === 'reaper' ? ['record', 'stop'] : c.type === 'hyperdeck' ? ['record', 'stop', 'prefix', 'format', 'codec'] : ['record', 'stop', 'prefix', 'format'];
     if (c.type === 'hyperdeck') this.s.codec = c.id === 'hd09' ? 'QuickTimeProResLT' : 'QuickTimeProResHQ'; // HD 09 shows the codec check
+    if (c.type === 'hyperdeck') { // HD 10 shows the video format check, HD 14 a deck with nothing on its input
+      this.s.videoFormat = c.id === 'hd10' ? '1080p5994' : '1080i5994';
+      this.s.inputFormat = c.id === 'hd14' ? NO_INPUT : this.s.videoFormat;
+    }
   }
   start() {
     const isHd = this.c.type === 'hyperdeck';
@@ -2804,7 +2853,7 @@ const FIELD = { name: 'name', type: 'type', host: 'IP address', port: 'port', gr
   password: 'password', username: 'username', recordPath: 'record path', channels: 'channels', sampleRate: 'sample rate', bitDepth: 'bit depth', fps: 'timecode fps' };
 const TOP = { title: 'Title', showName: 'Show name', httpPort: 'HTTP port', pollMs: 'Poll interval', slowPollMs: 'Slow poll', timeoutMs: 'Timeout',
   startArmed: 'Start armed', allowFormat: 'Allow format', 'warnings.lowRemainingMinutes': 'Low media (minutes)',
-  'warnings.criticalRemainingMinutes': 'Critical media (minutes)', 'warnings.staleTimecodeSeconds': 'Timecode stalled (seconds)', 'warnings.tcCheck': 'Timecode check', 'warnings.codecCheck': 'Codec check',
+  'warnings.criticalRemainingMinutes': 'Critical media (minutes)', 'warnings.staleTimecodeSeconds': 'Timecode stalled (seconds)', 'warnings.tcCheck': 'Timecode check', 'warnings.codecCheck': 'Codec check', 'warnings.noInput': 'No video input', 'warnings.videoCheck': 'Video format check',
   'switcher.type': 'Switcher', 'switcher.transitionAt': 'Log a mix at', 'vmix.host': 'vMix IP address', 'vmix.port': 'vMix port',
   'tsl.port': 'TSL port', 'tsl.version': 'TSL version', 'tsl.tally31': 'TSL 3.1 program tally', 'tsl.side': 'TSL 5.0 tally', 'tsl.color': 'TSL 5.0 program colour',
   'tsl.from': 'TSL only from', 'tsl.longestDissolve': 'Longest dissolve (seconds)', 'atem.host': 'ATEM IP address', 'atem.port': 'ATEM port',

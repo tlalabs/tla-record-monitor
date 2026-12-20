@@ -29,6 +29,10 @@
 // invalid codec). MOCKCODEC QuickTimeProResLT to a deck's port changes it as if from the deck's front
 // panel (the codec check). MOCKRESET 4000 makes its codec changes answer 213 deck rebooting and take it
 // off the network for 4 s, as the protocol says a codec change may (MOCKRESET 0: off).
+
+// Video: transport info says `video format: 1080i5994`, and on current firmware `input video format:`
+// too. MOCKINPUT none to a deck's port unplugs its input (`input video format: none`; it keeps
+// recording); MOCKINPUT 1080p25 plugs in another format (the deck's video format follows it).
 //
 // Fast cutting, for testing long EDLs: type  fast 3000  and Enter in this window, and the mock
 // vMix cuts 3,000 times, one every 80 ms (fast 3000 50 for every 50 ms), then holds still until
@@ -85,6 +89,7 @@ const MOCK_CODECS = ['H.264High_SDI', 'H.264High', 'H.264Medium', 'H.264Low', 'Q
 function hyperdeck(port, modern) {
   const tag = `HD:${port}`, num = p2(port - 19900);
   let dfOut = false; // MOCKDF 1: report drop-frame timecode (a ; before the frames)
+  let vinput = '1080i5994', vformat = '1080i5994'; // MOCKINPUT none | <format>: the picture on its input (current firmware reports it)
   let status = 'stopped', tcBase = TC_START, recSince = 0, usbName = `DCK${num}_LOAD1`, cutTo = 0, codec = 'QuickTimeProResHQ', codecReset = 0;
   const sd = { 1: port === 19903 ? `DCK${num}_LOAD1` : null, 2: null }; // a mounted SD card has a name; null = empty slot
   const frames = () => status === 'record' ? tcBase + Math.floor((Date.now() - recSince) * 0.02997) : tcBase;
@@ -110,7 +115,7 @@ function hyperdeck(port, modern) {
         if (l === 'device info') s.write(`204 device info:\r\nmodel: HyperDeck Studio HD Plus\r\nsoftware version: ${modern ? '8.4' : '7.1'}\r\nslot count: 3\r\n\r\n`);
         else if (l === 'transport info') {
           const tc = dfOut ? tcString(frames()).replace(/:(\d\d)$/, ';$1') : tcString(frames());
-          s.write(`208 transport info:\r\nstatus: ${status}\r\nslot id: 3\r\n${modern ? `device name: ${usbDev}\r\n` : ''}display timecode: ${tc}\r\ntimecode: ${tc}\r\n\r\n`);
+          s.write(`208 transport info:\r\nstatus: ${status}\r\nslot id: 3\r\n${modern ? `device name: ${usbDev}\r\n` : ''}display timecode: ${tc}\r\ntimecode: ${tc}\r\nvideo format: ${vformat}\r\n${modern ? `input video format: ${vinput}\r\n` : ''}\r\n`);
         } else if ((m = l.match(/^slot info: slot id: (\d)/))) s.write(slotInfo(+m[1]));
         else if (l === 'external drive list') {
           if (modern) s.write(`226 external drive info:\r\ndevice: ${usbDev}\r\n\r\n`); else s.write('100 syntax error\r\n');
@@ -157,6 +162,9 @@ function hyperdeck(port, modern) {
         else if ((m = l.match(/^MOCKNUDGE (-?\d+)$/))) { tcBase += +m[1]; s.write('200 ok\r\n'); log(tag, `timecode moved ${m[1]} frames`); }
         else if (l === 'MOCKSYNC') { const f = frames(); for (const set of tcSync) set(f); s.write('200 ok\r\n'); log(tag, `every mock deck's timecode set to ${tcString(f)} (MOCKSYNC)`); }
         else if ((m = l.match(/^MOCKRESET (\d+)$/))) { codecReset = +m[1]; s.write('200 ok\r\n'); log(tag, codecReset ? `a codec change restarts it (off the network for ${codecReset / 1000} s)` : 'a codec change no longer restarts it'); }
+        else if ((m = l.match(/^MOCKINPUT (\S+)$/))) { // the picture on its input: none, or a format (the deck follows it)
+          vinput = m[1]; if (vinput !== 'none') vformat = vinput; s.write('200 ok\r\n'); log(tag, vinput === 'none' ? 'video input unplugged' : `video input ${vinput}`);
+        }
         else if ((m = l.match(/^MOCKCODEC (\S+)$/))) { codec = m[1]; s.write('200 ok\r\n'); log(tag, `codec changed on the front panel to ${codec}`); }
         else if ((m = l.match(/^MOCKCUT (\d+)$/))) { cutTo = +m[1]; s.write('200 ok\r\n'); log(tag, cutTo ? `formats keep only ${cutTo} characters of a name` : 'formats keep the whole name'); }
         else s.write('100 syntax error\r\n');

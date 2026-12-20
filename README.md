@@ -139,7 +139,7 @@ browser warns before you leave with unsaved changes. The live updates never over
 - **Switcher:** None, vMix, TSL or ATEM, with each one's settings and a live tally list (see
   **Switchers** under Edit decision list).
 - **Drive names:** how Format names the drives, one template for exFAT and one for HFS+ (below).
-- **Alarms:** low and critical media minutes, timecode-stalled seconds, the timecode check, the codec check, start armed.
+- **Alarms:** low and critical media minutes, timecode-stalled seconds, the timecode check, the codec check, no video input, the video format check, start armed.
 - **Advanced:** poll interval, slow poll, timeout, HTTP port (used from the next start; the page
   says so), allow format.
 
@@ -497,15 +497,28 @@ each says `CODECS DIFFER`. Bypassed decks don't count towards the most, and an o
 flagged. For a show that records different codecs on purpose (a proxy deck), switch it off in
 Settings → Alarms → **Codec check**. The codec is changed from the Control page (**Codec…**, above).
 
+**Video input and format.** Each HyperDeck's video format is read four times a second with its
+timecode and shown on its tile and in the Control page's Video column. HyperDecks on current firmware
+also say what's on their video input: with nothing there, the tile says **NO INPUT** and
+**NO VIDEO INPUT**, flashing amber while the deck records (it's recording black, or nothing), amber
+outline while it's stopped, and the server window logs when the picture goes and comes back. Older
+firmware doesn't report the input, so for those decks only the format is shown and a missing input
+can't be seen. A deck on another video format from most of the HyperDecks shows
+`VIDEO 1080p25 vs 1080i59.94` (amber outline); with no single most, each says
+`VIDEO FORMATS DIFFER`. As with the codec check, bypassed decks don't count and offline decks aren't
+flagged. Both can be switched off in Settings → Alarms (**No video input**, **Video format check**).
+What a real deck does when its input goes mid-record (carries on, stops, or refuses to start) is on
+the real-kit checklist.
+
 ## What the monitor shows
 
 | Tile | Meaning |
 |---|---|
 | Red **● REC** badge | Recording, all good |
 | Red bar across the top, red **V3** tag | That deck's source is on program (**V** vMix input, **T** TSL source, **A** ATEM input) |
-| **Flashing amber** | Not recording, offline, or media critical (while armed) |
-| Amber outline | Media low, timecode not advancing while in record, the timecode check (**TC +5 s 12 fr vs HD 01**), or the codec check (**CODEC ProRes LT vs ProRes HQ**) |
-| **ProRes HQ** (small, right of the source label) | The HyperDeck's recording codec; amber and outlined when it isn't what most decks record |
+| **Flashing amber** | Not recording, offline, or media critical (while armed); a HyperDeck recording with **NO VIDEO INPUT** |
+| Amber outline | Media low, timecode not advancing while in record, the timecode check (**TC +5 s 12 fr vs HD 01**), the codec check (**CODEC ProRes LT vs ProRes HQ**), the video format check (**VIDEO 1080p25 vs 1080i59.94**), or **NO VIDEO INPUT** on a stopped HyperDeck |
+| **1080i59.94  ProRes HQ** (small, right of the source label; on a line of their own when the label is long) | The HyperDeck's video format and recording codec; amber and outlined when it isn't what most decks have. **NO INPUT** in red: nothing on its video input |
 | Grey, faded | Bypassed |
 
 **Armed / Disarmed**: disarm during setup and breaks. **Bypass**: hover a tile. While anything is

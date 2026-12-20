@@ -600,6 +600,23 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > to stay quiet), the EDL, log and Control page suites, and demo mode (17 decks agree).
 > Still to check on the show PC: the TASCAM against the decks on one generator, a deck in drop frame,
 > the spread on a real show, in `REAL_KIT_CHECKS.md`.
+>
+> **3.1 (done): video input present, and its format.** Each HyperDeck's `video format` and, on current
+> firmware, `input video format` are read from `transport info` (already asked 4 times a second). With
+> `input video format: none` the tile shows **NO INPUT** and **NO VIDEO INPUT**: an alarm while it
+> records, amber while stopped; logged when it goes and comes back. The format (the input's, else the
+> deck's own) is on the tile beside the codec and in a Video column on the Control page; a deck on
+> another format from most shows `VIDEO 1080p25 vs 1080i59.94` (`VIDEO FORMATS DIFFER` with no single
+> most), like the codec check. Settings → Alarms → **No video input** and **Video format check**, both on.
+> The tile's format and codec chips drop under the source label when they don't fit beside it, so a
+> camera name is never squeezed. Mock: `MOCKINPUT none` / `MOCKINPUT 1080p25`; the older-firmware mock
+> deck doesn't report the input. Demo: HD 10 on 1080p59.94, HD 14 with no input.
+> Tested against the mocks on Node 18.15: a new suite (25 checks: read at connect, older firmware,
+> unplugged stopped and recording, back, another format, no single most, bypass, Settings off and on,
+> a bad value refused, offline and back), the codec suite (the check was made shared), and the full
+> regression; the pages in Chromium (demo, desktop and phone).
+> Still to check on the show PC: the field names and values a real deck sends with and without an SDI
+> input (`--debug` capture), and what it does when the input goes mid-record, in `REAL_KIT_CHECKS.md`.
 
 ---
 

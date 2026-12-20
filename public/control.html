@@ -59,7 +59,8 @@
   .rolled { font: 600 10px var(--mono); color: var(--dim); margin-left: 4px; }
   td.tc { font: 700 14px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
   td.mono { font: 600 12px var(--mono); color: var(--muted); white-space: nowrap; }
-  td.cdc.odd { color: var(--warn); font-weight: 800; }
+  td.cdc.odd, td.vfc.odd { color: var(--warn); font-weight: 800; }
+  td.vfc.noin { color: var(--rec, #e5242f); font-weight: 800; }
   td.media { font-size: 12px; color: var(--muted); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .badge { display: inline-block; font: 800 11px var(--mono); letter-spacing: .06em; padding: 3px 7px; border-radius: 4px; background: var(--panel-2); color: var(--muted); white-space: nowrap; }
   .badge.rec { background: var(--rec); color: #fff; }
@@ -193,7 +194,7 @@
     </div>
     <div style="overflow-x:auto">
       <table>
-        <thead><tr><th style="width:30px"><input type="checkbox" id="selAll" aria-label="Select all"></th><th>Device</th><th>State</th><th>Timecode</th><th class="hide-sm">Remain</th><th class="hide-sm">Media</th><th class="hide-sm">Clip name</th><th class="hide-sm">Codec</th><th>Source</th><th id="srcHead">Switcher source</th></tr></thead>
+        <thead><tr><th style="width:30px"><input type="checkbox" id="selAll" aria-label="Select all"></th><th>Device</th><th>State</th><th>Timecode</th><th class="hide-sm">Remain</th><th class="hide-sm">Media</th><th class="hide-sm">Clip name</th><th class="hide-sm">Codec</th><th class="hide-sm">Video</th><th>Source</th><th id="srcHead">Switcher source</th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
     </div>
@@ -306,6 +307,7 @@ function buildRows() {
       <td class="media hide-sm"></td>
       <td class="mono px hide-sm"></td>
       <td class="mono cdc hide-sm"></td>
+      <td class="mono vfc hide-sm"></td>
       <td><input class="lbl" maxlength="32" aria-label="Source label for ${esc(d.name)}"></td>
       <td>${d.caps ? '<select class="map"></select>' : ''}</td>
     </tr>`).join('');
@@ -348,6 +350,10 @@ function updateRows() {
     cdc.textContent = d.codecLabel || (d.caps.includes('codec') ? '—' : '');
     cdc.classList.toggle('odd', !!d.codecOff);
     cdc.title = d.codecOff ? (d.codecOff.vs ? `Most HyperDecks record ${d.codecOff.vs}` : "The HyperDecks don't all record one codec") : '';
+    const vfc = tr.querySelector('.vfc');
+    vfc.textContent = d.noInput ? 'NO INPUT' : d.vfLabel || (d.caps.includes('codec') ? '—' : '');
+    vfc.className = 'mono vfc hide-sm' + (d.noInput ? ' noin' : d.vfOff ? ' odd' : '');
+    vfc.title = d.noInput ? 'No picture on its video input' : d.vfOff ? (d.vfOff.vs ? `Most HyperDecks are on ${d.vfOff.vs}` : "The HyperDecks aren't all on one video format") : d.inputFormat ? 'The format on its input' : d.videoFormat ? "The deck's video format (its firmware doesn't report the input)" : '';
     const lb = tr.querySelector('.lbl');
     if (lb && !focused(lb)) {
       if (lb.value !== d.label) lb.value = d.label;

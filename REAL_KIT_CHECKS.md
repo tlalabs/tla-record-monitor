@@ -108,6 +108,16 @@ Covers v3 items 1–6 and 8 (`NEXT_VERSION.md`) and the checks still open from v
 - [ ] With a deck recording, **Codec…** shows it as "recording — skipped" and nothing reaches it (its
       recording carries on). The monitor also asks the deck itself just before sending, so a deck that
       started a moment before is refused too.
+- [ ] Video input (review 3.1): every HyperDeck tile shows the show's format (e.g. **1080i59.94**) and
+      no **VIDEO … vs …**. Note any deck on older firmware (it shows the format but can't say NO INPUT): ________
+- [ ] On a deck that isn't recording (blank media), pull its SDI input. Within a second the tile
+      shows **NO INPUT** and **NO VIDEO INPUT** (amber), and the server window logs it. Plug it back:
+      it clears and the log says "video on its input again". If the tile doesn't change, run
+      `node server.js --debug` and note what `transport info` says for `input video format` with the
+      input out: ________
+- [ ] With its input pulled, press Record on that deck. Does it record (black?), refuse, or stop?
+      ________ If it records, the tile flashes with **NO VIDEO INPUT**. Stop it and plug back in.
+- [ ] Feed one deck another format (or set one camera to it): it shows **VIDEO … vs …** in amber.
 
 ## 4. Drives and Format (item 3, and v2): blank drives only
 

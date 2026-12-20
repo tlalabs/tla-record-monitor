@@ -553,6 +553,16 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > Tested against the mocks on Node 18.15 (the API: the setting saved and refused out of range, Format
 > refused at Load 4) and in Chromium (the dialog's next load, − and + wrapping, the Settings field and
 > preview); the full regression.
+>
+> **6.5 (done): a wrong request is answered as wrong.** A body that isn't a JSON object was read as
+> `{}`, so a mangled command ran as a command with no options: now 400 (not valid JSON) or 413 (over
+> 2 MB). A command's unknown devices are listed in its results as `no such device` (they were dropped
+> without a word); `targets` that isn't a list is a 400. Arm needs `true` or `false` (400 otherwise),
+> Bypass a device that exists (404 otherwise, and nothing stored), the show name a `showName`; each
+> answers with the new state. The pages send what they always did, so nothing changes for them.
+> Tested against the mocks on Node 18.15: each case (a cut-off Record didn't record, 2.1 MB refused
+> and the show name kept, an unknown and a null target reported, the monitor still running), and the
+> suites that drive these endpoints (2.1's origin checks, 2.2's log, the switchers).
 
 ---
 

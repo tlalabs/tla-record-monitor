@@ -268,7 +268,10 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     ones in `settingsRoute()`, behind the PIN when one is set), `/edl/<file>`, `/edl-zip/<show>.zip`.
     Every POST goes through `postRefused()` first: 403 if a browser says it came from another site
     (`Origin` ≠ `Host`, or `Sec-Fetch-Site` not `same-origin` / `none`), 415 if it isn't
-    `application/json`; logged once a minute per kind (review 2.1). `page()` sends `nosniff`, and for
+    `application/json`; logged once a minute per kind (review 2.1). `readBody()` answers 400 for a body
+    that isn't a JSON object and 413 over 2 MB; Arm / Bypass / show name answer the new state, 400 / 404
+    for a wrong value or an unknown device; `runCommand()` lists unknown targets as `no such device`
+    (review 6.5). `page()` sends `nosniff`, and for
     Control and Settings `frame-ancestors 'self'` (the monitor page stays frameable).
   - crash handling (at the end): `crash()` on `uncaughtException` / `unhandledRejection` logs the
     stack, appends it to `monitor-crash.log` next to the config, notes the log (`edl.persist()`),

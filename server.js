@@ -3264,10 +3264,14 @@ const snapshot = () => {
 const clients = new Set();
 setInterval(() => { const msg = `data: ${JSON.stringify(snapshot())}\n\n`; for (const r of clients) r.write(msg); }, 250);
 
+// a POST's JSON body. A body that isn't a JSON object, or is over 2 MB, is answered 400 / 413 (review 6.5):
+// a mangled command must not run as a command with no options.
+const BAD_BODY = { 400: 'The request isn\'t valid JSON (an object such as {"armed": true})', 413: 'The request is too big (over 2 MB)' };
 const readBody = req => new Promise(res => {
   let b = '', big = false;
-  req.on('data', c => { if (b.length > 2e6) big = true; else b += c; });
-  req.on('end', () => { if (big) return res({}); try { const j = JSON.parse(b || '{}'); res(isObj(j) ? j : {}); } catch { res({}); } });
+  req.on('data', c => { if (big || b.length + c.length > 2e6) { big = true; b = ''; } else b += c; });
+  req.on('end', () => { if (big) return res({ err: 413 }); try { const j = JSON.parse(b || '{}'); res(isObj(j) ? { b: j } : { err: 400 }); } catch { res({ err: 400 }); } });
+  req.on('error', () => res({ err: 400 }));
 });
 const json = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(obj)); };
 // frame: false for Control and Settings, so another page can't show them inside itself with something
@@ -3306,7 +3310,9 @@ async function runCommand(b, from = '') {
   if (b.action === 'codec' && !codecAllowed(b.codec)) throw new Error('not a codec this monitor knows');
   if (b.action === 'format' && b.confirm !== 'FORMAT') throw new Error('format needs confirmation');
   if (b.action === 'format' && cfg.allowFormat === false) throw new Error('formatting is turned off in Settings (Allow format)');
-  const targets = (b.targets || []).map(t => ({ t, d: devices.find(x => x.c.id === t.id) })).filter(x => x.d);
+  if (b.targets !== undefined && !Array.isArray(b.targets)) throw new Error('targets must be a list, such as [{"id": "hd01"}]');
+  const asked = (b.targets || []).map(t => ({ t: isObj(t) ? t : {}, d: isObj(t) ? devices.find(x => x.c.id === t.id) : null }));
+  const targets = asked.filter(x => x.d), unknown = asked.filter(x => !x.d); // unknown ones are reported, not dropped (review 6.5)
   act(`COMMAND ${b.action.toUpperCase()}${b.action === 'codec' ? ' ' + codecLabel(b.codec) : ''} → ${targets.map(x => x.d.c.name).join(', ') || 'nothing'}`, from);
   const results = await Promise.all(targets.map(({ t, d }) => {
     d.busy = (d.busy || 0) + 1; // a Settings save won't reconnect or remove a device mid-command
@@ -3314,6 +3320,10 @@ async function runCommand(b, from = '') {
       .then(r => { d.busy--; const line = `  ${r.name}: ${r.ok ? 'OK' : 'FAILED'} — ${r.msg}`; log(line); activity.add('action', line.trim()); return r; });
   }));
   if (b.action === 'codec') codecCheck.run(); // the tiles show the new codecs checked now, not up to a second later
+  for (const { t } of unknown) {
+    const r = { id: t.id == null ? null : String(t.id), name: t.id == null ? '(no id)' : String(t.id).slice(0, 40), ok: false, msg: 'no such device' };
+    log(`  ${r.name}: FAILED — no such device`); activity.add('action', `${r.name}: FAILED — no such device`); results.push(r);
+  }
   return results;
 }
 
@@ -3513,22 +3523,29 @@ const server = http.createServer(async (req, res) => {
         return json(res, no[0], { error: no[0] === 403 ? 'Refused: commands are only taken from the monitor\'s own pages, or from a script' : 'Refused: send the request as JSON (Content-Type: application/json)' });
       }
     }
-    const b = req.method === 'POST' ? await readBody(req) : {};
+    const rb = req.method === 'POST' ? await readBody(req) : { b: {} };
+    if (rb.err) return json(res, rb.err, { error: BAD_BODY[rb.err] });
+    const b = rb.b;
     const sr = await settingsRoute(req, res, url, u.searchParams, b);
     if (sr === 'sent') return;
     if (sr) return json(res, sr[0], sr[1]);
     if (req.method === 'POST') {
       const from = who(req);
-      if (url === '/api/arm') { const was = runtime.armed; runtime.armed = !!b.armed; saveRuntime(); act(`show ${runtime.armed ? 'ARMED' : 'DISARMED'}${was === runtime.armed ? ' (it already was)' : ''}`, from); return json(res, 200, {}); }
+      // each answers with the new state (review 6.5)
+      if (url === '/api/arm') {
+        if (typeof b.armed !== 'boolean') return json(res, 400, { error: 'Send {"armed": true} or {"armed": false}', armed: runtime.armed });
+        const was = runtime.armed; runtime.armed = b.armed; saveRuntime();
+        act(`show ${runtime.armed ? 'ARMED' : 'DISARMED'}${was === runtime.armed ? ' (it already was)' : ''}`, from);
+        return json(res, 200, { armed: runtime.armed });
+      }
       if (url === '/api/bypass') {
         const d = devices.find(x => x.c.id === b.id);
-        if (b.id) {
-          const was = !!runtime.bypass[b.id];
-          if (b.bypass) runtime.bypass[b.id] = true; else delete runtime.bypass[b.id];
-          saveRuntime();
-          if (was !== !!b.bypass) act(`${d ? d.c.name : b.id} ${b.bypass ? 'BYPASSED: ignored by all alarms until restored' : 'restored: alarms on again'}`, from);
-        }
-        return json(res, 200, {});
+        if (!d) return json(res, 404, { error: 'no such device' });
+        const was = !!runtime.bypass[b.id];
+        if (b.bypass) runtime.bypass[b.id] = true; else delete runtime.bypass[b.id];
+        saveRuntime();
+        if (was !== !!b.bypass) act(`${d.c.name} ${b.bypass ? 'BYPASSED: ignored by all alarms until restored' : 'restored: alarms on again'}`, from);
+        return json(res, 200, { id: d.c.id, bypass: !!runtime.bypass[b.id] });
       }
       // names, labels, mapping and show name are settings too: the Control page edits them in place
       if (url === '/api/rename') {
@@ -3548,8 +3565,9 @@ const server = http.createServer(async (req, res) => {
       }
       if (url === '/api/show') {
         const name = cleanText(b.showName, 40);
+        if (typeof b.showName !== 'string') return json(res, 400, { error: 'Send {"showName": "…"}', showName: cfg.showName });
         if (name !== cfg.showName) { act(`show name "${name}" (was "${cfg.showName}")`, from); cfg.showName = name; saveShowData(); }
-        return json(res, 200, {});
+        return json(res, 200, { showName: cfg.showName });
       }
       if (url === '/api/map') { // a deck's source on the active switcher ({ input: null } = none)
         const d = devices.find(x => x.c.id === b.id), t = cfg.switcher.type, f = srcField();

@@ -228,6 +228,11 @@ Scripts (curl, Companion's HTTP actions, a helper on the show PC) keep working a
 curl -X POST -H "Content-Type: application/json" -d "{\"armed\":true}" http://localhost:3000/api/arm
 ```
 
+A request the monitor can't make sense of is answered as wrong rather than half-done: not valid JSON
+(400), over 2 MB (413), `armed` not `true` or `false` (400), Bypass for a device that doesn't exist
+(404). Arm, Bypass and the show name answer with the new state (`{"armed":true}`). A command naming a
+device that doesn't exist does the rest and lists that one as `no such device` in its results.
+
 ## Control page
 
 Switch between pages with the **Monitor / Control / Settings** tabs at the top left of any page.

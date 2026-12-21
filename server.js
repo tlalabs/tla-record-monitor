@@ -3426,6 +3426,7 @@ const snapshot = () => {
     codecs: CODECS, setupFields: DECK_SETUP.map(([k, , tag, label, opts]) => ({ k, tag, label, opts })),
     format: { templates: cfg.drives, limits: FS_LIMIT, loads: loadCount(), lastLoad: runtime.lastLoad, lastLoadAt: runtime.lastLoadAt, lastWhen: whenText(runtime.lastLoadAt), lastFs: runtime.lastFs, allowed: cfg.allowFormat !== false },
     drives: loadSummary(),
+    plan: dayPlan.info(),
     summary: {
       total: list.length, recording: active.filter(d => d.recording && d.online).length, active: active.length,
       alarms: list.filter(d => d.level === 'alarm').map(d => `${d.name} ${d.lead || d.issues[0] || ''}`.trim()),
@@ -3549,6 +3550,82 @@ function postHook(url, body, ms = 5000) {
   });
 }
 setInterval(() => { try { alarmHook.run(); } catch (e) { log(`alarm webhook: ${e.message}`); } }, 1000);
+
+// ---------- review Part 7: the day's plan, from a production's own helper ----------
+// A production that keeps its schedule, drive sets and offload status elsewhere (a spreadsheet, Airtable, a MAM)
+// runs a small helper on the monitor PC that posts the day's plan here. The monitor never talks to that database
+// and holds no address or key for it. The plan is reference only: kept in memory (gone at a restart until the
+// helper posts again), shown on the Control page, and used by the Format load check as warnings, never to block.
+// Taken from the monitor PC itself only (127.0.0.1). Stale when the helper hasn't posted for staleAfterSec.
+// Nothing in device or EDL code reads it.
+const dayPlan = {
+  data: null, at: 0, sig: '', staleSaid: false,
+  // a helper's POST /api/plan: [status, body]
+  take(b, req) {
+    const a = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+    if (a !== '127.0.0.1' && a !== '::1') return [403, { error: 'The plan is taken only from a helper on the monitor PC itself (127.0.0.1)' }];
+    if (b.clear === true) {
+      if (this.data) act(`PLAN from ${this.data.source} cleared`, 'this PC');
+      this.data = null; this.sig = ''; this.at = 0;
+      return [200, { plan: null }];
+    }
+    const str = (v, n) => typeof v === 'string' || typeof v === 'number' ? cleanText(v, n) : '';
+    const loadNum = v => { const n = Number(v); return v !== '' && v !== null && v !== undefined && Number.isInteger(n) && n >= 1 && n <= 9 ? n : null; };
+    const errs = [], source = str(b.source, 40);
+    if (!source) errs.push('source: who sent it, e.g. "Airtable helper"');
+    const after = b.staleAfterSec === undefined ? 300 : Number(b.staleAfterSec);
+    if (!(Number.isFinite(after) && after >= 10 && after <= 86400)) errs.push('staleAfterSec: 10 to 86400');
+    const d = b.day === undefined || b.day === null ? {} : isObj(b.day) ? b.day : null;
+    if (!d) errs.push('day: an object');
+    else if (d.load !== undefined && d.load !== null && d.load !== '' && loadNum(d.load) === null) errs.push('day.load: 1 to 9');
+    if (b.holds !== undefined && b.holds !== null && !Array.isArray(b.holds)) errs.push('holds: a list');
+    const holds = [];
+    for (const h of Array.isArray(b.holds) ? b.holds.slice(0, 50) : []) {
+      if (!isObj(h) || loadNum(h.load) === null) { errs.push('holds: each one {"load": 1 to 9, "day": "…", "status": "…"}'); break; }
+      holds.push({ load: loadNum(h.load), day: str(h.day, 12), status: str(h.status, 40) });
+    }
+    if (errs.length) return [400, { error: `Plan not taken: ${errs.join('; ')}` }];
+    const day = { name: str(d.name, 12), show: str(d.show, 40), date: str(d.date, 20), plan: str(d.plan, 120), load: loadNum(d.load), offload: str(d.offload, 40), note: str(d.note, 200) };
+    const data = { source, staleAfterSec: Math.round(after), problem: str(b.problem, 200), day, holds };
+    const sig = JSON.stringify(data), wasStale = this.stale();
+    this.data = data; this.at = Date.now();
+    if (sig !== this.sig) { this.sig = sig; this.staleSaid = false; act(`PLAN from ${source}: ${this.text()}`, 'this PC'); }
+    else if (wasStale || this.staleSaid) { this.staleSaid = false; act(`PLAN from ${source} is up to date again`, 'this PC'); }
+    return [200, { plan: this.info() }];
+  },
+  stale() { return !!this.data && Date.now() - this.at > this.data.staleAfterSec * 1000; },
+  ago() { const m = Math.round((Date.now() - this.at) / 60000); return m < 1 ? 'under a minute' : m < 120 ? `${m} min` : `${Math.round(m / 60)} h`; },
+  text() { // one line for the log
+    const p = this.data, d = p.day;
+    const bits = [d.name && `day ${d.name}`, d.show, d.date, d.load && `Load ${d.load}`, d.plan, d.offload && `offload ${d.offload}`].filter(Boolean);
+    if (p.holds.length) bits.push(`holds: ${p.holds.map(h => `Load ${h.load}${h.day ? ' ' + h.day : ''}${h.status ? ' ' + h.status : ''}`).join(', ')}`);
+    if (p.problem) bits.push(`problem: ${p.problem}`);
+    return bits.join(' · ') || 'empty';
+  },
+  info() { // the pages' copy (and GET /api/plan)
+    if (!this.data) return null;
+    return { ...this.data, at: this.at, ageSec: Math.round((Date.now() - this.at) / 1000), ago: this.ago(), stale: this.stale() };
+  },
+  tick() { if (this.stale() && !this.staleSaid) { this.staleSaid = true; act(`PLAN from ${this.data.source} is out of date: nothing for ${this.ago()} (out of date after ${Math.round(this.data.staleAfterSec / 60) || 1} min)`); } },
+  // the load check's warnings (review 7.2): like the others, acknowledged, never blocking. known: the drives
+  // with a load in their name; load: the load about to be written; list / sig: formatPlan's helpers
+  warnings(known, load, list, sig) {
+    const p = this.data, out = [];
+    if (!p) return out;
+    const old = this.stale() ? ` (the plan is ${this.ago()} old)` : '';
+    for (const l of [...new Set(p.holds.map(h => h.load))]) {
+      const xs = known.filter(x => x.curLoad === l);
+      if (!xs.length) continue;
+      const hs = p.holds.filter(h => h.load === l).map(h => [h.day, h.status].filter(Boolean).join(' ')).filter(Boolean);
+      out.push({ key: `hold:${l}:` + sig(xs), msg: `${xs.length === 1 ? '1 drive shows' : `${xs.length} drives show`} Load ${l}, which the plan from ${p.source} says is still held${hs.length ? ` (${hs.join('; ')})` : ''}: ${list(xs)}. Formatting erases what hasn't been offloaded${old}.` });
+    }
+    if (p.day.load && Number.isInteger(load) && load !== p.day.load) out.push({ key: `planload:${load}:${p.day.load}`, msg: `The plan from ${p.source} says Load ${p.day.load} for ${p.day.name || 'today'}; this writes Load ${load}${old}.` });
+    if (this.stale()) out.push({ key: `planstale:${p.source}`, msg: `The plan couldn't be checked: nothing from ${p.source} for ${this.ago()}. The holds and today's load may have changed since.` });
+    else if (p.problem) out.push({ key: `planproblem:${p.source}:${p.problem}`, msg: `The plan couldn't be checked: ${p.source} says "${p.problem}".` });
+    return out;
+  },
+};
+setInterval(() => { try { dayPlan.tick(); } catch (e) { log(`plan: ${e.message}`); } }, 1000);
 
 // ---------- HTTP + server-sent events ----------
 const clients = new Set();
@@ -3745,6 +3822,7 @@ function formatPlan(b) {
     const prev = known.filter(x => x.curLoad === last);
     if (prev.length) warnings.push({ key: `last:${last}:` + sig(prev), msg: `${prev.length === 1 ? '1 drive shows' : `${prev.length} drives show`} Load ${last}, the load formatted last (${whenText(runtime.lastLoadAt)}): ${list(prev)}. They may be the set that was just recorded on.` });
   }
+  if (drives.length) warnings.push(...dayPlan.warnings(known, load, list, sig)); // review 7.2: the offload interlock
   return { filesystem: fsType, load, drives, problems, warnings, unknown: drives.filter(x => x.cur && !x.curLoad).map(x => ({ what: x.what, cur: x.cur })) };
 }
 async function formatRoute(req, res, b, from = '') {
@@ -3886,6 +3964,7 @@ const server = http.createServer(async (req, res) => {
       const h = health(), f = u.searchParams.get('fail');
       return json(res, (f === 'alarm' && h.status === 'alarm') || (f === 'warn' && h.status !== 'ok') ? 503 : 200, h);
     }
+    if (url === '/api/plan' && req.method === 'GET') return json(res, 200, { plan: dayPlan.info() });
     if (url === '/api/log') { // the recent actions and alarm changes (review 2.2): ?n=100, or ?since=<seq> for the newer ones
       const since = +u.searchParams.get('since') || 0, n = Math.max(1, Math.min(500, +u.searchParams.get('n') || 100));
       const lines = since ? activity.list.filter(x => x.seq > since) : activity.list.slice(-n);
@@ -3961,6 +4040,7 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, { showName: cfg.showName, day: cfg.day, nameTemplate: cfg.nameTemplate });
       }
       if (url === '/api/newday') return json(res, ...await newDay(b, from)); // review 4.3
+      if (url === '/api/plan') return json(res, ...dayPlan.take(b, req)); // review Part 7: from a helper on this PC
       if (url === '/api/map') { // a deck's source on the active switcher ({ input: null } = none)
         const d = devices.find(x => x.c.id === b.id), t = cfg.switcher.type, f = srcField();
         if (!d) return json(res, 404, { error: 'no such device' });

@@ -168,6 +168,12 @@
   .ready.open { background: #2a2108; color: var(--warn); }
   .ready.open span::before { content: '• '; opacity: .7; }
   .ready.rolling { color: var(--muted); }
+  /* review Part 7: the day's plan from a production's helper, one line */
+  .planline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 6px 18px; border-bottom: 1px solid var(--line); font: 600 12px var(--sans); color: var(--muted); }
+  .planline b { font: 800 11px var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--text); }
+  .planline .pv { color: var(--text); } .planline .src { color: var(--dim); font-weight: 500; }
+  .planline .pw { color: var(--warn); } .planline.old b { color: var(--warn); }
+  .planline[hidden], .ready[hidden] { display: none; }
   /* the in-page question (review 5.9): live updates keep running behind it */
   #dAsk .dbody p { margin: 0; line-height: 1.45; }
   #dAsk .keeps { color: var(--ok); }
@@ -203,6 +209,7 @@
   <section>
     <h2>Devices <span class="drv" id="drvSum" hidden></span> <span class="drv" id="tcSum" hidden></span>
       <button class="small setupbtn" id="bSetup" title="Setup: rename devices, and edit source labels and switcher sources. Off: they're shown, not edited, so nothing changes by accident mid-show.">Setup</button></h2>
+    <div class="planline" id="planLine" hidden></div>
     <div class="ready" id="ready" hidden></div>
     <div class="bar">
       <button class="rec big" id="bRoll" data-title="Start recording on the selected devices and start the EDL log together" style="background:#a3121b;border-color:#ff4d55;box-shadow:inset 0 0 0 1px #ff4d55">● Rec + EDL</button>
@@ -758,7 +765,8 @@ function fmtRows() {
   const fsType = fmtFsType(), max = fmtLimit();
   $('fmtHint').innerHTML = `Names from <b>${esc(fmtTemplate())}</b> (change it in Settings → Drive names). Letters, numbers, _ and - only; ${fsType} allows ${max} characters.`;
   const last = S.format && S.format.lastLoad;
-  $('fmtLast').textContent = (last ? `Last formatted: Load ${last}, ${S.format.lastWhen}${S.format.lastFs ? ' (' + S.format.lastFs + ')' : ''}` : 'No load formatted yet') + (fmtLoads() < 9 ? ` · ${fmtLoads()} load${fmtLoads() === 1 ? '' : 's'} in this show` : '');
+  $('fmtLast').textContent = (last ? `Last formatted: Load ${last}, ${S.format.lastWhen}${S.format.lastFs ? ' (' + S.format.lastFs + ')' : ''}` : 'No load formatted yet') + (fmtLoads() < 9 ? ` · ${fmtLoads()} load${fmtLoads() === 1 ? '' : 's'} in this show` : '')
+    + (S.plan && S.plan.day && S.plan.day.load ? ` · the plan${S.plan.stale ? ' (out of date)' : ''} says Load ${S.plan.day.load}` : '');
   // devices that can't be formatted aren't listed one per row: counted in the box at the top (review 5.8)
   const all = selected().filter(d => d.caps.includes('format'));
   const out = { recording: [], offline: [], 'no media': [] };
@@ -889,7 +897,8 @@ $('bFormat').onclick = async () => {
   const f = S.format || {};
   fmtEdits = {}; fmtChecked = {}; fmtCheckRes = null; fmtAckFor = '';
   $('fmtFs').value = f.lastFs === 'HFS+' ? 'HFS+' : 'exFAT';
-  $('fmtLoad').value = f.lastLoad && f.lastLoad < fmtLoads() ? f.lastLoad + 1 : 1; // the next load; after the last one (Settings → Loads), Load 1
+  const pl = S.plan && !S.plan.stale && S.plan.day && S.plan.day.load <= fmtLoads() ? S.plan.day.load : null; // review 7.2: the planned load first
+  $('fmtLoad').value = pl || (f.lastLoad && f.lastLoad < fmtLoads() ? f.lastLoad + 1 : 1); // else the next load; after the last one (Settings → Loads), Load 1
   $('fmtConfirm').value = ''; $('fmtCheck').hidden = true; $('fmtUnknown').hidden = true;
   fmtRows(); $('dFormat').showModal();
 };
@@ -1052,7 +1061,7 @@ function render(s) {
   if (!focused(dn) && dn.value !== (s.day || '')) dn.value = s.day || '';
   if ($('dDay').open) { const k = JSON.stringify([s.edl.active, s.devices.map(d => [d.id, d.online, d.recording, d.bypassed, d.load, d.label, d.name])]); if (k !== dayRows.k) { dayRows.k = k; dayRows(); } }
   if (built !== s.devices.map(d => d.id).join(',')) buildRows();
-  applySetup(); groupButtons(); updateRows(); renderEdl(); driveSummary(); readyStrip();
+  applySetup(); groupButtons(); updateRows(); renderEdl(); driveSummary(); planLine(); readyStrip();
   if ($('pinNudge').hidden === !!s.pinNudge) $('pinNudge').hidden = !s.pinNudge;
   const w = $('setErr');
   w.hidden = !s.settingsError;
@@ -1060,6 +1069,26 @@ function render(s) {
 }
 $('nudgeOff').onclick = () => post('/api/pin-nudge', { dismissed: true }).then(r => { $('pinNudge').hidden = !r.pinNudge; });
 // review 4.1: Ready to roll, from the server's check (so Rec + EDL asks about the same list)
+// review Part 7: the plan a production's helper posts (reference only); amber when it's out of date, the helper
+// reports a problem, or it doesn't match the Day or Show box
+function planLine() {
+  const el = $('planLine'), p = S.plan;
+  if (!p) { el.hidden = true; return; }
+  const d = p.day || {}, sep = ' · ';
+  const v = [d.name, d.show, d.date, d.load ? `Load ${d.load}` : '', d.plan, d.offload ? `offload: ${d.offload}` : ''].filter(Boolean).map(x => `<span class="pv">${esc(x)}</span>`).join(sep);
+  const warn = [];
+  if (p.problem) warn.push(`${p.source}: ${p.problem}`);
+  if (d.name && S.day && d.name.toLowerCase() !== S.day.toLowerCase()) warn.push(`the Day box says ${S.day}`);
+  if (d.show && S.showName && d.show.toLowerCase() !== S.showName.toLowerCase()) warn.push(`the Show box says ${S.showName}`);
+  const holds = p.holds.length ? `Held: ${p.holds.map(h => `Load ${h.load}${h.day || h.status ? ` (${[h.day, h.status].filter(Boolean).join(' ')})` : ''}`).join(', ')}` : '';
+  const h = p.stale
+    ? `<b>Plan out of date</b><span class="pw">nothing from ${esc(p.source)} for ${esc(p.ago)}</span>${v ? `<span>last: ${v}</span>` : ''}`
+    : `<b>Plan</b>${v || '<span>no day given</span>'}${holds ? `<span class="pw">${esc(holds)}</span>` : ''}${warn.map(w => `<span class="pw">${esc(w)}</span>`).join('')}<span class="src">from ${esc(p.source)}</span>`;
+  el.hidden = false;
+  el.classList.toggle('old', !!p.stale);
+  if (el._h !== h) { el._h = h; el.innerHTML = h; }
+  el.title = `The day's plan from ${p.source}, a helper on this PC: for reference, and for the Format load check (warnings only).${d.note ? `\nNote: ${d.note}` : ''}\nOut of date after ${Math.round(p.staleAfterSec / 60) || 1} min without an update.`;
+}
 function readyStrip() {
   const el = $('ready'), r = S.ready;
   if (!r || !S.devices.length) { el.hidden = true; return; }

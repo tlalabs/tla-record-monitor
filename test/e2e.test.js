@@ -134,6 +134,29 @@ test('end to end against the mock devices', { timeout: 300000 }, async t => {
     assert.notStrictEqual(r.status, 200, 'refused without the typed FORMAT');
   });
 
+  await t.test('the day\'s plan from a helper: the load check warns, then says when the plan is out of date (Part 7)', async () => {
+    const s = await state(), act = dev(s, 'hd01').slots.find(x => x.active);
+    const where = act.device ? { device: act.device } : { slot: act.slot };
+    const targets = [{ id: 'hd01', slots: [Object.assign({ name: 'DCK01_LOAD3' }, where)] }];
+    const plan = { source: 'npm test', staleAfterSec: 10, day: { name: 'D03', load: 2 }, holds: [{ load: 1, day: 'D02', status: 'not offloaded' }] };
+    assert.strictEqual((await api('/api/plan', { source: 'x', day: { load: 12 } })).status, 400);
+    let r = await api('/api/plan', plan);
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual((await state()).plan.day.load, 2);
+    let chk = (await api('/api/format/check', { filesystem: 'exFAT', load: 3, targets })).body;
+    const keys = chk.warnings.map(w => w.key.split(':')[0]);
+    assert.ok(keys.includes('hold') && keys.includes('planload'), keys.join(', '));
+    assert.deepStrictEqual(chk.problems, [], 'warnings only, never blocking');
+    r = await api('/api/cmd', { action: 'format', confirm: 'FORMAT', filesystem: 'exFAT', load: 3, targets, ack: chk.warnings.filter(w => !/^(hold|planload):/.test(w.key)).map(w => w.key) });
+    assert.strictEqual(r.status, 409, 'refused until the plan\'s warnings are acknowledged');
+    await until('the plan out of date (no post for 10 s)', async () => (await state()).plan.stale, 15000);
+    chk = (await api('/api/format/check', { filesystem: 'exFAT', load: 3, targets })).body;
+    assert.ok(chk.warnings.some(w => w.key === 'planstale:npm test' && /couldn't be checked/.test(w.msg)), JSON.stringify(chk.warnings));
+    r = await api('/api/plan', { clear: true });
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual((await state()).plan, null);
+  });
+
   await t.test('the EDL files check out (tools/check-edl.js)', () => {
     const files = fs.readdirSync(path.join(dir, 'mock-edl'));
     assert.ok(files.includes(log + '.txt') && files.includes(log + '.edl'), files.join(', '));

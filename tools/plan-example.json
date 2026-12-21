@@ -1,0 +1,7 @@
+{
+  "source": "plan example",
+  "staleAfterSec": 120,
+  "problem": "",
+  "day": { "name": "D03", "show": "WPT", "date": "2026-12-21", "plan": "Main event, final table", "load": 2, "offload": "D02 offloading", "note": "Load 1 goes to the DIT after the dinner break" },
+  "holds": [ { "load": 1, "day": "D02", "status": "not offloaded" } ]
+}

@@ -179,6 +179,12 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     ever logged or shown in a change line (`showVal`), and `profileText()` / `settingsFromText()` leave it out
     of profiles and exports (loading one keeps the current address). `POST /api/settings/webhook-test` is
     Settings' Send a test.
+  - `dayPlan` (review Part 7, after the alarm webhook): the day's plan a production's helper posts (`POST /api/plan`,
+    from 127.0.0.1 only; `{clear: true}` takes it off; `GET /api/plan`). Kept in memory, reference only: snapshot
+    `plan` (`info()`: `stale` after `staleAfterSec` with no post, logged once by `tick()`), the Control page's
+    `planLine()`, and `warnings()` in `formatPlan()` (`hold:`, `planload:`, `planstale:` / `planproblem:`; never
+    problems). The monitor holds no address or key for the database. Nothing in device or EDL code reads it.
+    `tools/post-plan.js` posts a JSON file (example `tools/plan-example.json`).
   - The record day (review 4.3): `cfg.day` and `cfg.nameTemplate` (in config.json, set by `/api/show` from the
     Control page's Day box and Name clips, or in Settings). `showStem()` (`SHOW` or `SHOW_D03`) names the EDL
     files, the .edl TITLE and the record report; the .txt's first line adds `· Day D03`. `newDay()`
@@ -422,7 +428,7 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
 - Written next to the config at run time, all git-ignored: `config.backup.json`,
   `config.outside-edit.json`, `config_unsaved.json`, `profiles/`, `edl-demo/`, `monitor-crash.log`,
   `logs/`, `reports/` and `reports-demo/` (review 3.3).
-- `tools/`: mock devices and their configs (`mock-config.json` 3 decks, `mock-config-16.json` 16
+- `tools/`: `post-plan.js` (Part 7, above), mock devices and their configs (`mock-config.json` 3 decks, `mock-config-16.json` 16
   decks, `mock-config-tsl.json` and `mock-config-atem.json` the 3 decks on the mock TSL switcher
   and mock ATEM; mock output goes to `tools/mock-edl/`),
   `check-edl.js`, which checks a show's .txt and .edl against each other (read-only), and

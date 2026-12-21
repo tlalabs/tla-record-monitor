@@ -729,6 +729,16 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 >
 > **6.3 (skipped for now, at the user's request): test runs on GitHub.**
 >
+> **Part 7 (done): hooks for a production database.** `POST /api/plan`, from the monitor PC only (127.0.0.1): the
+> day's plan from a production's own helper (`source`, `staleAfterSec`, `problem`, `day` {name, show, date, plan,
+> load, offload, note}, `holds` [{load, day, status}]), in memory, logged when it changes, out of date after
+> `staleAfterSec` with no post. One line on the Control page under the Devices heading. The Format load check
+> warns (acknowledged, never blocking) on drives showing a held load, a load other than the planned one, and a plan
+> out of date or with a problem; the dialog offers the planned load first. `/api/label` and `/api/show` documented
+> as the way in for labels, show name and day; `/api/health`, the webhook and the record report the way out. No
+> address or key in the monitor. `tools/post-plan.js` posts a file (an example and a starting point). Tested: a
+> new suite (35 checks: refusals, the load check, the page, going out of date, the tool) and in `npm test`.
+>
 > **5.6 and 5.7 (done): running the show apart from setting it up; the transport buttons.** A **Setup** button
 > by the Devices heading: off, each deck's label and switcher source are plain text (no ✎, boxes or lists);
 > on, they're edited as before. A new tab starts in Setup while an ISO deck has no switcher source (or no

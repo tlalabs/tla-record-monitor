@@ -453,6 +453,51 @@ alarms left). **Send a test** next to the address sends one now (`event: "test"`
   still works there.
 - Warnings (amber) don't send anything: only alarms (red, flashing).
 
+## A production's own database: the plan helper
+
+If your production keeps the schedule, the drive sets and the offload status somewhere else (a spreadsheet,
+Airtable, a MAM), the monitor doesn't connect to it. Instead a small helper program, written for that
+production, runs **on the monitor PC** and talks to the monitor through a few fixed doors. The monitor holds no
+address, login or key for the database: those stay with the helper. With no helper, nothing changes: the
+monitor runs a whole show without it, and without the internet.
+
+**In: the day's plan.** The helper sends it as JSON to `POST /api/plan`, for example every 30 seconds:
+
+```
+{ "source": "Airtable helper", "staleAfterSec": 300, "problem": "",
+  "day": { "name": "D03", "show": "WPT", "date": "2026-12-21", "plan": "Final table", "load": 2,
+           "offload": "D02 offloading", "note": "Load 1 goes to the DIT after dinner" },
+  "holds": [ { "load": 1, "day": "D02", "status": "not offloaded" } ] }
+```
+
+`source` (required) names the helper; `holds` are the loads that still carry a day not offloaded; `problem`
+is what the helper says when it couldn't read the database. Everything else may be left out. The monitor
+takes it only from the monitor PC itself (127.0.0.1), keeps it in memory (after a restart it waits for the
+helper's next post), and logs it when it changes.
+
+- **The Control page** shows it in one line under the Devices heading: **PLAN** D03 · WPT · Load 2 …, the held
+  loads in amber, and amber when the Day or Show box doesn't match the plan. With no post for `staleAfterSec`
+  (default 5 minutes) it says **Plan out of date**, and the server window says so once.
+- **Format** (the load check) adds warnings, acknowledged like the others and never blocking: drives showing a
+  load the plan says is still held (*not offloaded*); a load that isn't the one planned for today; and *the plan
+  couldn't be checked* when it's out of date or the helper reports a problem. The Format dialog offers the
+  planned load first.
+
+**In: labels, show name, day.** A helper can set what the Control page sets, through the same doors:
+`POST /api/label` `{"id": "hd03", "label": "PGM CLEAN"}` and `POST /api/show` `{"showName": "WPT", "day":
+"D03"}` (any of `showName`, `day`, `nameTemplate`). Both answer with what's set now, and they stay this shape.
+From a command prompt on the monitor PC, for example:
+
+```
+curl -X POST -H "Content-Type: application/json" -d "{\"day\": \"D03\"}" http://127.0.0.1:3000/api/show
+```
+
+**Out: status.** `/api/health` and the alarm webhook (above), and the record report (`reports\`).
+
+**Trying it:** `node tools\post-plan.js tools\plan-example.json` posts the example plan every 30 seconds (edit
+the file and it's sent at the next post; Ctrl+C stops, and the plan goes out of date). `--once` posts it once,
+`--clear` takes it off, `--port 3009` for another port. It's also a starting point for a production's helper.
+
 ## Edit decision list
 
 1. On the Control page, set each **ISO deck's switcher source** (vMix input, TSL source or ATEM

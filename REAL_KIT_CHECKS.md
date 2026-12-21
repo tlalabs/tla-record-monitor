@@ -20,7 +20,7 @@ Covers v3 items 1–6 and 8 (`NEXT_VERSION.md`) and the checks still open from v
 - [ ] `node -v` says v18.15 or newer.
 - [ ] `node server.js` starts. The window's title bar and first line say **TLA Record Monitor 3.4**
       (the first line also says which build, e.g. `build a6dbe33 2026-12-20`), and every page has
-      **v3.5** next to its title.
+      **v3.6** next to its title.
 - [ ] Windows Firewall asks whether Node.js may use the network: allow it on private networks.
 - [ ] Settings → Advanced → Version: TLA Record Monitor 3.5 with the same build, the Node.js version, ATEM library
       3.11.1. (If it says the ATEM library is "not installed", the `node_modules` folder didn't come

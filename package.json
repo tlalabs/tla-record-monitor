@@ -1,6 +1,6 @@
 {
   "name": "tla-record-monitor",
-  "version": "3.5.0",
+  "version": "3.6.0",
   "description": "Record monitor, deck control and EDL logger (vMix, TSL or ATEM tally) for HyperDecks, TASCAM DA-6400 and REAPER",
   "main": "server.js",
   "scripts": {

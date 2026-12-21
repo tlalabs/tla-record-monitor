@@ -1,6 +1,6 @@
 # TLA Record Monitor (WPT Record Monitor until 3.4) — changes for v3
 
-Written for version 2.4. Now 3.5: items 1–6 and 8 are done in code (7 is the review fixes, one at a time; 3.4 added review 6.1, 6.2 (first part), 6.4, 8.1 and 8.2: the product is now TLA Record Monitor, and WPT is a theme; 3.5 adds 3.3, the record report, and 3.5, /api/health and the alarm webhook), and every check still to do on the
+Written for version 2.4. Now 3.6: items 1–6 and 8 are done in code (7 is the review fixes, one at a time; 3.4 added review 6.1, 6.2 (first part), 6.4, 8.1 and 8.2: the product is now TLA Record Monitor, and WPT is a theme; 3.5 adds 3.3, the record report, and 3.5, /api/health and the alarm webhook; 3.6 adds 4.3 and 4.4, the record day and bypass notes, 5.4, the wall mode, 5.6 and 5.7, Setup and the transport bar on the Control page, and Part 7, the plan helper), and every check still to do on the
 real kit is in `REAL_KIT_CHECKS.md`. Items are in priority order. Each has the problem, the change, and
 how to check it's done.
 

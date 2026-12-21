@@ -1,6 +1,6 @@
 # TLA Record Monitor (WPT Record Monitor until 3.4) — changes for v3
 
-Written for version 2.4. Now 3.6: items 1–6 and 8 are done in code (7 is the review fixes, one at a time; 3.4 added review 6.1, 6.2 (first part), 6.4, 8.1 and 8.2: the product is now TLA Record Monitor, and WPT is a theme; 3.5 adds 3.3, the record report, and 3.5, /api/health and the alarm webhook; 3.6 adds 4.3 and 4.4, the record day and bypass notes, 5.4, the wall mode, 5.6 and 5.7, Setup and the transport bar on the Control page, and Part 7, the plan helper), and every check still to do on the
+Written for version 2.4. Now 4.0: items 1–6 and 8 are done in code (7 is the review fixes, one at a time; 3.4 added review 6.1, 6.2 (first part), 6.4, 8.1 and 8.2: the product is now TLA Record Monitor, and WPT is a theme; 3.5 adds 3.3, the record report, and 3.5, /api/health and the alarm webhook; 3.6 adds 4.3 and 4.4, the record day and bypass notes, 5.4, the wall mode, 5.6 and 5.7, Setup and the transport bar on the Control page, and Part 7, the plan helper; 4.0 adds 4.5, bulk edits in Settings, 5.5, Bypass on touch screens, 5.10, Settings sections, 5.11, the program tile, and 6.6, tools/release.js and CHANGELOG.md), and every check still to do on the
 real kit is in `REAL_KIT_CHECKS.md`. Items are in priority order. Each has the problem, the change, and
 how to check it's done.
 
@@ -728,6 +728,15 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > the folder, POST), and every page suite in Chromium.
 >
 > **6.3 (skipped for now, at the user's request): test runs on GitHub.**
+>
+> **4.5, 5.5, 5.10, 5.11 and 6.6 (done, version 4.0).** Settings: **+ HyperDecks…** (how many, first address, first
+> drive ID, a preview, clashes in red) and **Change addresses…** (ticked devices: the same last numbers on a new
+> network, or numbered on from a first address); both change the page only, so Save plans and asks as usual.
+> Section links under the Settings header; more than 8 devices fold to the first 8 with **Show all** (opened by a
+> problem in a folded row). The monitor on a touch screen: Bypass / Restore always in sight and finger-sized, and
+> **Note** on a bypassed tile. The program tile: a filled **PGM** chip and a red outline all round; red fill on a
+> badge is REC only. `tools/release.js` (set, zip, check) and `CHANGELOG.md`; `npm test` checks the version
+> agrees everywhere and has a changelog entry. Tested in Chromium, a tablet emulated for the touch screen.
 >
 > **Part 7 (done): hooks for a production database.** `POST /api/plan`, from the monitor PC only (127.0.0.1): the
 > day's plan from a production's own helper (`source`, `staleAfterSec`, `problem`, `day` {name, show, date, plan,

@@ -20,7 +20,7 @@ Covers v3 items 1–6 and 8 (`NEXT_VERSION.md`) and the checks still open from v
 - [ ] `node -v` says v18.15 or newer.
 - [ ] `node server.js` starts. The window's title bar and first line say **TLA Record Monitor 3.4**
       (the first line also says which build, e.g. `build a6dbe33 2026-12-20`), and every page has
-      **v3.6** next to its title.
+      **v4.0** next to its title.
 - [ ] Windows Firewall asks whether Node.js may use the network: allow it on private networks.
 - [ ] Settings → Advanced → Version: TLA Record Monitor 3.5 with the same build, the Node.js version, ATEM library
       3.11.1. (If it says the ATEM library is "not installed", the `node_modules` folder didn't come
@@ -63,6 +63,10 @@ Covers v3 items 1–6 and 8 (`NEXT_VERSION.md`) and the checks still open from v
 - [ ] Wall mode (review 5.4): on the wall screen's PC, open `http://<monitor PC>:3000/?wall` in its
       browser (Chrome or Edge; Firefox from version 126): all the tiles fill the screen, readable from the
       back of the room, with no buttons at the top. Note the browser and version: ________
+- [ ] Touch screen (review 5.5), if one shows the monitor: each tile's Bypass button can be pressed with a finger,
+      and Note changes a bypass note. Note the tablet and browser: ________
+- [ ] Program tile (review 5.11): from across the room, the deck on program (red outline, PGM chip) stands out
+      from the recording ones (red REC badges).
 - [ ] Plan helper (Part 7), only if the production has one: run it on the monitor PC; the Control page shows the
       plan line, and Format warns on a drive from a held load. Stop the helper: the line says **Plan out of
       date** after its time. If Windows Firewall asks about the helper, it needs no inbound access.

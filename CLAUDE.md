@@ -124,10 +124,11 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   is deleted when it passes, and named when it fails. `npm run test:unit`: the unit tests only. The device
   logic (the timecode check's outcomes, the load check) is covered end to end there.
 - `server.js`: everything else server-side, in one file, in this order:
-  - `VERSION` (3.6.0; `package.json` and `package-lock.json` say the same: change all three), shown
-    as `V_SHORT` (3.6) on the pages, in the window title and first line, and in each .txt header.
+  - `VERSION` (4.0.0; `package.json` and `package-lock.json` say the same: change all three), shown
+    as `V_SHORT` (4.0) on the pages, in the window title and first line, and in each .txt header.
     **Every release zip gets a new version** (the user: never two builds with the same number): the
     patch for fixes, the minor for new features or a change to what goes in the EDL files (review 1.7).
+    `tools/release.js` sets it and builds the zip; each version has a `CHANGELOG.md` entry (review 6.6, `test/version.test.js`).
     `BUILD` / `BUILD_TEXT`: `build.json` next to `server.js` (commit and date, written into the zip when
     it's made, git-ignored), else the commit from `.git` (`dev build`, read from the files, not by
     running git), else `build unknown`. Shown beside the version in the first line, the .txt header,
@@ -394,6 +395,9 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   Wall mode (review 5.4): `/?wall` sets `body.wall` (no tabs, Sound, Armed, Bypass or PGM pill); `wallFit()`
   tries each tile width in `WALL_TWS` that cuts nothing and each column count, and zooms `main` (CSS `zoom`)
   by the biggest scale that fits the window; on build, resize and every 2 s.
+  Review 5.5: the tile's buttons are in `.tbtns` (Bypass / Restore and, bypassed, `.note-btn` `data-bnote`: the note
+  changed in place); `@media (hover: none)` keeps them in sight and finger-sized. Review 5.11: on program,
+  `.pgmchip` (filled PGM) by the name and a 3 px outline (`outline`, so nothing moves); red fill on a badge is REC only.
   The bottom line (review 5.3) is the clip name and the load (`s.load`, `s.driveName` from the active
   drive); the address is in its tooltip (on the line only while offline).
 - Both pages show the HyperDeck codec: the tile's source-label line (right), the Control page's Codec
@@ -414,7 +418,11 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   only (never a transport key). The table is built once and updated in place, so typing in
   a field isn't wiped by the 4×/s updates. Keep that property for any new inputs. The Activity list
   (bottom) polls `/api/log?since=` every 2 s and only adds lines.
-- `public/settings.html`: settings page (the House settings section is `F.house()`, `type: 'house'` selects:
+- `public/settings.html`: settings page (review 5.10: `#jump` links in the header, sections `id="s…"` with
+  `scroll-margin-top` from `--hdr`; more than `DEV_FOLD` (8) devices folds the rest (`tr.fold`, `devAll`, opened
+  by `markErrors()` and an add). Review 4.5: `bulkAsk()` (ask() with a form and a live preview; the go button
+  greyed out while there's a problem), **+ HyperDecks…** (`#bulkAdd`) and **Change addresses…** (`#bulkAddr`):
+  they change `form` only, so Save plans, asks and applies them like any edit; the House settings section is `F.house()`, `type: 'house'` selects:
   Same as most decks, Don't check, the protocol's values and any a deck reports). Edits live only on the page (`form`) until Save; the 4×/s
   updates only touch status cells, and the 10 s refresh skips while anything is unsaved or focused.
 - `REAL_KIT_CHECKS.md`: the between-shows checklist for the real kit (items 1–6, 8 and the v2 checks).
@@ -428,7 +436,10 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
 - Written next to the config at run time, all git-ignored: `config.backup.json`,
   `config.outside-edit.json`, `config_unsaved.json`, `profiles/`, `edl-demo/`, `monitor-crash.log`,
   `logs/`, `reports/` and `reports-demo/` (review 3.3).
-- `tools/`: `post-plan.js` (Part 7, above), mock devices and their configs (`mock-config.json` 3 decks, `mock-config-16.json` 16
+- `tools/`: `release.js` (review 6.6: `set <version>` in the three files, refusing one not above the current;
+  `zip` checks a clean tree, the three agree, `CHANGELOG.md` and README have it, no zip for it yet, runs `npm test`,
+  writes `release/tla-record-monitor-vX.Y.zip` (git-ignored) with `build.json` and `node_modules`; `check`),
+  `post-plan.js` (Part 7, above), mock devices and their configs (`mock-config.json` 3 decks, `mock-config-16.json` 16
   decks, `mock-config-tsl.json` and `mock-config-atem.json` the 3 decks on the mock TSL switcher
   and mock ATEM; mock output goes to `tools/mock-edl/`),
   `check-edl.js`, which checks a show's .txt and .edl against each other (read-only), and

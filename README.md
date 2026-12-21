@@ -16,7 +16,7 @@ Needs Node.js 18.15 or newer, and nothing else. The one exception is the ATEM: i
 (`atem-connection`) comes ready in the release zip's `node_modules` folder, so the show PC needs no
 internet. Keep that folder next to `server.js`. Without it, everything but the ATEM still works.
 
-This is version **3.6**. The number is next to the title on every page, in the server window's title
+This is version **4.0**. The number is next to the title on every page, in the server window's title
 bar and first line, at the top of each EDL .txt, and in Settings → Advanced (with the Node.js and
 ATEM library versions). Every release has its own number. Each also has a **build** (the code it was
 made from, and its date: `build a6dbe33 2026-12-20`), shown in the server window's first line, at the
@@ -124,7 +124,8 @@ edited version as `config.outside-edit.json` and writes the settings that are li
 
 ## Settings page
 
-Third tab: **Monitor | Control | Settings**. Nothing changes until you press **Save**; the bar at
+Third tab: **Monitor | Control | Settings**. The links under the header jump to each section. Nothing
+changes until you press **Save**; the bar at
 the bottom says **Unsaved changes** until then, **Discard changes** puts the page back, and the
 browser warns before you leave with unsaved changes. The live updates never overwrite what you're typing.
 
@@ -133,7 +134,15 @@ browser warns before you leave with unsaved changes. The live updates never over
   source label, switcher source (vMix input, TSL source or ATEM input, for the switcher set below),
   and live status with model and firmware.
   **More** opens the TASCAM password, or REAPER's login, record path, channels, sample rate and bit depth.
-  **+ HyperDeck / + TASCAM / + REAPER** add a row; ✕ removes one.
+  **+ HyperDeck / + TASCAM / + REAPER** add a row; ✕ removes one. With more than 8 devices the list shows the
+  first 8 and **Show all** (it opens by itself when one of the others has a problem).
+  **+ HyperDecks…** adds several at once: how many, the first address and the first drive ID, and each next
+  deck gets the next address and drive ID (`HD 05 192.168.10.105 drive 05`, …), shown before you add them.
+  **Change addresses…** is for a venue with another address range: tick the devices (every HyperDeck, a
+  group, or your own pick), then either keep each one's last number on a new network (`192.168.10.105` →
+  `10.0.5.105`) or number them on from a first address. An address another device already has, or one past
+  .254, is said in red and the button stays greyed out. Both only change the page: Save shows what reconnects
+  and asks, as for any change.
 - **Show:** title, show name, theme (below), frame rate, drop frame (auto / on / off), EDL folder, 999-cut parts,
   timeline start. A new install starts with no show name: the Control page's *Ready to roll* strip says so
   until you type one in its Show box (clip and EDL file names use SHOW until then).
@@ -725,7 +734,7 @@ the real-kit checklist.
 | Tile | Meaning |
 |---|---|
 | Red **● REC** badge | Recording, all good |
-| Red bar across the top, red **V3** tag | That deck's source is on program (**V** vMix input, **T** TSL source, **A** ATEM input) |
+| Red outline all round, filled **PGM** chip by the name | That deck's source is on program now. The **V3** tag is its source (**V** vMix input, **T** TSL source, **A** ATEM input). A filled red badge means REC and nothing else |
 | **Flashing amber** | Not recording, offline, or media critical (while armed); a HyperDeck recording with **NO VIDEO INPUT** |
 | Amber outline | Media low, timecode not advancing while in record, the timecode check (**TC +5 s 12 fr vs HD 01**), the codec check (**CODEC ProRes LT vs ProRes HQ**), the video format check (**VIDEO 1080p25 vs 1080i59.94**), the deck setup check (**TC IN internal vs external**), or **NO VIDEO INPUT** on a stopped HyperDeck |
 | **1080i59.94  ProRes HQ** (small, right of the source label; on a line of their own when the label is long) | The HyperDeck's video format and recording codec; amber and outlined when it isn't what most decks have. **NO INPUT** in red: nothing on its video input |
@@ -744,8 +753,10 @@ no tabs, Sound, Armed or Bypass, so a stray click on the wall PC can't disarm th
 (Sound needs a click on the page to start, so there's none on the wall: use a screen people look at, or
 the alarm webhook.)
 
-**Armed / Disarmed**: disarm during setup and breaks. **Bypass**: hover a tile. Bypass asks for a
-short note (optional: `spare, no drive`), shown on the tile and asked about at New day. While anything is
+**Armed / Disarmed**: disarm during setup and breaks. **Bypass**: hover a tile (on a tablet or touch
+screen the button is always there, bottom right of each tile). Bypass asks for a short note (optional:
+`spare, no drive`), shown on the tile and asked about at New day; **Note** on a bypassed tile changes it
+without restoring the device. While anything is
 bypassed, the banner says so at its right in every state, alarm included: `2 BYPASSED: HD 03, HD 07`
 (the names up to three; hover it for all of them), so a bypass left on from rehearsal is never hidden.
 **Drives summary.** Next to the Devices heading, the Control page shows which load the drives in the
@@ -831,6 +842,25 @@ deck's timecode, takes a deck off the network, logs 3,000 fast cuts, stops, form
 the load check and checks the EDL files. It takes about three minutes and ends with `# fail 0` when all is
 well. It never reads or changes your `config.json` or `runtime-state.json`, and never talks to the real
 decks. `npm run test:unit` runs only the quick checks (a second).
+
+## Making a release (tools\release.js)
+
+Each release zip gets a new version number, never one used before, and an entry in `CHANGELOG.md`:
+
+```
+node tools\release.js set 4.1.0
+```
+
+sets the number in `server.js`, `package.json` and `package-lock.json` (it refuses one that isn't above the
+current). Change it in README.md, CLAUDE.md and REAL_KIT_CHECKS.md too, add the CHANGELOG.md entry, and commit.
+
+```
+node tools\release.js zip
+```
+
+checks that everything is committed, the three files agree, the changelog and README have the version and no
+zip was made for it before, runs `npm test`, and writes `release\tla-record-monitor-v4.1.zip` with the build id
+(review 1.7) and `node_modules` (run `npm ci` first). `node tools\release.js check` runs the checks alone.
 
 ## Before show day
 

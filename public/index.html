@@ -51,6 +51,9 @@
   .name { font-weight: 800; font-size: 18px; letter-spacing: .04em; line-height: 1.15; flex: 0 1 auto; max-width: 100%; overflow-wrap: break-word; }
   .name .vin { display: inline-block; margin-left: 7px; vertical-align: 3px; line-height: normal; white-space: nowrap; }
   .name .vin[hidden] { display: none; }
+  /* review 5.11: on program: a filled PGM chip by the name and a full outline; red fill on a badge means REC only */
+  .name .pgmchip { display: inline-block; margin-left: 7px; vertical-align: 3px; line-height: normal; font: 800 10px var(--mono); letter-spacing: .1em; padding: 1px 5px; border-radius: 3px; background: var(--rec); color: #fff; }
+  .name .pgmchip[hidden] { display: none; }
   .tile .top .badge { flex: none; margin-left: auto; }
   .rem, .row > span { white-space: nowrap; }
   .src { font: 800 13px var(--sans); letter-spacing: .07em; text-transform: uppercase; color: #c3d3ec; margin-top: -4px; white-space: nowrap; min-height: 14px; display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
@@ -88,19 +91,25 @@
   .detail { font: 600 11px var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .detail.noclip { color: var(--dim); font-style: italic; }
   .issues { font: 800 12px var(--sans); letter-spacing: .08em; min-height: 15px; color: var(--warn); }
-  .bypass-btn { position: absolute; right: 8px; bottom: 7px; font: 700 9px var(--sans); letter-spacing: .12em; text-transform: uppercase; background: none; border: 0; color: var(--dim); cursor: pointer; opacity: 0; padding: 2px; }
-  .tile:hover .bypass-btn { opacity: 1; }
+  .tbtns { position: absolute; right: 6px; bottom: 5px; display: flex; gap: 2px; }
+  .bypass-btn, .note-btn { font: 700 9px var(--sans); letter-spacing: .12em; text-transform: uppercase; background: none; border: 0; color: var(--dim); cursor: pointer; opacity: 0; padding: 2px 3px; }
+  .note-btn[hidden] { display: none; }
+  .tile:hover .bypass-btn, .tile:hover .note-btn, .tile:focus-within .bypass-btn, .tile:focus-within .note-btn { opacity: 1; }
+  /* review 5.5: a touch screen has no hover: the buttons stay in sight, big enough for a finger */
+  @media (hover: none) {
+    .bypass-btn, .note-btn { opacity: .75; min-width: 44px; min-height: 30px; padding: 6px 8px; font-size: 10px; border: 1px solid var(--line); border-radius: 4px; background: rgba(0,0,0,.25); }
+    .tbtns { position: static; gap: 6px; justify-content: flex-end; margin-top: auto; } /* in a row of their own: they never cover the issue line */
+  }
 
   /* program tally: the deck feeding the switcher's program */
-  .tile.pgm::after { content: "PGM"; position: absolute; left: 0; right: 0; top: 0; height: 4px; background: var(--rec); font-size: 0; }
-  .tile.pgm { border-color: #7a1a20; }
-  .tile.pgm .vin { background: var(--rec); border-color: var(--rec); color: #fff; }
+  .tile.pgm { outline: 3px solid var(--rec); outline-offset: -3px; }
+  .tile.pgm .vin { border-color: var(--rec); color: #ff8a8f; }
 
   .tile.warn { border-color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn); }
   .tile.alarm { background: var(--alarm); border-color: var(--alarm); color: var(--alarm-ink); animation: tflash 1s steps(1) infinite; }
   .tile.alarm .badge { background: var(--alarm-ink); color: var(--alarm); }
   .tile.alarm .tc, .tile.alarm .rem { color: inherit; }
-  .tile.alarm .row, .tile.alarm .detail, .tile.alarm .lbl, .tile.alarm .bypass-btn, .tile.alarm .vin { color: rgba(20,12,0,.7); border-color: rgba(20,12,0,.3); }
+  .tile.alarm .row, .tile.alarm .detail, .tile.alarm .lbl, .tile.alarm .bypass-btn, .tile.alarm .note-btn, .tile.alarm .vin { color: rgba(20,12,0,.7); border-color: rgba(20,12,0,.3); }
   .tile.alarm .issues { color: var(--alarm-ink); font-size: 15px; }
   @keyframes tflash { 50% { background: #2e2000; color: var(--alarm); border-color: var(--alarm); } }
   .tile.offline.alarm { background-image: repeating-linear-gradient(135deg, transparent 0 12px, rgba(0,0,0,.12) 12px 24px); }
@@ -128,7 +137,7 @@
      and the whole area scaled (zoom) to fill the screen: wallFit() picks the number of columns that makes them
      biggest. */
   body.wall { height: 100vh; overflow: hidden; }
-  .wall .tabs, .wall #sound, .wall #arm, .wall .ver, .wall .bypass-btn, .wall #pgm { display: none !important; }
+  .wall .tabs, .wall #sound, .wall #arm, .wall .ver, .wall .tbtns, .wall #pgm { display: none !important; }
   .wall .clock { font-size: 30px; color: var(--text); }
   .wall .title { font-size: 20px; }
   .wall #banner { font-size: 28px; }
@@ -236,7 +245,7 @@ function buildTiles(groups) {
     for (const d of list) {
       const t = document.createElement('div');
       t.dataset.id = d.id;
-      t.innerHTML = `<div class="top"><span class="name"><span class="nt"></span><span class="vin" hidden></span></span><span class="badge"></span></div>
+      t.innerHTML = `<div class="top"><span class="name"><span class="nt"></span><span class="pgmchip" hidden title="On the switcher's program now">PGM</span><span class="vin" hidden></span></span><span class="badge"></span></div>
     <div class="src"><span class="sl"></span><span class="chips"><span class="codec vf" hidden></span><span class="codec cd" hidden></span></span></div>
     <div class="tc"></div>
     <div class="row"><span><span class="lbl">Remain</span> <span class="rem"></span></span><span class="note"></span></div>
@@ -244,9 +253,9 @@ function buildTiles(groups) {
     <div class="recline"><span class="el"></span><span class="until"></span></div>
     <div class="detail"></div>
     <div class="issues"></div>
-    <button class="bypass-btn"></button>`;
+    <span class="tbtns"><button class="note-btn" hidden title="Change the bypass note">Note</button><button class="bypass-btn"></button></span>`;
       const q = sel => t.querySelector(sel);
-      tiles[d.id] = { root: t, nt: q('.nt'), vin: q('.vin'), badge: q('.badge'), src: q('.src'), sl: q('.sl'), codec: q('.codec.cd'), vf: q('.codec.vf'), tc: q('.tc'), rem: q('.rem'), until: q('.until'), el: q('.el'), room: q('.room'), roomBar: q('.room i'), note: q('.note'), detail: q('.detail'), issues: q('.issues'), btn: q('.bypass-btn') };
+      tiles[d.id] = { root: t, nt: q('.nt'), vin: q('.vin'), badge: q('.badge'), src: q('.src'), sl: q('.sl'), codec: q('.codec.cd'), vf: q('.codec.vf'), tc: q('.tc'), rem: q('.rem'), until: q('.until'), el: q('.el'), room: q('.room'), roomBar: q('.room i'), note: q('.note'), detail: q('.detail'), issues: q('.issues'), btn: q('.bypass-btn'), nbtn: q('.note-btn'), pgm: q('.pgmchip') };
       grid.appendChild(t);
     }
     main.append(h, grid);
@@ -259,6 +268,7 @@ function updateTile(d, W, pgm) {
   const remCls = d.remainingSec == null ? '' : d.remainingSec / 60 < W.criticalRemainingMinutes ? 'crit' : d.remainingSec / 60 < W.lowRemainingMinutes ? 'low' : '';
   const sub = !d.online ? (d.error || 'no connection') : (d.detail || d.model || '');
   setText(t.nt, d.name); setAttr(t.nt, 'title', d.name);
+  t.pgm.hidden = !onPgm;
   t.vin.hidden = d.src == null;
   if (d.src != null) { setText(t.vin, `${swLetter}${d.src}`); setAttr(t.vin, 'title', swWord); }
   setText(t.badge, d.stateLabel);
@@ -296,6 +306,7 @@ function updateTile(d, W, pgm) {
   setAttr(t.detail, 'title', [d.host, d.model, d.detail, clip && `Clip name: ${clip}`].filter(Boolean).join(' · '));
   setText(t.issues, d.bypassed ? `BYPASSED${d.bypassNote ? ' · ' + d.bypassNote : ''}` : d.issues.join(' · '));
   t.btn.dataset.bypass = d.id; t.btn.dataset.on = d.bypassed ? '0' : '1'; setText(t.btn, d.bypassed ? 'Restore' : 'Bypass');
+  t.nbtn.hidden = !d.bypassed; t.nbtn.dataset.bnote = d.id; // review 5.5: change the note without restoring
 }
 
 function render(s) {
@@ -363,6 +374,13 @@ $('arm').onclick = async () => {
   fetch('/api/arm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ armed: next }) });
 };
 $('main').onclick = async e => {
+  const nb = e.target.closest('[data-bnote]');
+  if (nb) { // review 5.5: the note on a bypassed device, changed in place
+    const d = state?.devices.find(x => x.id === nb.dataset.bnote); if (!d) return;
+    if (!(await ask({ title: 'Bypass note', kind: 'plain', yes: 'Save', html: `${paras(`${d.name} stays bypassed. Its note:`)}<label class="bnote">Note <input id="bypNote" maxlength="40" placeholder="e.g. spare, no drive" autocomplete="off" value="${esc(d.bypassNote || '')}"></label>` }))) return;
+    fetch('/api/bypass', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: d.id, bypass: true, note: ($('bypNote')?.value || '').trim() }) });
+    return;
+  }
   const btn = e.target.closest('[data-bypass]'); if (!btn) return;
   const on = btn.dataset.on === '1', id = btn.dataset.bypass;
   const name = state?.devices.find(d => d.id === id)?.name || id;

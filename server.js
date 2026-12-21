@@ -35,7 +35,7 @@ const { DEFAULTS, DECK_SETUP, DEVICE_TYPES, SW_TYPES, SRC_FIELD, SRC_WORD, SRC_R
 
 // the version: shown on every page, in the server window and in each EDL log (package.json says the same).
 // Every release zip gets a new one (review 1.7): never two builds with the same number.
-const VERSION = '3.6.0';
+const VERSION = '4.0.0';
 const V_SHORT = VERSION.replace(/\.0$/, ''); // 3.4
 // the product's name (review 8.1): in the server window, the shortcuts, each .txt header, the start-up line and
 // monitor-crash.log. A theme (Settings → Theme, review 8.2) changes the look of the pages, never this.

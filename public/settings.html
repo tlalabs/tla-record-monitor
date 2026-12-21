@@ -28,6 +28,20 @@
   main { padding: 16px 20px 150px; display: grid; gap: 18px; grid-template-columns: repeat(auto-fill, minmax(min(460px, 100%), 1fr)); align-items: start; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
   section.wide, .banners { grid-column: 1 / -1; }
+  /* review 5.10: links to each section, in the header; a long device list folded to its first 8 rows */
+  section { scroll-margin-top: calc(var(--hdr, 100px) + 10px); }
+  .jump { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 2px 4px; margin: -4px 0 -4px; }
+  .jump a { font: 700 11px var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); text-decoration: none; padding: 4px 8px; border-radius: 4px; }
+  .jump a:hover { color: var(--text); background: var(--panel-2); }
+  table.dev:not(.all) tr.fold { display: none; }
+  .devmore { padding: 8px 14px; border-top: 1px solid var(--line); }
+  /* review 4.5: the bulk dialogs */
+  .bulk { display: grid; grid-template-columns: max-content 1fr; gap: 8px 12px; align-items: center; margin: 6px 0 10px; }
+  .bulk input, .bulk select { max-width: 220px; }
+  .bulkprev { font: 600 12px var(--mono); color: var(--muted); max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; white-space: pre; }
+  .bulkprev .bad { color: var(--danger); } .bulkprev .chg { color: var(--text); }
+  .bulklist { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 2px 10px; max-height: 160px; overflow: auto; margin-bottom: 8px; font-size: 12px; }
+  .bulkerr { color: var(--danger); font-size: 12px; min-height: 16px; }
   section h2 { margin: 0; padding: 12px 14px; font: 800 12px var(--sans); letter-spacing: .16em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
   section h2 .hint { text-transform: none; letter-spacing: 0; font-weight: 600; }
   .form { padding: 12px 14px 14px; display: grid; grid-template-columns: minmax(130px, 180px) minmax(0, 1fr); gap: 9px 12px; align-items: center; }
@@ -138,11 +152,12 @@
   <div class="demo" id="demo" hidden>DEMO</div>
   <div class="spacer"></div>
   <button class="small" id="lockBtn" hidden title="Lock the Settings page on this browser">Lock</button>
+  <nav class="jump" id="jump" hidden><a href="#sDevices">Devices</a><a href="#sShow">Show</a><a href="#sSwitcher">Switcher</a><a href="#sDrives">Drive names</a><a href="#sAlarms">Alarms</a><a href="#sHouse">House settings</a><a href="#sAdv">Advanced</a><a href="#sPin">PIN</a><a href="#sProfiles">Profiles</a></nav>
 </header>
 
 <main id="main" hidden>
   <div class="banners" id="banners"></div>
-  <section class="wide">
+  <section class="wide" id="sDevices">
     <h2>Devices <span class="hint" id="devCount"></span></h2>
     <div style="overflow-x:auto">
       <table class="dev">
@@ -150,17 +165,18 @@
         <tbody id="devs"></tbody>
       </table>
     </div>
-    <div class="adds"><span class="hint">Add</span><button data-add="hyperdeck">+ HyperDeck</button><button data-add="tascam">+ TASCAM</button><button data-add="reaper">+ REAPER</button><span class="hint">Changes here connect, reconnect or remove devices when you press Save. Names, labels and switcher sources can also be changed on the Control page.</span></div>
+    <div class="devmore" id="devMore" hidden><button class="small" id="devAll"></button></div>
+    <div class="adds"><span class="hint">Add</span><button data-add="hyperdeck">+ HyperDeck</button><button id="bulkAdd" title="Add several HyperDecks at once, numbered on from a first address and drive ID">+ HyperDecks…</button><button id="bulkAddr" title="Give a set of devices new addresses: numbered on from a first address, or the same last numbers on a new network">Change addresses…</button><button data-add="tascam">+ TASCAM</button><button data-add="reaper">+ REAPER</button><span class="hint">Changes here connect, reconnect or remove devices when you press Save. Names, labels and switcher sources can also be changed on the Control page.</span></div>
     <datalist id="groupList"></datalist>
   </section>
-  <section><h2>Show</h2><div class="form" id="fShow"></div></section>
-  <section class="wide"><h2>Switcher</h2><div class="form" id="fSwitch"></div></section>
-  <section><h2>Drive names</h2><div class="form" id="fDrives"></div></section>
-  <section><h2>Alarms</h2><div class="form" id="fAlarms"></div></section>
-  <section><h2>House settings <span class="hint">HyperDecks</span></h2><div class="form" id="fHouse"></div></section>
-  <section><h2>Advanced</h2><div class="form" id="fAdv"></div></section>
-  <section><h2>PIN</h2><div class="pad" id="fPin"></div></section>
-  <section><h2>Show profiles</h2>
+  <section id="sShow"><h2>Show</h2><div class="form" id="fShow"></div></section>
+  <section class="wide" id="sSwitcher"><h2>Switcher</h2><div class="form" id="fSwitch"></div></section>
+  <section id="sDrives"><h2>Drive names</h2><div class="form" id="fDrives"></div></section>
+  <section id="sAlarms"><h2>Alarms</h2><div class="form" id="fAlarms"></div></section>
+  <section id="sHouse"><h2>House settings <span class="hint">HyperDecks</span></h2><div class="form" id="fHouse"></div></section>
+  <section id="sAdv"><h2>Advanced</h2><div class="form" id="fAdv"></div></section>
+  <section id="sPin"><h2>PIN</h2><div class="pad" id="fPin"></div></section>
+  <section id="sProfiles"><h2>Show profiles</h2>
     <div class="plist" id="plist"></div>
     <div class="adds"><button id="pSave">Save page as profile…</button><button id="pExport">Export settings</button><button id="pImport">Import…</button><input type="file" id="pFile" accept=".json,application/json" hidden></div>
     <div class="pad hint" id="pHint"></div>
@@ -377,7 +393,8 @@ function devRows() {
   return form.devices.map((d, i) => {
     const T = typeOf(d.type), more = Object.keys(T.fields || {}).length > 0, at = f => `data-id="${esc(d.id)}" data-f="${f}"`;
     const showSub = open.has(d.id) || tests[d.id];
-    return `<tr class="drow" data-id="${esc(d.id)}">
+    const fold = n > DEV_FOLD && i >= DEV_FOLD ? ' fold' : ''; // review 5.10
+    return `<tr class="drow${fold}" data-id="${esc(d.id)}">
       <td><div class="ord"><button class="small" data-act="up"${i ? '' : ' disabled'} title="Move up" aria-label="Move ${esc(d.name)} up">▲</button><button class="small" data-act="down"${i < n - 1 ? '' : ' disabled'} title="Move down" aria-label="Move ${esc(d.name)} down">▼</button></div></td>
       <td><input ${at('name')} data-t="str" maxlength="24" value="${esc(d.name)}" aria-label="Name"><span class="id">ID ${esc(d.id)}</span></td>
       <td><select ${at('type')} aria-label="Type">${Object.entries(info.types).map(([k, t]) => `<option value="${k}"${k === d.type ? ' selected' : ''}>${esc(t.label)}</option>`).join('')}${info.types[d.type] ? '' : `<option selected value="${esc(d.type)}">${esc(d.type)} (unknown)</option>`}</select></td>
@@ -390,10 +407,24 @@ function devRows() {
       <td class="st" data-st></td>
       <td><div class="acts">${more ? `<button class="small" data-act="more">${open.has(d.id) ? 'Less' : 'More'}</button>` : ''}<button class="small" data-act="test" title="Read-only check: never records, stops or formats">Test</button><button class="small danger" data-act="rm" title="Remove ${esc(d.name)}" aria-label="Remove ${esc(d.name)}">✕</button></div></td>
     </tr>
-    <tr class="sub" data-sub="${esc(d.id)}"${showSub ? '' : ' hidden'}><td colspan="11">${open.has(d.id) ? typeFields(d) : ''}<div class="result ${tests[d.id] ? tests[d.id].cls : ''}" data-res>${tests[d.id] ? esc(tests[d.id].text) : ''}</div></td></tr>`;
+    <tr class="sub${fold}" data-sub="${esc(d.id)}"${showSub ? '' : ' hidden'}><td colspan="11">${open.has(d.id) ? typeFields(d) : ''}<div class="result ${tests[d.id] ? tests[d.id].cls : ''}" data-res>${tests[d.id] ? esc(tests[d.id].text) : ''}</div></td></tr>`;
   }).join('') || `<tr><td colspan="11" class="hint" style="padding:16px">No devices yet. Add them with the buttons below, then press Save.</td></tr>`;
 }
 let vmixKey = '';
+// review 5.10: more than 8 devices: the first 8 rows, and "Show all 18" (open while one of the others has a problem,
+// was just added, or holds the focus)
+// the sticky header's height, so a section link doesn't land under it
+const setHdr = () => document.documentElement.style.setProperty('--hdr', document.querySelector('header').offsetHeight + 'px');
+window.addEventListener('resize', setHdr);
+const DEV_FOLD = 8;
+let devAll = false;
+function foldDevices() {
+  const n = form.devices.length, many = n > DEV_FOLD;
+  $('devMore').hidden = !many;
+  $('devs').closest('table').classList.toggle('all', !many || devAll);
+  $('devAll').textContent = devAll ? `Show the first ${DEV_FOLD}` : `Show all ${n}`;
+}
+$('devAll').onclick = () => { devAll = !devAll; foldDevices(); if (!devAll) $('sDevices').scrollIntoView({ block: 'start' }); };
 function renderDevices() {
   $('srcTh').textContent = info.switchers.word[form.switcher.type] || 'Switcher source';
   $('devs').innerHTML = devRows();
@@ -403,6 +434,7 @@ function renderDevices() {
   const groups = [...new Set(['Video', 'Audio', ...form.devices.map(d => d.group).filter(Boolean)])];
   $('groupList').innerHTML = groups.map(g => `<option value="${esc(g)}">`).join('');
   $('devCount').textContent = `${form.devices.length} device${form.devices.length === 1 ? '' : 's'}`;
+  foldDevices();
   markErrors();
 }
 function updateVmixSelects() {
@@ -453,9 +485,95 @@ function addDevice(type) {
   const T = typeOf(type), [id, name] = nextId(type);
   form.devices.push(Object.assign({ id, name, type, host: '', port: T.port, group: T.group }, type === 'hyperdeck' ? { driveId: nextDriveId(id) } : {}, { label: '' }, Object.fromEntries(Object.values(info.switchers.field).map(f => [f, null])), clone(T.fields)));
   if (Object.keys(T.fields).length) open.add(id);
+  if (form.devices.length > DEV_FOLD) devAll = true;
   renderDevices(); dirtyUpdate();
   const el = document.querySelector(`[data-id="${CSS.escape(id)}"][data-f="host"]`); if (el) el.focus();
 }
+// ---------- review 4.5: bulk edits (they change the page only: Save checks, asks and applies them as usual) ----------
+const ip4 = v => { const m = String(v || '').trim().match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/); return m && m.slice(1).every(x => +x <= 255) ? m.slice(1).map(Number) : null; };
+const ipText = a => a.join('.');
+function hostsUsed(except = new Set()) { return new Map(form.devices.filter(d => !except.has(d.id) && d.host).map(d => [String(d.host).trim().toLowerCase(), d.name])); }
+// opens ask() with a form, calls refresh() on every change (it returns the problem, '' when it can go), and
+// answers true for the go button
+async function bulkAsk(title, yes, html, refresh) {
+  const p = ask({ title, kind: 'plain', yes, html });
+  const body = $('askBody'), go = () => { const bad = refresh(); $('askYes').disabled = !!bad; $('bulkErr').textContent = bad || ''; };
+  body.oninput = body.onchange = go; go();
+  const ok = await p; body.oninput = body.onchange = null; $('askYes').disabled = false;
+  return ok;
+}
+$('bulkAdd').onclick = async () => {
+  const hds = form.devices.filter(d => d.type === 'hyperdeck'), last = hds.map(d => ip4(d.host)).filter(Boolean).pop();
+  const firstIp = last && last[3] < 254 ? ipText([...last.slice(0, 3), last[3] + 1]) : '';
+  const firstDrive = +nextDriveId(nextId('hyperdeck')[0]) || 1;
+  let plan = [];
+  const ok = await bulkAsk('Add HyperDecks', 'Add', `<p>Adds HyperDecks numbered on from the first: the next address and drive ID for each. They connect when you press Save.</p>
+    <div class="bulk"><label for="bkN">How many</label><input id="bkN" type="number" min="1" max="32" value="4">
+    <label for="bkIp">First address</label><input id="bkIp" value="${esc(firstIp)}" placeholder="192.168.10.101">
+    <label for="bkDrv">First drive ID</label><input id="bkDrv" type="number" min="1" max="99" value="${firstDrive}">
+    <label for="bkGrp">Group</label><input id="bkGrp" maxlength="24" list="groupList" value="Video"></div>
+    <div class="bulkprev" id="bkPrev"></div><div class="bulkerr" id="bulkErr"></div>`, () => {
+    const n = +$('bkN').value, a = ip4($('bkIp').value), dr = +$('bkDrv').value;
+    plan = [];
+    if (!(Number.isInteger(n) && n >= 1 && n <= 32)) { $('bkPrev').textContent = ''; return 'How many: 1 to 32'; }
+    if (!a) { $('bkPrev').textContent = ''; return 'First address: an IP address, such as 192.168.10.101'; }
+    if (!(Number.isInteger(dr) && dr >= 1 && dr <= 99)) { $('bkPrev').textContent = ''; return 'First drive ID: 1 to 99'; }
+    if (a[3] + n - 1 > 254) { $('bkPrev').textContent = ''; return `${n} addresses from ${ipText(a)} go past .254`; }
+    const used = new Set(form.devices.map(d => d.id)), hosts = hostsUsed(), drives = new Set(form.devices.filter(d => d.driveId).map(d => String(d.driveId)));
+    let k = 1, bad = '';
+    for (let i = 0; i < n; i++) {
+      while (used.has('hd' + String(k).padStart(2, '0'))) k++;
+      const id = 'hd' + String(k).padStart(2, '0'); used.add(id);
+      const host = ipText([...a.slice(0, 3), a[3] + i]), driveId = String(dr + i).padStart(2, '0');
+      const clash = hosts.get(host) ? `${host} is ${hosts.get(host)}'s address` : drives.has(driveId) ? `drive ID ${driveId} is already used` : dr + i > 99 ? 'drive IDs go past 99' : '';
+      if (clash && !bad) bad = clash;
+      plan.push({ id, name: `HD ${String(k).padStart(2, '0')}`, host, driveId, clash });
+    }
+    $('bkPrev').innerHTML = plan.map(x => `<span class="${x.clash ? 'bad' : 'chg'}">${esc(x.name.padEnd(7))} ${esc(x.host.padEnd(16))} drive ${esc(x.driveId)}${x.clash ? '  ← ' + esc(x.clash) : ''}</span>`).join('\n');
+    return bad;
+  });
+  if (!ok || !plan.length) return;
+  const T = typeOf('hyperdeck'), group = String($('bkGrp') ? $('bkGrp').value : '').trim().slice(0, 24) || T.group;
+  for (const x of plan) form.devices.push(Object.assign({ id: x.id, name: x.name, type: 'hyperdeck', host: x.host, port: T.port, group, driveId: x.driveId, label: '' }, Object.fromEntries(Object.values(info.switchers.field).map(f => [f, null])), clone(T.fields)));
+  if (form.devices.length > DEV_FOLD) devAll = true;
+  renderDevices(); dirtyUpdate();
+};
+$('bulkAddr').onclick = async () => {
+  if (!form.devices.length) return;
+  const groups = [...new Set(form.devices.map(d => d.group).filter(Boolean))];
+  let plan = [];
+  const ok = await bulkAsk('Change addresses', 'Change', `<p>New addresses for the devices ticked, in the order of the list. Nothing connects until you press Save, which says what reconnects.</p>
+    <div class="bulk"><label for="baPick">Devices</label><select id="baPick"><option value="hd">Every HyperDeck</option><option value="*">Every device</option>${groups.map(g => `<option value="g:${esc(g)}">Group ${esc(g)}</option>`).join('')}<option value="">The ones ticked below</option></select></div>
+    <div class="bulklist" id="baList">${form.devices.map(d => `<label><input type="checkbox" class="baDev" value="${esc(d.id)}"${d.type === 'hyperdeck' ? ' checked' : ''}> ${esc(d.name)}</label>`).join('')}</div>
+    <div class="bulk"><label for="baMode">New addresses</label><select id="baMode"><option value="net">Keep each one's last number, on a new network</option><option value="seq">Number them on from a first address</option></select>
+    <label for="baIp" id="baIpL">New network</label><input id="baIp" placeholder="192.168.20.0"></div>
+    <div class="bulkprev" id="baPrev"></div><div class="bulkerr" id="bulkErr"></div>`, () => {
+    const pick = $('baPick').value, ev = document.activeElement;
+    if (ev === $('baPick') || pick && !ev.classList.contains('baDev')) for (const c of document.querySelectorAll('.baDev')) { const d = form.devices.find(x => x.id === c.value); c.checked = pick === '*' || (pick === 'hd' ? d.type === 'hyperdeck' : pick.startsWith('g:') ? d.group === pick.slice(2) : c.checked); }
+    if (ev && ev.classList.contains('baDev')) $('baPick').value = '';
+    const ids = new Set([...document.querySelectorAll('.baDev:checked')].map(c => c.value)), list = form.devices.filter(d => ids.has(d.id));
+    const seq = $('baMode').value === 'seq', a = ip4($('baIp').value);
+    $('baIpL').textContent = seq ? 'First address' : 'New network'; $('baIp').placeholder = seq ? '192.168.20.101' : '192.168.20.0';
+    plan = [];
+    if (!list.length) { $('baPrev').textContent = ''; return 'Tick the devices to change'; }
+    if (!a) { $('baPrev').textContent = ''; return seq ? 'First address: an IP address, such as 192.168.20.101' : 'New network: an IP address, such as 192.168.20.0 (only its first three numbers are used)'; }
+    if (seq && a[3] + list.length - 1 > 254) { $('baPrev').textContent = ''; return `${list.length} addresses from ${ipText(a)} go past .254`; }
+    const hosts = hostsUsed(ids);
+    let bad = '';
+    list.forEach((d, i) => {
+      const old = ip4(d.host);
+      const host = seq ? ipText([...a.slice(0, 3), a[3] + i]) : old ? ipText([...a.slice(0, 3), old[3]]) : null;
+      const clash = !host ? `${d.name}'s address (${d.host || 'none'}) has no last number to keep` : hosts.get(host) ? `${host} is ${hosts.get(host)}'s address` : plan.some(x => x.host === host) ? `${host} twice` : '';
+      if (clash && !bad) bad = clash;
+      plan.push({ id: d.id, name: d.name, from: d.host || '—', host, clash });
+    });
+    $('baPrev').innerHTML = plan.map(x => `<span class="${x.clash ? 'bad' : 'chg'}">${esc(x.name.padEnd(10))} ${esc(String(x.from).padEnd(16))} → ${esc(x.host || '?')}${x.clash ? '  ← ' + esc(x.clash) : ''}</span>`).join('\n');
+    return bad;
+  });
+  if (!ok || !plan.length) return;
+  for (const x of plan) { const d = form.devices.find(y => y.id === x.id); if (d) d.host = x.host; }
+  renderDevices(); dirtyUpdate();
+};
 function changeType(d, type) {
   const was = typeOf(d.type), T = typeOf(type);
   for (const k of Object.keys(was.fields || {})) delete d[k];
@@ -756,7 +874,7 @@ function markErrors() {
   let reopen = false;
   for (const e of errors) if (e.path[0] === 'devices' && !elFor(e.path) && form.devices.some(d => d.id === e.path[1]) && !open.has(e.path[1])) { open.add(e.path[1]); reopen = true; }
   if (reopen) return renderDevices();
-  for (const e of errors) { const el = elFor(e.path); if (el) { el.classList.add('bad'); el.title = e.msg; } }
+  for (const e of errors) { const el = elFor(e.path); if (el) { el.classList.add('bad'); el.title = e.msg; if (el.closest('tr.fold') && !devAll) { devAll = true; foldDevices(); } } }
   $('problems').innerHTML = errors.slice(0, 6).map((e, i) => `<a data-err="${i}">⚠ ${esc(e.msg)}</a>`).join('') + (errors.length > 6 ? `<span class="hint">and ${errors.length - 6} more, marked in red</span>` : '');
 }
 $('problems').addEventListener('click', e => { const a = e.target.closest('[data-err]'); if (!a) return; const el = elFor(errors[+a.dataset.err].path); if (el) { el.scrollIntoView({ block: 'center' }); el.focus(); } });
@@ -885,11 +1003,11 @@ async function load() {
   if (r.status === 401) return showLocked();
   info = await r.json();
   base = info.settings; form = clone(base); errors = [];
-  $('locked').hidden = true; $('main').hidden = false; $('savebar').hidden = false;
+  $('locked').hidden = true; $('main').hidden = false; $('savebar').hidden = false; $('jump').hidden = false; setHdr();
   renderAll();
 }
 function showLocked() {
-  $('main').hidden = true; $('savebar').hidden = true; $('locked').hidden = false; $('lockBtn').hidden = true;
+  $('main').hidden = true; $('savebar').hidden = true; $('locked').hidden = false; $('lockBtn').hidden = true; $('jump').hidden = true;
   $('lockPin').value = ''; $('lockErr').textContent = ''; $('lockPin').focus();
 }
 $('lockGo').onclick = async () => {

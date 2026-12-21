@@ -63,6 +63,9 @@ Covers v3 items 1–6 and 8 (`NEXT_VERSION.md`) and the checks still open from v
 - [ ] Wall mode (review 5.4): on the wall screen's PC, open `http://<monitor PC>:3000/?wall` in its
       browser (Chrome or Edge; Firefox from version 126): all the tiles fill the screen, readable from the
       back of the room, with no buttons at the top. Note the browser and version: ________
+- [ ] Setup (review 5.6): with every deck mapped, a new Control tab opens with the labels and sources as
+      plain text; **Setup** gives the boxes and lists back. On the show PC's screen the bar reads well:
+      Rec + EDL and Stop + EDL stand out from Record and Stop.
 - [ ] Record day (review 4.3): type a day (D01) on the Control page, **New day…** → D02, Start the new day:
       each HyperDeck's front panel (or the Clip name column) shows `<show>_D02_<deck>`, and the next clip is
       named that way. Start and stop an EDL log: its files are `<show>_D02_<date>_<time>`.

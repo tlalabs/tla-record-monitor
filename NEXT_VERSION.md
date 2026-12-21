@@ -729,6 +729,16 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 >
 > **6.3 (skipped for now, at the user's request): test runs on GitHub.**
 >
+> **5.6 and 5.7 (done): running the show apart from setting it up; the transport buttons.** A **Setup** button
+> by the Devices heading: off, each deck's label and switcher source are plain text (no ✎, boxes or lists);
+> on, they're edited as before. A new tab starts in Setup while an ISO deck has no switcher source (or no
+> switcher is set), otherwise not; each tab keeps its own choice. A mapping change while the EDL logs asks
+> first and Cancel puts it back. The example label in an empty Source box shows only while typing in it.
+> The bar: **Rec + EDL** and **Stop + EDL** first and bigger; Select (All, groups, None; keys A and N, not
+> while typing); then **Selected only**: Record and Stop, smaller and outlined, Name clips, Codec, Format. A
+> greyed-out button's tooltip says why. No key starts or stops anything. Tested in Chromium (17 checks), and
+> the existing page suites with Setup on where they rename or remap.
+>
 > **5.4 (done): the monitor's wall mode.** `/?wall`: the tiles fill the screen at any size or shape (each tile
 > width that cuts nothing, each number of columns, and the whole area zoomed by the biggest scale that fits),
 > and the header has only the title, the clock and the banner: no tabs, Sound, Armed or Bypass. Checked at

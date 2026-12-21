@@ -33,6 +33,11 @@
   button.small { padding: 6px 9px; font-size: 11px; color: var(--muted); }
   button.rec { background: var(--rec); border-color: var(--rec); color: #fff; }
   button.stop { background: #e8ebef; border-color: #e8ebef; color: #0b0d10; }
+  /* review 5.7: Rec + EDL and Stop + EDL are the main pair; Record and Stop, for the selected devices only, are quieter */
+  button.big { font-size: 14px; padding: 12px 18px; }
+  button.quiet.rec { background: transparent; color: #ff7b81; border-color: #7a1f25; }
+  button.quiet.stop { background: transparent; color: var(--text); border-color: var(--line-2); }
+  .bar .grp { font: 700 10px var(--sans); letter-spacing: .14em; text-transform: uppercase; color: var(--dim); }
   button.danger { border-color: #6b2424; color: var(--danger); background: #1f1012; }
   button.danger.solid { background: var(--danger); color: #fff; border-color: var(--danger); }
   .count { font: 600 12px var(--mono); color: var(--muted); margin-left: auto; }
@@ -61,6 +66,15 @@
   td input.lbl { width: 150px; padding: 5px 7px; font: 700 12px var(--sans); letter-spacing: .04em; text-transform: uppercase; background: transparent; border-color: transparent; }
   td input.lbl:hover { border-color: var(--line-2); } td input.lbl:focus { background: var(--panel-2); border-color: var(--line-2); }
   td input.lbl::placeholder { color: var(--dim); text-transform: none; font-weight: 600; }
+  td input.lbl:not(:focus)::placeholder { color: transparent; } /* review 5.6: an example, not data */
+  table.setup td input.lbl { border-color: var(--line-2); border-style: dashed; } /* an empty box still reads as a box */
+  /* review 5.6: Setup off: rename, label and switcher source are shown, not edited */
+  table:not(.setup) .su { display: none; }
+  table.setup .ro { display: none; }
+  .lblt { font: 700 12px var(--sans); letter-spacing: .04em; text-transform: uppercase; padding: 0 8px; }
+  .mapt { font: 12px var(--mono); color: var(--muted); }
+  button.setupbtn { margin-left: 8px; vertical-align: 2px; letter-spacing: .1em; }
+  button.setupbtn.on { background: #2c5aa0; border-color: #2c5aa0; color: #fff; }
 
   .log { max-height: 160px; overflow: auto; padding: 8px 14px; font: 12px var(--mono); color: var(--muted); border-top: 1px solid var(--line); }
   .log div { padding: 2px 0; }
@@ -187,21 +201,24 @@
 
 <main>
   <section>
-    <h2>Devices <span class="drv" id="drvSum" hidden></span> <span class="drv" id="tcSum" hidden></span></h2>
+    <h2>Devices <span class="drv" id="drvSum" hidden></span> <span class="drv" id="tcSum" hidden></span>
+      <button class="small setupbtn" id="bSetup" title="Setup: rename devices, and edit source labels and switcher sources. Off: they're shown, not edited, so nothing changes by accident mid-show.">Setup</button></h2>
     <div class="ready" id="ready" hidden></div>
     <div class="bar">
-      <button class="small" data-sel="all">All</button>
+      <button class="rec big" id="bRoll" data-title="Start recording on the selected devices and start the EDL log together" style="background:#a3121b;border-color:#ff4d55;box-shadow:inset 0 0 0 1px #ff4d55">● Rec + EDL</button>
+      <button class="stop big" id="bEnd" data-title="Stop recording on the selected devices and close the EDL log together. With nothing selected, it only closes the EDL log: nothing stops recording." style="box-shadow:inset 0 0 0 2px #ff4d55">■ Stop + EDL</button>
+      <span class="sep"></span>
+      <span class="grp">Select</span>
+      <button class="small" data-sel="all" title="Select every device (key A)">All</button>
       <span id="grpBtns"></span>
-      <button class="small" data-sel="none">None</button>
+      <button class="small" data-sel="none" title="Select nothing (key N)">None</button>
       <span class="sep"></span>
-      <button class="rec" id="bRoll" title="Start recording on the selected devices and start the EDL log together" style="background:#a3121b;border-color:#ff4d55;box-shadow:inset 0 0 0 1px #ff4d55">● Rec + EDL</button>
-      <button class="stop" id="bEnd" title="Stop recording on the selected devices and close the EDL log together. With nothing selected, it only closes the EDL log: nothing stops recording." style="box-shadow:inset 0 0 0 2px #ff4d55">■ Stop + EDL</button>
-      <span class="sep"></span>
-      <button class="rec" id="bRec">● Record</button>
-      <button class="stop" id="bStop">■ Stop</button>
+      <span class="grp">Selected only</span>
+      <button class="quiet rec" id="bRec" data-title="Start recording on the selected devices (no EDL)">● Record</button>
+      <button class="quiet stop" id="bStop" data-title="Stop recording on the selected devices (the EDL keeps logging)">■ Stop</button>
       <span class="sep"></span>
       <button id="bName">Name clips…</button>
-      <button id="bCodec" title="Change the recording codec on the selected HyperDecks (not while they record)">Codec…</button>
+      <button id="bCodec" data-title="Change the recording codec on the selected HyperDecks (not while they record)">Codec…</button>
       <button class="danger" id="bFormat">Format…</button>
       <span class="count" id="selCount">0 selected</span>
     </div>
@@ -330,7 +347,7 @@ function buildRows() {
   $('rows').innerHTML = S.devices.map(d => `
     <tr data-id="${esc(d.id)}">
       <td><input type="checkbox" class="pick"></td>
-      <td class="nm"><span class="n">${esc(d.name)}</span><button class="ren" title="Rename" aria-label="Rename ${esc(d.name)}">✎</button><span class="pd"></span></td>
+      <td class="nm"><span class="n">${esc(d.name)}</span><button class="ren su" title="Rename" aria-label="Rename ${esc(d.name)}">✎</button><span class="pd"></span></td>
       <td><span class="badge st"></span></td>
       <td class="tc"></td>
       <td class="mono rm hide-sm"></td>
@@ -338,8 +355,8 @@ function buildRows() {
       <td class="mono px hide-sm"></td>
       <td class="mono cdc hide-sm"></td>
       <td class="mono vfc hide-sm"></td>
-      <td><input class="lbl" maxlength="32" aria-label="Source label for ${esc(d.name)}"></td>
-      <td>${d.caps ? '<select class="map"></select>' : ''}</td>
+      <td><input class="lbl su" maxlength="32" aria-label="Source label for ${esc(d.name)}"><span class="lblt ro"></span></td>
+      <td>${d.caps ? '<select class="map su"></select><span class="mapt ro"></span>' : ''}</td>
     </tr>`).join('');
   built = S.devices.map(d => d.id).join(',');
   inputsKey = '';
@@ -401,6 +418,10 @@ function updateRows() {
     }
     const m = tr.querySelector('.map');
     if (m && !focused(m)) { if (opts) m.innerHTML = opts; m.value = d.src != null ? String(d.src) : ''; m.disabled = !S.sw.range; }
+    // review 5.6: with Setup off, the label and source as text
+    const lt = tr.querySelector('.lblt'), mt = tr.querySelector('.mapt');
+    if (lt) { const t = d.label || ''; if (lt.textContent !== t) lt.textContent = t; }
+    if (mt) { const nm = d.src != null ? (S.sw.sources.find(i => i.id === d.src) || {}).name : '', t = d.src != null ? `${d.src}${nm ? ' · ' + nm : ''}` : S.sw.range ? '—' : ''; if (mt.textContent !== t) mt.textContent = t; }
   }
   if (opts) inputsKey = key;
   $('selCount').textContent = `${sel.size} selected`;
@@ -408,9 +429,15 @@ function updateRows() {
   const any = sel.size > 0;
   ['bRec', 'bStop', 'bName', 'bFormat', 'bRoll'].forEach(id => $(id).disabled = !any);
   $('bCodec').disabled = !selected().some(d => d.caps.includes('codec'));
+  $('bRoll').dataset.title = S.edl.active ? 'EDL is already logging: this starts recording on the selected devices' : 'Start recording on the selected devices and start the EDL log together';
+  // review 5.7: a greyed-out button says why
+  for (const id of ['bRec', 'bStop', 'bName', 'bFormat', 'bRoll', 'bEnd', 'bCodec']) {
+    const b = $(id), why = !b.disabled ? '' : id === 'bCodec' && any ? 'None of the selected devices is a HyperDeck' : 'Select devices first (the tick boxes, or All)';
+    const t = why || b.dataset.title || '';
+    if (b.title !== t) b.title = t;
+  }
   if ($('dCodec').open) codecRows(); // a deck that starts recording meanwhile shows as skipped
   $('bEnd').disabled = !any && !S.edl.active;
-  $('bRoll').title = S.edl.active ? 'EDL is already logging: this starts recording on the selected devices' : 'Start recording on the selected devices and start the EDL log together';
 }
 
 const saveLabel = el => { const id = el.closest('tr').dataset.id, d = S.devices.find(x => x.id === id); const v = el.value.trim(); if (d && v !== d.label) post('/api/label', { id, label: v }); };
@@ -420,12 +447,47 @@ $('rows').addEventListener('keydown', e => {
   if (e.key === 'Escape') { const d = S.devices.find(x => x.id === e.target.closest('tr').dataset.id); e.target.value = d ? d.label : ''; e.target.blur(); }
 });
 $('rows').addEventListener('focusout', e => { if (e.target.classList && e.target.classList.contains('lbl')) saveLabel(e.target); });
-$('rows').addEventListener('dblclick', e => { if (e.target.closest('.n')) startRename(e.target.closest('tr')); });
+$('rows').addEventListener('dblclick', e => { if (e.target.closest('.n') && setupOn) startRename(e.target.closest('tr')); });
 $('rows').addEventListener('change', e => {
   const tr = e.target.closest('tr'); if (!tr || e.target.closest('.nm') || e.target.classList.contains('lbl')) return;
   const id = tr.dataset.id;
   if (e.target.classList.contains('pick')) { e.target.checked ? sel.add(id) : sel.delete(id); saveSel(); updateRows(); }
-  if (e.target.classList.contains('map')) post('/api/map', { id, input: e.target.value === '' ? null : +e.target.value, type: S.sw.type }).then(r => { if (r && r.error) logLine(esc(r.error), 'bad'); });
+  if (e.target.classList.contains('map')) mapChange(e.target, id);
+});
+// review 5.6: while the EDL logs, a new switcher source changes which deck the next cuts use: ask first
+async function mapChange(el, id) {
+  const d = S.devices.find(x => x.id === id), v = el.value === '' ? null : +el.value;
+  if (!d) return;
+  if (S.edl.active) {
+    const nm = v != null ? (S.sw.sources.find(i => i.id === v) || {}).name : '';
+    const ok = await ask({ title: 'The EDL is logging', kind: 'plain', yes: 'Change it', text: `The EDL is logging: from the next cut, ${v != null ? `${S.sw.word || 'source'} ${v}${nm ? ` (${nm})` : ''} is logged as ${d.name}` : `${d.name} isn't mapped, and its cuts are logged with no ISO`}${d.src != null ? ` (it was ${d.src})` : ''}.\n\nChange it?` });
+    if (!ok) { el.value = d.src != null ? String(d.src) : ''; return; }
+  }
+  const r = await post('/api/map', { id, input: v, type: S.sw.type });
+  if (r && r.error) logLine(esc(r.error), 'bad');
+}
+// review 5.6: Setup on or off. Off by default once every ISO deck is mapped (each HyperDeck but the line TC deck has a
+// switcher source); on with any unmapped, or with no switcher. The choice is kept for this browser tab.
+let setupOn = null;
+function setupDefault() {
+  if (!S.sw.range) return true;
+  return S.devices.some(d => d.type === 'hyperdeck' && !d.bypassed && d.src == null && d.id !== S.edlRef);
+}
+function applySetup() {
+  if (setupOn == null) { const k = sessionStorage.getItem('rm-setup'); setupOn = k == null ? setupDefault() : k === '1'; }
+  $('rows').closest('table').classList.toggle('setup', setupOn);
+  $('bSetup').classList.toggle('on', setupOn);
+  $('bSetup').textContent = setupOn ? 'Setup: on' : 'Setup';
+}
+$('bSetup').onclick = () => { setupOn = !setupOn; try { sessionStorage.setItem('rm-setup', setupOn ? '1' : '0'); } catch {} applySetup(); };
+// review 5.7: A selects every device, N none (not while typing, nor with a dialog open); never a transport key
+document.addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || document.querySelector('dialog[open]')) return;
+  if (e.target.closest && e.target.closest('input,select,textarea,[contenteditable]')) return;
+  const k = e.key.toLowerCase();
+  if (k !== 'a' && k !== 'n') return;
+  e.preventDefault();
+  sel = new Set(k === 'a' ? S.devices.map(d => d.id) : []); saveSel(); updateRows();
 });
 function startRename(tr) {
   const id = tr.dataset.id, d = S.devices.find(x => x.id === id), td = tr.querySelector('.nm');
@@ -990,7 +1052,7 @@ function render(s) {
   if (!focused(dn) && dn.value !== (s.day || '')) dn.value = s.day || '';
   if ($('dDay').open) { const k = JSON.stringify([s.edl.active, s.devices.map(d => [d.id, d.online, d.recording, d.bypassed, d.load, d.label, d.name])]); if (k !== dayRows.k) { dayRows.k = k; dayRows(); } }
   if (built !== s.devices.map(d => d.id).join(',')) buildRows();
-  groupButtons(); updateRows(); renderEdl(); driveSummary(); readyStrip();
+  applySetup(); groupButtons(); updateRows(); renderEdl(); driveSummary(); readyStrip();
   if ($('pinNudge').hidden === !!s.pinNudge) $('pinNudge').hidden = !s.pinNudge;
   const w = $('setErr');
   w.hidden = !s.settingsError;

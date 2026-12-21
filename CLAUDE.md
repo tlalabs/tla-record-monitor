@@ -400,7 +400,12 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   opened can't answer it). The three pages share `ask()` (`assets/common.js`) and each has a `#dAsk`; there's no `confirm()` or
   `alert()` anywhere (review 5.9). Stop and Stop + EDL use it, with Stop held off a second while armed (review
   2.3); with `pinForStop` and a PIN, `/api/cmd` stop on a recording device answers `401 {pin: true}`
-  without an unlocked session (`stopNeedsPin()`), and `run()` asks for the PIN. The table is built once and updated in place, so typing in
+  without an unlocked session (`stopNeedsPin()`), and `run()` asks for the PIN. Review 5.6: `setupOn` (`applySetup()`, kept in
+  sessionStorage `rm-setup`; `setupDefault()` is on with an unmapped ISO deck or no switcher): class `su` (the ✎,
+  `.lbl`, `.map`) shows only in Setup, class `ro` (`.lblt`, `.mapt`) only outside it; `mapChange()` asks while the
+  EDL logs. Review 5.7: the bar's order (Rec + EDL / Stop + EDL `big`, Select, Selected only `quiet`), each
+  button's tooltip in `data-title` (a greyed-out one says why, in `updateRows()`), keys A / N for the selection
+  only (never a transport key). The table is built once and updated in place, so typing in
   a field isn't wiped by the 4×/s updates. Keep that property for any new inputs. The Activity list
   (bottom) polls `/api/log?since=` every 2 s and only adds lines.
 - `public/settings.html`: settings page (the House settings section is `F.house()`, `type: 'house'` selects:

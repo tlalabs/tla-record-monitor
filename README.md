@@ -270,7 +270,16 @@ unmapped: it's usually the line cut), a line TC deck is chosen, and the show is 
 **ROLLING**. **● Rec + EDL** with anything still on the list asks once (*Roll anyway?*, listing them);
 it never stops you rolling. Enter answers *Not yet*, so a stray key press can't roll.
 
-**Renaming a device:** click the ✎ next to its name (or double-click the name), type, press
+**Setup on and off.** During a show the device table shows each deck's label and switcher source as
+plain text, with no ✎, no boxes and no lists, so a stray click can't rename or remap anything.
+**Setup** (next to the Devices heading) turns the boxes and lists back on for the setting-up below;
+press it again when you're done. A new Control tab starts in Setup whenever a HyperDeck (bypassed
+ones and the line TC deck aside) has no switcher source, or no switcher is set; otherwise it starts
+with Setup off. Each browser tab remembers its own choice until it's closed. While the EDL is logging,
+changing a deck's switcher source asks first (*from the next cut, input 3 is logged as HD 02*), and
+Cancel puts it back.
+
+**Renaming a device** (Setup on): click the ✎ next to its name (or double-click the name), type, press
 Enter. Esc, or an empty name, cancels. The new name is used everywhere: monitor tiles, logs, and
 EDL files (reel names use the first 8 letters and numbers), and it's saved with the settings, so
 the Settings page shows it too. While the EDL is logging, renaming a deck mapped to the switcher asks first,
@@ -279,14 +288,18 @@ name. A name that would give the same reel name as another device's (for example
 `CAM 1 WIDE B`, both `CAM1WIDE`) asks first, because the editor couldn't tell their clips apart.
 Keep names short (about 10 characters) so they fit on the monitor tiles.
 
-**Source labels:** type in the Source column to say what a deck is recording, such as
+**Source labels** (Setup on): type in the Source column to say what a deck is recording, such as
 PGM DIRTY, PGM CLEAN or GFX. Enter saves; clearing it removes it. The label shows under the
 deck name on the monitor, next to the deck in the EDL text log, and in a deck list at the top
 of every log. For a deck mapped to the switcher with no label, the switcher's name for that
 source is shown in grey.
 
-Select devices with the checkboxes, or with All, None and one button for each group in use
-(Video, Audio, or your own groups from the Settings page), then:
+The bar above the table has the two buttons a show runs on first and biggest: **● Rec + EDL** and
+**■ Stop + EDL**. Then **Select**: All, one button for each group in use (Video, Audio, or your own
+groups from the Settings page) and None; on the keyboard, **A** selects all and **N** none (not while
+you're typing in a box). Then the smaller **Selected only** buttons, **● Record** and **■ Stop**, which
+act on the selected devices and leave the EDL alone, and Name clips, Codec and Format. A greyed-out
+button's tooltip says why (*Select devices first*). No key starts or stops anything.
 
 | Action | HyperDeck | TASCAM DA-6400 | REAPER |
 |---|---|---|---|

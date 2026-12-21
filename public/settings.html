@@ -254,6 +254,8 @@ const F = {
   show: [
     { k: 'title', label: 'Title', type: 'text', max: 60, hint: 'Shown at the top of the monitor page.' },
     { k: 'showName', label: 'Show name', type: 'text', max: 40, hint: 'Used in clip names and EDL file names. Also editable at the top of the Control page.' },
+    { k: 'day', label: 'Day', type: 'text', max: 12, hint: 'The record day (D03): in clip names ({day}), after the show name in EDL file names, and in the record report\'s name. Also at the top of the Control page, with New day….' },
+    { k: 'nameTemplate', label: 'Clip name template', type: 'text', max: 120, hint: 'What Name clips… and New day… fill in: {show} {day} {deck} {label} {load} {date}. Also changed in the Name clips dialog.' },
     { k: 'theme', label: 'Theme', type: 'theme', hint: () => `The look of the three pages: colours, fonts, and a logo in the header. The status colours (recording, warnings, alarms) stay the same in every theme. Themes are in public\\assets\\themes next to server.js.${info.themeMissing && form.theme === info.settings.theme ? ` <b style="color:var(--warn)">The file for ${esc(form.theme)} is missing: the pages use the standard look.</b>` : ''}` },
     { k: 'edl.fps', label: 'Frame rate', type: 'fps', edl: true },
     { k: 'edl.dropFrame', label: 'Drop frame', type: 'df', edl: true, hint: "Auto follows the decks' timecode (a ; means drop frame)." },

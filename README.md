@@ -310,7 +310,8 @@ Select devices with the checkboxes, or with All, None and one button for each gr
   characters for the TASCAM (the unit's limit) and 64 for a HyperDeck prefix (ours, to keep clip
   names manageable). A name that's too long is red, says why, and Apply stays greyed out. The server
   refuses a name that's too long rather than cutting it short, so the name recorded is always the
-  one you saw. Drive names have their own limits, in Format (below).
+  one you saw. Drive names have their own limits, in Format (below). The template takes
+  `{show} {day} {deck} {label} {load} {date}` and is remembered (see the record day, below).
 - **Format** erases the media. It needs you to type FORMAT and confirm again, skips any
   device that's recording or offline, and is refused by the server if either check is missing.
   With a settings PIN set, it asks for the PIN first. **Allow format** (Settings → Advanced)
@@ -336,6 +337,36 @@ the folder that holds `config.json` (a new file each day), with the date and the
 millisecond on every line. After a show it's the record of who pressed what and when a deck dropped.
 If it can't be written (disk full), the monitor carries on, says so in its window, and catches up when
 it can. Passwords never go in it. Delete old ones whenever you like; demo mode writes none.
+
+## The record day and New day
+
+Next to the show name at the top of the Control page is a **Day** box: the record day, such as `D03`. It
+goes into:
+
+- clip names, with `{day}` in the template (Name clips…), so day 3's clips and day 4's differ by more than
+  the deck's own clip counter
+- the EDL file names, after the show: `FINAL_TABLE_D03_2026-12-21_190500.txt`, and the .edl's TITLE line
+  (`FINAL_TABLE_D03`) and the .txt's first line
+- the record report's name: `FINAL_TABLE_D03_2026-12-21.csv`
+
+Leave it empty and nothing changes from before. **Name clips…** now takes `{show} {day} {deck}
+{label}` (the source label, CAM 1 WIDE) `{load}` (the load of the drive in the deck) and `{date}`;
+a token with nothing in it is left out with its underscore. The template you apply is kept (in
+`config.json`), so it's there next time and for New day.
+
+**New day…** (next to the Day box) is the start of a record day:
+
+1. It suggests the next day (D03 → D04); type another if you like.
+2. It lists every deck's clip name for that day from the template. Apply gives them to the decks (an
+   offline deck is left out; name it with Name clips… when it's back; a recording deck's new name
+   is for its next clip).
+3. It lists the devices that are bypassed, with their notes: tick the ones to keep bypassed, and
+   the others are restored (alarms on again).
+4. The record report starts a new file for the day.
+
+It's refused while the EDL is logging (its files are named for the day they started): stop logging
+first. If the day changes and the decks still have yesterday's names, the pre-roll check says
+**Clip names not for day D04**.
 
 ## Record report (what should be on each drive)
 
@@ -649,7 +680,8 @@ When everything is fine the banner also says which device runs out first, and wh
 `ALL 16 RECORDING · least room HD 12, 2h 41m (until 23:40)`. The Control page's Remain column adds
 the run-out time too (`2h 41m → 23:40`).
 
-**Armed / Disarmed**: disarm during setup and breaks. **Bypass**: hover a tile. While anything is
+**Armed / Disarmed**: disarm during setup and breaks. **Bypass**: hover a tile. Bypass asks for a
+short note (optional: `spare, no drive`), shown on the tile and asked about at New day. While anything is
 bypassed, the banner says so at its right in every state, alarm included: `2 BYPASSED: HD 03, HD 07`
 (the names up to three; hover it for all of them), so a bypass left on from rehearsal is never hidden.
 **Drives summary.** Next to the Devices heading, the Control page shows which load the drives in the

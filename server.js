@@ -388,11 +388,13 @@ function todTc(ms, df) {
 const REPORT = require('./lib/report');
 const REPORT_DIR = path.join(CFG_DIR, DEMO ? 'reports-demo' : 'reports');
 const REPORT_RE = /^[A-Za-z0-9_-]+_\d{4}-\d\d-\d\d\.(csv|json)$/;
+// the show and the record day as they go into file names: FINAL_TABLE, or FINAL_TABLE_D03 with a day set (review 4.3)
+const showStem = () => `${safeName(cfg.showName || '') || 'SHOW'}${safeName(cfg.day || '') ? '_' + safeName(cfg.day) : ''}`;
 const dayOf = ms => { const t = new Date(ms); return `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`; };
 const clock = ms => new Date(ms).toTimeString().slice(0, 8);
 const recReport = {
   takes: [], lists: new Map(), timer: null, failSaid: 0, booted: false,
-  fileFor: ms => `${safeName(cfg.showName || '') || 'SHOW'}_${dayOf(ms)}`,
+  fileFor: ms => `${showStem()}_${dayOf(ms)}`, // review 4.3: SHOW_D03_2026-12-21 with a day set
   open(id) { return this.takes.find(t => t.device === id && !t.stopAt && !t.idle); },
   drive(d) { // the drive it records to now: its volume name and load
     const sl = d.s.slots || [], act = sl.find(x => x.active && x.mounted) || sl.find(x => x.mounted);
@@ -423,7 +425,7 @@ const recReport = {
       before: l ? l.clips.map(REPORT.clipKey) : null, // the clips on that drive before it: to tell this recording's from the rest
     };
     if (first) this.note(t, now, 'already recording when the monitor first saw it: it started earlier');
-    if (runtime.bypass[d.c.id]) this.note(t, now, 'bypassed on the monitor');
+    if (runtime.bypass[d.c.id]) this.note(t, now, `bypassed on the monitor${typeof runtime.bypass[d.c.id] === 'string' ? ` (${runtime.bypass[d.c.id]})` : ''}`);
     this.takes.push(t); this.soon();
   },
   stopped(d, first) {
@@ -509,7 +511,7 @@ const recReport = {
         let old = null;
         try { old = JSON.parse(fs.readFileSync(path.join(REPORT_DIR, file + '.json'), 'utf8')); } catch {}
         const m = REPORT.mergeDay(old, mem.takes.map(t => this.clean(t, final)), mem.drives.map(({ file: f, ...l }) => l));
-        const out = { report: 'record report', show: cfg.showName || '', day: file.slice(-10), written: new Date().toString(), by: `${PRODUCT} ${VERSION} (${BUILD_TEXT})`, takes: m.takes, drives: m.drives };
+        const out = { report: 'record report', show: cfg.showName || '', dayLabel: cfg.day || '', day: file.slice(-10), written: new Date().toString(), by: `${PRODUCT} ${VERSION} (${BUILD_TEXT})`, takes: m.takes, drives: m.drives };
         fs.mkdirSync(REPORT_DIR, { recursive: true });
         for (const [ext, text] of [['json', JSON.stringify(out, null, 1) + '\n'], ['csv', REPORT.reportCsv(m.takes, NOM)]]) {
           const f = path.join(REPORT_DIR, `${file}.${ext}`);
@@ -529,9 +531,13 @@ const recReport = {
   },
   // at start-up: the recordings still open in today's and yesterday's files
   boot() {
-    for (const ms of [Date.now(), Date.now() - 86400e3]) {
+    // every report of today and yesterday, whatever the show and day were then (a deck may still be recording into one)
+    const days = [dayOf(Date.now()), dayOf(Date.now() - 86400e3)];
+    let names = [];
+    try { names = fs.readdirSync(REPORT_DIR).filter(f => /\.json$/.test(f) && REPORT_RE.test(f) && days.includes(f.slice(-15, -5))); } catch {}
+    for (const n of names) {
       try {
-        const file = this.fileFor(ms), j = JSON.parse(fs.readFileSync(path.join(REPORT_DIR, file + '.json'), 'utf8'));
+        const file = n.slice(0, -5), j = JSON.parse(fs.readFileSync(path.join(REPORT_DIR, n), 'utf8'));
         for (const l of j.drives || []) { const k = `${l.device}|${l.volume}`, had = this.lists.get(k); if (!had || had.at < l.at) this.lists.set(k, Object.assign(l, { file })); }
         for (const t of j.takes || []) {
           if (t.stopAt || t.idle || this.open(t.device)) continue;
@@ -619,6 +625,7 @@ class Device {
   snapshot() {
     const s = Object.assign({}, this.s);
     s.bypassed = !!runtime.bypass[s.id];
+    s.bypassNote = typeof runtime.bypass[s.id] === 'string' ? runtime.bypass[s.id] : ''; // review 4.4: "spare, no drive"
     s.vmixInput = this.c.vmixInput || null;
     const f = srcField();
     s.src = f && this.c[f] != null ? this.c[f] : null; // the switcher source this deck records
@@ -2105,7 +2112,7 @@ const edl = {
     if (this.pending) this.closeOld('a new log was started instead');
     applyEdlSettings();
     const t = new Date();
-    const stem = `${safeName(cfg.showName) || 'SHOW'}_${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}_${pad(t.getHours())}${pad(t.getMinutes())}${pad(t.getSeconds())}`;
+    const stem = `${showStem()}_${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}_${pad(t.getHours())}${pad(t.getMinutes())}${pad(t.getSeconds())}`;
     let name = stem;
     for (let i = 2; fs.existsSync(path.join(EDL_DIR, name + '.txt')); i++) name = `${stem}-${i}`; // never overwrite a log
     this.name = name; this.events = []; this.cmx = []; this.days = 0; this.df = false; this.swMoved = false; this.n0 = 0; this.firstAbs = 0; this.firstNote = null;
@@ -2118,7 +2125,7 @@ const edl = {
     this.seenRef = ref ? ref.c.id : ''; this.countFrom = null; this.waited = 0; this.held = []; this.isoGone = {};
     this.lineKey = ref ? `deck:${ref.c.id}` : chosen ? `wait:${chosen.c.id}` : 'pc:';
     this.txt.add([
-      `EDIT LOG — ${cfg.showName}`,
+      `EDIT LOG — ${cfg.showName}${cfg.day ? `  ·  Day ${cfg.day}` : ''}`,
       `Started ${t.toLocaleString()}`,
       `Logged by ${PRODUCT} ${V_SHORT} (${BUILD_TEXT})`,
       `Line TC source: ${chosen ? chosen.c.name + ' timecode' : 'computer time of day'}${runtime.edlOffset ? `  (offset ${runtime.edlOffset} frames)` : ''}`,
@@ -2181,7 +2188,7 @@ const edl = {
     const k = this.part(n);
     if (!this.cmx[k - 1]) {
       const f = this.cmx[k - 1] = this.newFile(`${this.name}${SPLIT ? '_part' + pad(k, 2) : ''}.edl`);
-      f.add(`TITLE: ${safeName(cfg.showName) || 'SHOW'}${SPLIT ? ' PART ' + pad(k, 2) : ''}\r\nFCM: ${this.df ? 'DROP FRAME' : 'NON-DROP FRAME'}\r\n\r\n`);
+      f.add(`TITLE: ${showStem()}${SPLIT ? ' PART ' + pad(k, 2) : ''}\r\nFCM: ${this.df ? 'DROP FRAME' : 'NON-DROP FRAME'}\r\n\r\n`);
       if (k > 1) log(`EDL: part ${pad(k - 1, 2)} complete (999 events), now writing ${f.name}`);
     }
     return this.cmx[k - 1];
@@ -3391,6 +3398,9 @@ function readyCheck(list) {
   const canName = act.filter(d => d.online && d.caps && d.caps.includes('prefix'));
   add('names', 'Clip names not set', canName.filter(d => !named(d)).map(d => d.name));
   if (show) add('show', `Clip names not for ${cfg.showName}`, canName.filter(d => named(d) && !named(d).toLowerCase().includes(show)).map(d => `${d.name} (${named(d)})`));
+  // review 4.3: with {day} in the template, a name from another day (New day not done, or a deck renamed by hand)
+  const day = safeName(cfg.day || '').toLowerCase();
+  if (day && /\{day\}/.test(cfg.nameTemplate || '')) add('day', `Clip names not for day ${cfg.day}`, canName.filter(d => named(d) && !named(d).toLowerCase().includes(day)).map(d => `${d.name} (${named(d)})`));
   add('input', 'No video input', act.filter(d => d.noInput).map(d => d.name));
   add('setup', 'Set up differently', act.filter(d => d.online && (d.codecOff || d.vfOff || (d.setupOff && d.setupOff.length) || d.tcMode))
     .map(d => `${d.name} (${[d.codecOff && 'codec', d.vfOff && 'video format', ...(d.setupOff || []).map(o => o.tag), d.tcMode && 'TC mode'].filter(Boolean).join(', ')})`));
@@ -3408,7 +3418,7 @@ const snapshot = () => {
   const active = list.filter(d => d.level !== 'bypass');
   return {
     title: cfg.title || 'RECORD MONITOR', version: V_SHORT, build: BUILD_TEXT, demo: DEMO, armed: runtime.armed, now: Date.now(), warnings: W,
-    showName: cfg.showName, theme: theme(), edlRef: runtime.edlRef, edlOffset: runtime.edlOffset,
+    showName: cfg.showName, day: cfg.day || '', nameTemplate: cfg.nameTemplate || '{show}_{deck}', theme: theme(), edlRef: runtime.edlRef, edlOffset: runtime.edlOffset,
     setup: SETUP, pinRequired: !!cfg.pin, pinNudge: pinNudge(), settingsError: cfgSave.error, restartPort: cfg.httpPort !== LISTEN_PORT ? cfg.httpPort : null,
     sw: sw ? sw.info() : { configured: false, type: cfg.switcher.type, label: SW_TYPES[cfg.switcher.type] || '', field: srcField(), word: SRC_WORD[cfg.switcher.type] || '', range: SRC_RANGE[srcField()] || null, program: [], sources: [], changes: [] },
     edl: edl.info(),
@@ -3640,6 +3650,28 @@ const refusedLogged = new Map(); // what + where → when last logged, so a page
 const redirect = (res, to) => { res.writeHead(302, { Location: to }); res.end(); };
 const cleanText = (v, max) => String(v ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, max);
 
+// review 4.3 + 4.4: New day. Sets the day, gives the decks their clip names for it (the page works them out from
+// the template, as Name clips does), and restores the bypassed devices not kept. The record report goes on in a
+// file for the new day. Refused while the EDL logs: its files are named for the day they started.
+async function newDay(b, from) {
+  const day = cleanText(b.day, 12);
+  if (edl.active) return [409, { error: 'Stop the EDL log first: its files are named for the day it started' }];
+  if (!day) return [400, { error: 'Type the new day (for example D04)' }];
+  if ((b.names !== undefined && !Array.isArray(b.names)) || (b.restore !== undefined && !Array.isArray(b.restore))) return [400, { error: 'names and restore must be lists' }];
+  const was = cfg.day;
+  act(`NEW DAY ${day}${was ? ` (was ${was})` : ''}`, from);
+  recReport.write(); // the old day's rows, saved under its name
+  cfg.day = day; saveShowData();
+  const restored = [];
+  for (const id of b.restore || []) {
+    const d = devices.find(x => x.c.id === id);
+    if (d && runtime.bypass[id]) { delete runtime.bypass[id]; restored.push(d.c.name); act(`${d.c.name} restored at New day: alarms on again`, from); }
+  }
+  if (restored.length) saveRuntime();
+  const names = (b.names || []).filter(t => isObj(t) && typeof t.id === 'string' && typeof t.name === 'string' && t.name);
+  const results = names.length ? await runCommand({ action: 'prefix', targets: names }, from) : [];
+  return [200, { ok: true, day, restored, results, bypassed: devices.filter(d => runtime.bypass[d.c.id]).map(d => d.c.name) }];
+}
 async function runCommand(b, from = '') {
   const ACTIONS = ['record', 'stop', 'prefix', 'format', 'codec'];
   if (!ACTIONS.includes(b.action)) throw new Error('unknown action');
@@ -3894,11 +3926,12 @@ const server = http.createServer(async (req, res) => {
       if (url === '/api/bypass') {
         const d = devices.find(x => x.c.id === b.id);
         if (!d) return json(res, 404, { error: 'no such device' });
-        const was = !!runtime.bypass[b.id];
-        if (b.bypass) runtime.bypass[b.id] = true; else delete runtime.bypass[b.id];
+        const was = !!runtime.bypass[b.id], note = cleanText(b.note, 40); // review 4.4: a short note ("spare, no drive") kept with it
+        if (b.bypass) runtime.bypass[b.id] = note || (typeof runtime.bypass[b.id] === 'string' && b.note === undefined ? runtime.bypass[b.id] : true); else delete runtime.bypass[b.id];
         saveRuntime();
-        if (was !== !!b.bypass) act(`${d.c.name} ${b.bypass ? 'BYPASSED: ignored by all alarms until restored' : 'restored: alarms on again'}`, from);
-        return json(res, 200, { id: d.c.id, bypass: !!runtime.bypass[b.id] });
+        if (was !== !!b.bypass) act(`${d.c.name} ${b.bypass ? `BYPASSED${note ? ` (${note})` : ''}: ignored by all alarms until restored` : 'restored: alarms on again'}`, from);
+        else if (b.bypass && b.note !== undefined) act(`${d.c.name} bypass note ${note ? `"${note}"` : 'cleared'}`, from);
+        return json(res, 200, { id: d.c.id, bypass: !!runtime.bypass[b.id], note: typeof runtime.bypass[b.id] === 'string' ? runtime.bypass[b.id] : '' });
       }
       // names, labels, mapping and show name are settings too: the Control page edits them in place
       if (url === '/api/rename') {
@@ -3916,12 +3949,18 @@ const server = http.createServer(async (req, res) => {
         if (label !== (d.c.label || '')) { d.c.label = label; saveShowData(); act(`${d.c.name} source label ${label ? `"${label}"` : 'cleared'}`, from); }
         return json(res, 200, { label });
       }
-      if (url === '/api/show') {
-        const name = cleanText(b.showName, 40);
-        if (typeof b.showName !== 'string') return json(res, 400, { error: 'Send {"showName": "…"}', showName: cfg.showName });
-        if (name !== cfg.showName) { act(`show name "${name}" (was "${cfg.showName}")`, from); cfg.showName = name; saveShowData(); }
-        return json(res, 200, { showName: cfg.showName });
+      if (url === '/api/show') { // the show name, and the record day and clip name template (review 4.3): any of them
+        const keys = ['showName', 'day', 'nameTemplate'].filter(k => b[k] !== undefined);
+        if (!keys.length || keys.some(k => typeof b[k] !== 'string')) return json(res, 400, { error: 'Send {"showName": "…"}, {"day": "…"} or {"nameTemplate": "…"}', showName: cfg.showName, day: cfg.day, nameTemplate: cfg.nameTemplate });
+        let changed = false;
+        const set = (k, v, what) => { if (v !== cfg[k]) { act(`${what} "${v}" (was "${cfg[k]}")`, from); cfg[k] = v; changed = true; } };
+        if (keys.includes('showName')) set('showName', cleanText(b.showName, 40), 'show name');
+        if (keys.includes('day')) set('day', cleanText(b.day, 12), 'day');
+        if (keys.includes('nameTemplate')) set('nameTemplate', cleanText(b.nameTemplate, 120) || '{show}_{deck}', 'clip name template');
+        if (changed) saveShowData();
+        return json(res, 200, { showName: cfg.showName, day: cfg.day, nameTemplate: cfg.nameTemplate });
       }
+      if (url === '/api/newday') return json(res, ...await newDay(b, from)); // review 4.3
       if (url === '/api/map') { // a deck's source on the active switcher ({ input: null } = none)
         const d = devices.find(x => x.c.id === b.id), t = cfg.switcher.type, f = srcField();
         if (!d) return json(res, 404, { error: 'no such device' });

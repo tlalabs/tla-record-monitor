@@ -729,6 +729,17 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 >
 > **6.3 (skipped for now, at the user's request): test runs on GitHub.**
 >
+> **4.3 and the second half of 4.4 (done): the record day, New day, bypass notes.** A Day box next to the show
+> name on the Control page (and in Settings); it goes after the show in the EDL file names, the .edl TITLE and
+> the .txt's first line (a change to what goes in the EDL files, so a new minor version), and in the record
+> report's name, so each day has its own report. Name clips takes `{day}`, `{label}` (the source label) and
+> `{load}` (the drive's load); an empty token is left out with its underscore; the template is kept in
+> config.json. **New day…**: suggests the next day, lists each deck's name for it and gives them to the decks,
+> lists the bypassed devices with their notes (tick to keep, the rest are restored), and the report moves to
+> the new day's file; refused while the EDL logs. The pre-roll check says **Clip names not for day D04** when
+> the template has `{day}` and a deck's name doesn't. Bypass asks for a short note, shown on the tile and in
+> the banner's tooltip. Tested against the mocks (two new suites: 33 checks on the server, 14 on the pages).
+>
 > **3.5 (done): alarms that reach someone not looking at the page.** `GET /api/health`: a small summary that
 > keeps its shape (status ok / warn / alarm, armed, counts, the alarms and warnings, the EDL, the least room
 > left, the webhook's state), for Companion, a Stream Deck button or an uptime checker; `?fail=alarm` or

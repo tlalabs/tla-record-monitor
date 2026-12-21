@@ -16,6 +16,8 @@
   .nav { font: 700 12px var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); text-decoration: none; padding: 9px 12px; border-radius: 6px; border: 1px solid var(--line); }
   .nav:hover { color: var(--text); }
   #showName { width: 380px; max-width: 46vw; }
+  #dayName { width: 70px; }
+  #ndByp label { display: flex; gap: 8px; align-items: center; font-size: 13px; }
   .showsafe { font: 600 12px var(--mono); color: var(--dim); white-space: nowrap; }
   label.inline { display: flex; align-items: center; gap: 8px; font: 700 11px var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
   input, select { font: 600 13px var(--mono); background: var(--panel-2); color: var(--text); border: 1px solid var(--line-2); border-radius: 5px; padding: 7px 9px; min-width: 0; }
@@ -175,6 +177,8 @@
   <div class="demo" id="demo" hidden>DEMO</div>
   <label class="inline">Show <input id="showName" maxlength="40" placeholder="Show name"></label>
   <span id="showSafe" class="showsafe" title="How the show name appears in clip and file names"></span>
+  <label class="inline">Day <input id="dayName" maxlength="12" placeholder="D01" title="The record day: in clip names ({day}), EDL file names and the record report"></label>
+  <button class="small" id="bNewDay" title="Start a new record day: the day, clip names for it, and which bypassed devices stay bypassed">New day…</button>
   <div class="spacer"></div>
   <a class="hwarn" id="setErr" href="/settings" hidden></a>
 </header>
@@ -242,11 +246,23 @@
   <h3>Name clips</h3>
   <div class="dbody">
     <label class="inline">Template <input id="nameTpl" style="flex:1" value="{show}_{deck}"></label>
-    <div class="hint">Tokens: {show} {deck} {date}. Spaces become underscores (CAM 1 WIDE → CAM_1_WIDE). HyperDecks use this as the record prefix and add their own clip numbers. The TASCAM uses it as the file-name user word, which takes up to 31 characters. A name that doesn't fit is refused, never cut short. Applies to the next clip recorded, not the current one.</div>
+    <div class="hint">Tokens: {show} {day} {deck} {label} (the source label) {load} (the drive's load) {date}. A token with nothing in it is left out, with its underscore. Kept for next time, and for New day. Spaces become underscores (CAM 1 WIDE → CAM_1_WIDE). HyperDecks use this as the record prefix and add their own clip numbers. The TASCAM uses it as the file-name user word, which takes up to 31 characters. A name that doesn't fit is refused, never cut short. Applies to the next clip recorded, not the current one.</div>
     <div class="rows" id="nameRows"></div>
     <div class="namewarn" id="nameWarn" hidden></div>
   </div>
   <div class="dfoot"><button id="nameCancel">Cancel</button><button class="rec" id="nameGo" style="background:#2c5aa0;border-color:#2c5aa0">Apply</button></div>
+</dialog>
+
+<dialog id="dDay">
+  <h3>New day</h3>
+  <div class="dbody">
+    <label class="inline">Day <input id="ndDay" maxlength="12" style="width:120px" autocomplete="off"></label>
+    <div class="hint">The day goes into clip names (with {day} in the template), the EDL file names and the record report, which starts a new file for it. Each deck below gets its clip name for the new day from the template <b id="ndTpl"></b> (change it with Name clips…); it applies to the next clip recorded.</div>
+    <div class="rows" id="ndRows"></div>
+    <div id="ndByp" style="display:grid;gap:6px"></div>
+    <div class="namewarn" id="ndWarn" hidden></div>
+  </div>
+  <div class="dfoot"><button id="ndCancel">Cancel</button><button class="rec" id="ndGo" style="background:#2c5aa0;border-color:#2c5aa0">Start the new day</button></div>
 </dialog>
 
 <dialog id="dCodec">
@@ -533,9 +549,12 @@ $('bStop').onclick = async () => {
 };
 
 // name clips
-const tplFill = (tpl, d, slot) => {
+// review 4.3: {day}, {label} and {load} too; an empty token goes with the _ or - next to it (SHOW__HD_01 → SHOW_HD_01)
+const tplFill = (tpl, d, slot, day = S.day) => {
   const t = new Date(), date = `${String(t.getFullYear()).slice(2)}${String(t.getMonth() + 1).padStart(2, '0')}${String(t.getDate()).padStart(2, '0')}`;
-  return tpl.replace(/\{show\}/g, safe(S.showName)).replace(/\{deck\}/g, safe(d.name)).replace(/\{date\}/g, date).replace(/\{slot\}/g, slot ?? '');
+  const v = { show: safe(S.showName), day: safe(day), deck: safe(d.name), label: safe(d.label), load: d.load != null ? String(d.load) : '', date, slot: slot ?? '' };
+  return tpl.replace(/\{(show|day|deck|label|load|date|slot)\}/g, (m, k) => v[k] ? v[k] : '\u0000')
+    .replace(/[_-]?\u0000+/g, '').replace(/^[_-]+/, '');
 };
 // each device's name in full, with its length against that device's limit (TASCAM 31): too long is red and
 // Apply stays greyed out, as the server refuses it rather than cutting it short
@@ -560,7 +579,7 @@ function nameCheck() {
   $('nameWarn').textContent = too.length ? `Too long: ${too.join('; ')}. Shorten the template or the name (names are never cut short).` : '';
   $('nameGo').disabled = !!too.length || !any;
 }
-$('bName').onclick = () => { nameRows(); $('dName').showModal(); };
+$('bName').onclick = () => { $('nameTpl').value = S.nameTemplate || '{show}_{deck}'; nameRows(); $('dName').showModal(); };
 $('nameTpl').oninput = nameRows;
 $('nameRows').oninput = nameCheck;
 $('nameCancel').onclick = () => $('dName').close();
@@ -568,7 +587,46 @@ $('nameGo').onclick = () => {
   const t = [...$('nameRows').querySelectorAll('input')].map(i => ({ id: i.dataset.id, name: safe(i.value, 1000) })).filter(x => x.name);
   if (t.some(x => x.name.length > +$('nameRows').querySelector(`input[data-id="${CSS.escape(x.id)}"]`).dataset.max)) return nameCheck();
   $('dName').close();
+  const tpl = $('nameTpl').value.trim();
+  if (tpl && tpl !== S.nameTemplate) post('/api/show', { nameTemplate: tpl }); // kept for next time and for New day (review 4.3)
   if (t.length) run('prefix', t);
+};
+
+// ---------- New day (review 4.3 + 4.4): the day, clip names for it, and which bypasses stay ----------
+const nextDay = d => { const m = /^(.*?)(\d+)$/.exec(d || ''); return m ? m[1] + String(+m[2] + 1).padStart(m[2].length, '0') : d ? '' : 'D01'; };
+function dayRows() {
+  const day = $('ndDay').value.trim(), tpl = S.nameTemplate || '{show}_{deck}', rows = [], too = [];
+  for (const d of S.devices.filter(x => x.caps.includes('prefix'))) {
+    const n = safe(tplFill(tpl, d, undefined, day), 1000), max = d.nameMax || 64;
+    const why = !d.online ? 'offline: not named (Name clips… when it\'s back)' : n.length > max ? `${n.length} characters, up to ${max}` : d.recording ? 'recording: the name is for its next clip' : '';
+    if (d.online && n.length > max) too.push(d.name);
+    rows.push(`<div class="r"><b>${esc(d.name)}</b><span>${esc(n)}${why ? ` <span class="${n.length > max ? 'skip' : 'hint'}">${esc(why)}</span>` : ''}</span></div>`);
+  }
+  const byp = S.devices.filter(d => d.bypassed);
+  const old = new Map([...$('ndByp').querySelectorAll('input')].map(i => [i.dataset.id, i.checked]));
+  $('ndByp').innerHTML = byp.length ? `<div class="hint">Bypassed now: ticked ones stay bypassed, the others are restored (alarms on again).</div>` +
+    byp.map(d => `<label class="chk"><input type="checkbox" data-id="${esc(d.id)}"${old.get(d.id) === false ? '' : ' checked'}> Keep <b>${esc(d.name)}</b> bypassed${d.bypassNote ? ` <span class="hint">(${esc(d.bypassNote)})</span>` : ''}</label>`).join('') : '';
+  $('ndRows').innerHTML = rows.join('') || '<div class="hint">No device here takes clip names.</div>';
+  $('ndTpl').textContent = tpl;
+  const block = S.edl.active ? 'The EDL is logging. Stop logging first: a log\'s files are named for the day it started.' : !day ? 'Type the new day.' : too.length ? `Too long for ${too.join(', ')}: shorten the template (Name clips…) or the names.` : '';
+  $('ndWarn').hidden = !block; $('ndWarn').textContent = block;
+  $('ndGo').disabled = !!block;
+}
+$('bNewDay').onclick = () => { $('ndDay').value = nextDay(S.day); $('ndByp').innerHTML = ''; dayRows(); $('dDay').showModal(); $('ndDay').select(); };
+$('ndDay').oninput = dayRows;
+$('ndCancel').onclick = () => $('dDay').close();
+$('ndGo').onclick = async () => {
+  const day = $('ndDay').value.trim(), tpl = S.nameTemplate || '{show}_{deck}';
+  const names = S.devices.filter(d => d.caps.includes('prefix') && d.online).map(d => ({ id: d.id, name: safe(tplFill(tpl, d, undefined, day), 1000) })).filter(x => x.name);
+  const restore = [...$('ndByp').querySelectorAll('input')].filter(i => !i.checked).map(i => i.dataset.id);
+  $('dDay').close();
+  logLine(`NEW DAY ${esc(day)}…`);
+  try {
+    const r = await post('/api/newday', { day, names, restore });
+    if (r.error) return logLine(esc(r.error), 'bad');
+    logLine(`Day ${esc(r.day)}${r.restored.length ? `; restored ${esc(r.restored.join(', '))}` : ''}${r.bypassed.length ? `; still bypassed: ${esc(r.bypassed.join(', '))}` : ''}`, 'ok');
+    for (const x of r.results) logLine(`${esc(x.name)}: ${esc(x.msg)}`, x.ok ? 'ok' : 'bad');
+  } catch (e) { logLine('request failed: ' + esc(e.message), 'bad'); }
 };
 
 // ---------- recording codec (HyperDecks): not while recording; a confirm names the decks and the codec ----------
@@ -813,6 +871,7 @@ function showSafePreview() {
 }
 $('showName').oninput = showSafePreview;
 $('showName').onchange = e => post('/api/show', { showName: e.target.value });
+$('dayName').onchange = e => post('/api/show', { day: e.target.value });
 $('showName').onblur = e => { e.target.scrollLeft = e.target.scrollWidth; };
 $('edlRef').onchange = e => post('/api/edl', { ref: e.target.value });
 $('edlOffset').onchange = e => post('/api/edl', { offset: e.target.value });
@@ -927,6 +986,9 @@ function render(s) {
   const sn = $('showName');
   if (!focused(sn) && sn.value !== (s.showName || '')) { sn.value = s.showName || ''; sn.scrollLeft = sn.scrollWidth; }
   showSafePreview();
+  const dn = $('dayName');
+  if (!focused(dn) && dn.value !== (s.day || '')) dn.value = s.day || '';
+  if ($('dDay').open) { const k = JSON.stringify([s.edl.active, s.devices.map(d => [d.id, d.online, d.recording, d.bypassed, d.load, d.label, d.name])]); if (k !== dayRows.k) { dayRows.k = k; dayRows(); } }
   if (built !== s.devices.map(d => d.id).join(',')) buildRows();
   groupButtons(); updateRows(); renderEdl(); driveSummary(); readyStrip();
   if ($('pinNudge').hidden === !!s.pinNudge) $('pinNudge').hidden = !s.pinNudge;

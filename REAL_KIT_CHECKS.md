@@ -60,6 +60,9 @@ Covers v3 items 1–6 and 8 (`NEXT_VERSION.md`) and the checks still open from v
       pages look right with the show PC off the internet (the font is in the zip). Back to **Standard**
       if you prefer it. To use the real logo, copy it into `public\assets\themes` as `wpt-logo.png`
       (or `.svg`).
+- [ ] Record day (review 4.3): type a day (D01) on the Control page, **New day…** → D02, Start the new day:
+      each HyperDeck's front panel (or the Clip name column) shows `<show>_D02_<deck>`, and the next clip is
+      named that way. Start and stop an EDL log: its files are `<show>_D02_<date>_<time>`.
 - [ ] Alarm webhook (review 3.5), if you use one: Settings → Alarms → Alarm webhook, type the address
       (the tally light's, the helper's or the channel's), **Send a test**: it arrives. Save, arm, unplug one
       HyperDeck's network cable: an ALARM message arrives within a couple of seconds; plug it back in: a

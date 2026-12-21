@@ -128,6 +128,8 @@
   dialog#dAsk::backdrop { background: rgba(0,0,0,.7); }
   #dAsk h3 { margin: 0; padding: 16px 18px; font: 800 14px var(--sans); letter-spacing: .1em; text-transform: uppercase; border-bottom: 1px solid var(--line); }
   #dAsk h3.warn { color: var(--warn); }
+  #dAsk .bnote { display: flex; gap: 10px; align-items: center; font: 700 11px var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+  #dAsk .bnote input { flex: 1; font: 14px var(--sans); background: var(--bg); color: var(--text); border: 1px solid #333a45; border-radius: 6px; padding: 7px 9px; text-transform: none; letter-spacing: 0; }
   #dAsk .dbody { padding: 14px 18px; display: grid; gap: 10px; font-size: 14px; line-height: 1.45; }
   #dAsk .dbody p { margin: 0; }
   #dAsk .dfoot { display: flex; gap: 10px; justify-content: flex-end; padding: 12px 18px; border-top: 1px solid var(--line); }
@@ -248,7 +250,7 @@ function updateTile(d, W, pgm) {
   setText(t.detail, line);
   setCls(t.detail, 'detail' + (d.online && d.type === 'hyperdeck' && !clip ? ' noclip' : ''));
   setAttr(t.detail, 'title', [d.host, d.model, d.detail, clip && `Clip name: ${clip}`].filter(Boolean).join(' · '));
-  setText(t.issues, d.bypassed ? 'BYPASSED' : d.issues.join(' · '));
+  setText(t.issues, d.bypassed ? `BYPASSED${d.bypassNote ? ' · ' + d.bypassNote : ''}` : d.issues.join(' · '));
   t.btn.dataset.bypass = d.id; t.btn.dataset.on = d.bypassed ? '0' : '1'; setText(t.btn, d.bypassed ? 'Restore' : 'Bypass');
 }
 
@@ -276,7 +278,7 @@ function render(s) {
 
   const b = $('banner'), sm = s.summary;
   // bypassed devices, in every state (review 4.4): a bypass can't be forgotten behind an alarm
-  const byp = s.devices.filter(d => d.bypassed), bypTxt = byp.length ? `<span class="sub byp" title="Ignored by all alarms until restored: ${esc(byp.map(d => d.name).join(', '))}">${byp.length} BYPASSED${byp.length <= 3 ? ': ' + byp.map(d => esc(d.name)).join(', ') : ''}</span>` : '';
+  const byp = s.devices.filter(d => d.bypassed), bypTxt = byp.length ? `<span class="sub byp" title="Ignored by all alarms until restored: ${esc(byp.map(d => d.name + (d.bypassNote ? ` (${d.bypassNote})` : '')).join(', '))}">${byp.length} BYPASSED${byp.length <= 3 ? ': ' + byp.map(d => esc(d.name)).join(', ') : ''}</span>` : '';
   if (!s.armed) { setCls(b, 'idle'); setHtml(b, `DISARMED <span class="sub">Not-recording alarms are muted · ${sm.recording}/${sm.active} recording</span>${bypTxt}`); }
   else if (sm.alarms.length) { setCls(b, 'alarm'); setHtml(b, `${sm.alarms.length} DEVICE${sm.alarms.length > 1 ? 'S' : ''} IN ALARM <span class="sub">${sm.alarms.map(esc).join(' · ')}</span>${bypTxt}`); }
   else if (sm.warns.length) { setCls(b, 'warn'); setHtml(b, `ALL ${sm.recording} RECORDING — CHECK <span class="sub">${sm.warns.map(esc).join(' · ')}</span>${bypTxt}`); }
@@ -319,8 +321,10 @@ $('main').onclick = async e => {
   const btn = e.target.closest('[data-bypass]'); if (!btn) return;
   const on = btn.dataset.on === '1', id = btn.dataset.bypass;
   const name = state?.devices.find(d => d.id === id)?.name || id;
-  if (on && !(await ask({ title: 'Bypass', kind: 'danger', yes: 'Bypass', text: `Bypass ${name}? It will be ignored by all alarms until restored.` }))) return;
-  fetch('/api/bypass', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, bypass: on }) });
+  // review 4.4: an optional note goes with the bypass ("spare, no drive"), shown on the tile and asked about at New day
+  if (on && !(await ask({ title: 'Bypass', kind: 'danger', yes: 'Bypass', html: `${paras(`Bypass ${name}? It will be ignored by all alarms until restored.`)}<label class="bnote">Note <input id="bypNote" maxlength="40" placeholder="optional, e.g. spare, no drive" autocomplete="off"></label>` }))) return;
+  const note = on ? ($('bypNote')?.value || '').trim() : undefined;
+  fetch('/api/bypass', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, bypass: on, note }) });
 };
 const setSound = v => { soundOn = v; $('sound').textContent = v ? 'Sound on' : 'Sound off'; $('sound').classList.toggle('on', v); try { localStorage.setItem('rm-sound', v ? '1' : '0'); } catch {} };
 setSound(soundOn);

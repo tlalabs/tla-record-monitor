@@ -179,6 +179,14 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     ever logged or shown in a change line (`showVal`), and `profileText()` / `settingsFromText()` leave it out
     of profiles and exports (loading one keeps the current address). `POST /api/settings/webhook-test` is
     Settings' Send a test.
+  - The record day (review 4.3): `cfg.day` and `cfg.nameTemplate` (in config.json, set by `/api/show` from the
+    Control page's Day box and Name clips, or in Settings). `showStem()` (`SHOW` or `SHOW_D03`) names the EDL
+    files, the .edl TITLE and the record report; the .txt's first line adds `· Day D03`. `newDay()`
+    (`POST /api/newday` {day, names, restore}): refused while the EDL logs (409); sets the day, restores the
+    bypasses listed, and runs `prefix` with the names the page worked out from the template (`tplFill()` in
+    control.html: `{show} {day} {deck} {label} {load} {date}`; an empty token goes with its `_`). `readyCheck`
+    item `day` with `{day}` in the template. A bypass's note (review 4.4) is the string in `runtime.bypass[id]`
+    (`true` with none: an older version still reads either as bypassed); snapshot `bypassNote`.
   - `Device` base class: state, alarm levels (`snapshot()`), time recorded and room left (review 3.4: `set()`
     calls `noteRec()` (`_recAt`, `_recMin` when it was already recording when first seen; a reconnect
     doesn't reset it) and `noteRoom()` (`_roomMax`); snapshot `recFor`, `recForMin`, `untilText`

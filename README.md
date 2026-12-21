@@ -680,6 +680,12 @@ When everything is fine the banner also says which device runs out first, and wh
 `ALL 16 RECORDING · least room HD 12, 2h 41m (until 23:40)`. The Control page's Remain column adds
 the run-out time too (`2h 41m → 23:40`).
 
+**Wall mode**: for a big screen across the room, open `http://<monitor PC>:3000/?wall`. The tiles grow to
+fill the screen, whatever its size or shape, and the top shows only the title, the clock and the banner:
+no tabs, Sound, Armed or Bypass, so a stray click on the wall PC can't disarm the show or bypass a deck.
+(Sound needs a click on the page to start, so there's none on the wall: use a screen people look at, or
+the alarm webhook.)
+
 **Armed / Disarmed**: disarm during setup and breaks. **Bypass**: hover a tile. Bypass asks for a
 short note (optional: `spare, no drive`), shown on the tile and asked about at New day. While anything is
 bypassed, the banner says so at its right in every state, alarm included: `2 BYPASSED: HD 03, HD 07`

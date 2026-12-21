@@ -385,6 +385,9 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   their full cycle, the Bypass button stays under the pointer and text can be selected (review 5.1).
   Keep it that way: never rebuild on every update. The tile's name is never cut (review 5.2): the top
   row wraps, so the badge drops under a name that doesn't fit beside it; no ellipsis on the name.
+  Wall mode (review 5.4): `/?wall` sets `body.wall` (no tabs, Sound, Armed, Bypass or PGM pill); `wallFit()`
+  tries each tile width in `WALL_TWS` that cuts nothing and each column count, and zooms `main` (CSS `zoom`)
+  by the biggest scale that fits the window; on build, resize and every 2 s.
   The bottom line (review 5.3) is the clip name and the load (`s.load`, `s.driveName` from the active
   drive); the address is in its tooltip (on the line only while offline).
 - Both pages show the HyperDeck codec: the tile's source-label line (right), the Control page's Codec

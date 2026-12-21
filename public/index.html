@@ -123,6 +123,19 @@
     .grid { grid-template-columns: repeat(2, 1fr); } .tc { font-size: 21px; } .name { font-size: 15px; }
     .tile { min-height: 0; padding: 10px; gap: 6px; } .row > span:last-child { display: none; } .rem { white-space: nowrap; font-size: 14px; }
   }
+  /* review 5.4: the wall mode (/?wall), for a big screen across the room. Only the title, the clock and the
+     banner up top; no tabs, Sound, Armed or Bypass to click by accident. The tiles are laid out at a fixed size
+     and the whole area scaled (zoom) to fill the screen: wallFit() picks the number of columns that makes them
+     biggest. */
+  body.wall { height: 100vh; overflow: hidden; }
+  .wall .tabs, .wall #sound, .wall #arm, .wall .ver, .wall .bypass-btn, .wall #pgm { display: none !important; }
+  .wall .clock { font-size: 30px; color: var(--text); }
+  .wall .title { font-size: 20px; }
+  .wall #banner { font-size: 28px; }
+  .wall #banner .sub { font-size: 19px; }
+  .wall main { flex: none; padding: 12px 16px 0; margin: 0 auto; transform-origin: top center; }
+  .wall .grid { grid-template-columns: repeat(var(--wc, 8), var(--tw, 230px)); grid-auto-rows: var(--th, 176px); }
+  .wall .tile { min-height: 0; }
   /* the in-page question (review 5.9) */
   dialog#dAsk { background: var(--panel); color: var(--text); border: 1px solid #333a45; border-radius: 12px; padding: 0; width: min(500px, calc(100vw - 32px)); }
   dialog#dAsk::backdrop { background: rgba(0,0,0,.7); }
@@ -165,6 +178,37 @@
 <script>
 ask.kinds = { danger: 'warn', plain: '' }; ask.danger = 'warn';
 let state = null, lastMsg = 0, soundOn = false, actx = null;
+const WALL = new URLSearchParams(location.search).has('wall');
+if (WALL) document.body.classList.add('wall');
+// review 5.4: the wall mode's layout. For each tile width that fits a tile's contents (205 to 300 px, at the tiles' natural height for that
+// width: the tallest of them) and each number of columns, the whole area is scaled to fit the screen; the biggest
+// scale wins. Run when the tiles are built, on a resize, and every 2 s (a tile can grow a line).
+const WALL_TWS = [205, 230, 260, 300], WALL_GAP = 10;
+function wallFit() {
+  if (!WALL) return;
+  const main = $('main'), grids = [...main.querySelectorAll('.grid')];
+  if (!grids.length) { main.style.zoom = ''; return; }
+  main.style.zoom = 1; main.style.setProperty('--th', 'auto'); main.style.setProperty('--wc', 1);
+  const heads = main.querySelectorAll('.group-h').length, headH = 24, tilesEls = [...main.querySelectorAll('.tile')];
+  const availW = window.innerWidth - 8, availH = window.innerHeight - main.getBoundingClientRect().top - 8;
+  const counts = grids.map(g => g.children.length), most = Math.max(...counts);
+  let best = { k: 0 };
+  for (const tw of WALL_TWS) {
+    main.style.setProperty('--tw', tw + 'px');
+    if (tw !== WALL_TWS[WALL_TWS.length - 1] && tilesEls.some(t => t.scrollWidth > t.clientWidth + 1)) continue; // too narrow: the timecode would be cut
+    const th = Math.max(150, ...tilesEls.map(t => t.scrollHeight));
+    for (let c = 1; c <= most; c++) {
+      const w = c * tw + (c - 1) * WALL_GAP + 32;
+      const h = counts.reduce((a, n) => a + Math.ceil(n / c) * (th + WALL_GAP), 0) + heads * (headH + 14) + 12;
+      const k = Math.min(availW / w, availH / h);
+      if (k > best.k + 0.001) best = { k, c, w, tw, th };
+    }
+  }
+  main.style.setProperty('--wc', best.c); main.style.setProperty('--tw', best.tw + 'px'); main.style.setProperty('--th', best.th + 'px');
+  main.style.width = (best.w - 32) + 'px';
+  main.style.zoom = best.k.toFixed(3);
+}
+if (WALL) { window.addEventListener('resize', wallFit); setInterval(wallFit, 2000); }
 try { soundOn = localStorage.getItem('rm-sound') === '1'; } catch {}
 
 const fmtEl = s => { // time recorded: 1:23:45, or 12:34 under an hour
@@ -296,6 +340,7 @@ function render(s) {
     tilesKey = key;
     if (!s.devices.length) { tiles = {}; $('main').innerHTML = '<div class="group-h">No devices yet: add them on the <a href="/settings" style="color:inherit">Settings</a> page.</div>'; }
     else buildTiles(groups);
+    if (WALL) requestAnimationFrame(wallFit);
   }
   const pgm = v.configured && v.online ? v.program : [];
   for (const d of s.devices) updateTile(d, s.warnings, pgm);

@@ -729,6 +729,11 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 >
 > **6.3 (skipped for now, at the user's request): test runs on GitHub.**
 >
+> **5.4 (done): the monitor's wall mode.** `/?wall`: the tiles fill the screen at any size or shape (each tile
+> width that cuts nothing, each number of columns, and the whole area zoomed by the biggest scale that fits),
+> and the header has only the title, the clock and the banner: no tabs, Sound, Armed or Bypass. Checked at
+> 1280×720, 1920×1080, 1080×1920 portrait and 4K with the mocks, and with the 18-device demo.
+>
 > **4.3 and the second half of 4.4 (done): the record day, New day, bypass notes.** A Day box next to the show
 > name on the Control page (and in Settings); it goes after the show in the EDL file names, the .edl TITLE and
 > the .txt's first line (a change to what goes in the EDL files, so a new minor version), and in the record

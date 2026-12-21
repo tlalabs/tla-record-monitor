@@ -94,6 +94,7 @@
   .files .sh .zip { margin-left: auto; white-space: nowrap; }
   .files .fl { display: flex; gap: 14px; flex-wrap: wrap; padding-left: 2px; }
   .files .live { color: var(--rec); }
+  .files .rday { color: var(--muted); min-width: 92px; }
   /* review 2.4: no PIN set */
   .nudge { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 7px 20px; background: #2a1a08; border-bottom: 1px solid #5a3a0a; color: var(--warn); font: 600 12px var(--sans); }
   .nudge[hidden] { display: none; }
@@ -909,6 +910,11 @@ async function loadFiles() {
       <div class="fl">${s.files.map(f => `<a href="/edl/${encodeURIComponent(f.name)}" title="${esc(f.name)}">${esc(label(f))}</a>`).join('')}</div>
     </div>`).join('') + (r.more ? `<span class="hint">${r.more} older log${r.more === 1 ? '' : 's'} in ${esc(r.folder)}</span>` : '')
       : '<span class="hint">No logs yet. Files are saved in the edl folder next to config.json.</span>';
+    // review 3.3: the record report for each day, what should be on each drive (written at each Record and Stop)
+    const day = d => { const t = new Date(d + 'T12:00:00'); return isNaN(t) ? d : t.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' }); };
+    $('files').insertAdjacentHTML('beforeend', `<div class="show reports"><div class="sh"><b>Record reports</b><span class="hint">what each device recorded, a day per file: drives, clips, timecode, alarms</span></div>${(r.reports || []).length
+      ? (r.reports || []).map(x => `<div class="fl"><span class="rday">${esc(day(x.day))}</span>${['csv', 'json'].filter(e => x.files.includes(`${x.base}.${e}`)).map(e => `<a href="/reports/${encodeURIComponent(x.base)}.${e}" title="${esc(x.base)}.${e}">${e === 'csv' ? 'Report .csv' : '.json'}</a>`).join('')}<span class="hint">${esc(x.base.slice(0, -11))}</span></div>`).join('') + (r.reportsMore ? `<span class="hint">${r.reportsMore} older in ${esc(r.reportFolder)}</span>` : '')
+      : '<span class="hint">None yet: the first is written when a device starts recording.</span>'}</div>`);
   } catch {}
 }
 

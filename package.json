@@ -7,7 +7,7 @@
     "start": "node server.js",
     "demo": "node server.js --demo",
     "test": "node --test",
-    "test:unit": "node --test test/timecode.test.js test/names.test.js test/settings.test.js"
+    "test:unit": "node --test test/timecode.test.js test/names.test.js test/settings.test.js test/report.test.js"
   },
   "engines": {
     "node": ">=18.15"

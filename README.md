@@ -337,6 +337,36 @@ millisecond on every line. After a show it's the record of who pressed what and 
 If it can't be written (disk full), the monitor carries on, says so in its window, and catches up when
 it can. Passwords never go in it. Delete old ones whenever you like; demo mode writes none.
 
+## Record report (what should be on each drive)
+
+At wrap, whoever offloads the drives can see what each device recorded that day without walking the
+racks. The Control page lists **Record reports** under the EDL files: one per day, as **Report .csv**
+(opens in Excel) and **.json**. They're saved in the `reports` folder next to `config.json`, named after
+the show and the day, for example `FINAL_TABLE_2026-12-20.csv`.
+
+There's a row for each recording, from Record to Stop:
+
+- the device, its drive ID, the drive (volume name) and its load, and the clip name it was given
+- when it started and stopped (this PC's clock), how long it recorded, and the timecode at both ends
+- for a HyperDeck, the clips that recording made on that drive: how many, their names, the first one's
+  timecode, where the last one ends, and their total length. The monitor asks the deck for its clip list
+  a moment after Stop and compares it with the list from before Record, so clips already on the drive
+  aren't counted. The .json also lists every clip on each drive.
+- the room left on the drive when it stopped
+- every warning and alarm while it recorded, with the time (OFFLINE, MEDIA LOW, TC …)
+- from the EDL, while logging: the cuts to it that had no usable ISO recording, the cuts where its
+  timecode was counted on because it was off the network, and the timecode check's lines about it
+
+A deck that was on air (in the EDL) while not recording gets a row of its own, *not recording (on air)*,
+with those cuts. The **Notes** column says when a row needs reading with care, for example a deck that
+went off the network and came back stopped (the stop time is when it was seen), or one that was already
+recording when the monitor started (*at least* in front of the time).
+
+The report is written about a second after each Record and Stop, and when the monitor shuts down. If
+the monitor is restarted mid-show, a deck still recording carries on in the same row. The TASCAM and
+REAPER rows have no clip list (they don't give one over the network). In demo mode the reports go to
+`reports-demo` instead.
+
 ## Edit decision list
 
 1. On the Control page, set each **ISO deck's switcher source** (vMix input, TSL source or ATEM

@@ -373,6 +373,188 @@ function todTc(ms, df) {
   return framesToTc(df ? Math.floor(sec * EDL_CFG.fps) : Math.floor(sec * NOM), df);
 }
 
+// ---------- the record report (review 3.3) ----------
+// What should be on each drive, for whoever offloads at wrap: one row per recording (a device from Record to
+// Stop as the monitor saw it), in reports/<show>_<yyyy-mm-dd>.csv and .json next to the config (reports-demo in
+// demo mode). Each row: the drive and its load, the clip name, start and stop (clock and timecode), the
+// HyperDeck's clips on that drive made in that recording (`clips get` after Stop, against the list from before
+// it started), the room left at Stop, the alarm and warning changes while it recorded, the cuts it had no
+// usable ISO for and the cuts counted on (item 6), and the timecode check's lines for it. A deck on air while
+// not recording gets a row of its own. Written about a second after each Record and Stop, and at shutdown;
+// the day's file is read back and merged, so a restart doesn't lose the morning. Only the open recordings are
+// read back at start-up: a deck still recording carries on in its row, one seen stopped is closed then (with a
+// note saying so). Never in the cut path: a cut only counts, and the file is written from a timer.
+const REPORT = require('./lib/report');
+const REPORT_DIR = path.join(CFG_DIR, DEMO ? 'reports-demo' : 'reports');
+const REPORT_RE = /^[A-Za-z0-9_-]+_\d{4}-\d\d-\d\d\.(csv|json)$/;
+const dayOf = ms => { const t = new Date(ms); return `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`; };
+const clock = ms => new Date(ms).toTimeString().slice(0, 8);
+const recReport = {
+  takes: [], lists: new Map(), timer: null, failSaid: 0, booted: false,
+  fileFor: ms => `${safeName(cfg.showName || '') || 'SHOW'}_${dayOf(ms)}`,
+  open(id) { return this.takes.find(t => t.device === id && !t.stopAt && !t.idle); },
+  drive(d) { // the drive it records to now: its volume name and load
+    const sl = d.s.slots || [], act = sl.find(x => x.active && x.mounted) || sl.find(x => x.mounted);
+    return act ? { volume: act.name || '', load: loadOf(act.name || '') } : { volume: '', load: null };
+  },
+  note(t, at, text) { if (t.notes.length < 40) t.notes.push(`${clock(at)} ${text}`); },
+  // every transport reading while online (Device.noteRec): only a change of recording does anything
+  seen(d) {
+    try {
+      const rec = !!d.s.recording, was = d._repRec;
+      d._repRec = rec;
+      if (was === rec) { if (rec && !d._repTc && d._tc) { const t = this.open(d.c.id); d._repTc = true; if (t && !t.startTc) t.startTc = d._tc; } return; } // already recording at first sight: its first reading
+      d._repTc = !!d._tc;
+      if (rec) this.started(d, was === undefined);
+      else this.stopped(d, was === undefined);
+    } catch (e) { log(`record report: ${d.c.name}: ${e.message}`); }
+  },
+  started(d, first) {
+    const now = Date.now();
+    let t = this.open(d.c.id);
+    if (t) { if (t.fromFile) { this.note(t, now, 'still recording when the monitor started again'); t.fromFile = false; } this.soon(); return; }
+    const dr = this.drive(d), l = this.lists.get(`${d.c.id}|${dr.volume}`);
+    t = {
+      id: `${d.c.id}@${now}`, file: this.fileFor(now), device: d.c.id, name: d.c.name, type: d.c.type, driveId: d.c.driveId || '',
+      volume: dr.volume, load: dr.load, prefix: (d.s.deckPrefix != null ? d.s.deckPrefix : runtime.prefix[d.c.id]) || '',
+      startAt: now, startMin: first, startTc: d._tc || '', stopAt: null, stopLate: false, endTc: '', roomAtStop: null,
+      clips: null, clipsNote: '', alarms: [], iso: { gap: 0, count: 0 }, tc: [], notes: [],
+      before: l ? l.clips.map(REPORT.clipKey) : null, // the clips on that drive before it: to tell this recording's from the rest
+    };
+    if (first) this.note(t, now, 'already recording when the monitor first saw it: it started earlier');
+    if (runtime.bypass[d.c.id]) this.note(t, now, 'bypassed on the monitor');
+    this.takes.push(t); this.soon();
+  },
+  stopped(d, first) {
+    const now = Date.now(), t = this.open(d.c.id);
+    if (!t) { if (first && d.clipList) setTimeout(() => this.readClips(d, null), 1500); return; } // the list before the next recording
+    Object.assign(t, { stopAt: now, endTc: d._tc || '', roomAtStop: d.s.remainingSec != null ? d.s.remainingSec : null });
+    if (t.fromFile) { t.stopLate = true; t.fromFile = false; this.note(t, now, 'seen stopped when the monitor started: it stopped while the monitor wasn\'t running, so the stop time is when it was seen'); }
+    else if (t.offAt) { t.stopLate = true; this.note(t, now, 'back on the network stopped: it stopped while off the network, so the stop time is when it was seen'); }
+    if (d.clipList) { t.clipsPending = true; setTimeout(() => this.readClips(d, t), 1500); } // a moment for the deck to close the clip
+    this.soon();
+  },
+  online(d, on) {
+    const t = this.open(d.c.id); if (!t) return;
+    const now = Date.now();
+    if (!on) { t.offAt = now; this.note(t, now, 'off the network'); } else if (t.offAt) this.note(t, now, 'back on the network');
+    this.soon();
+  },
+  // the HyperDeck's clip list: after Stop for that recording (t), and when a deck is first seen stopped
+  async readClips(d, t) {
+    let clips = null, err = '';
+    try { clips = await d.clipList(); } catch (e) { err = e.message; }
+    const dr = this.drive(d), now = Date.now();
+    if (clips) this.lists.set(`${d.c.id}|${dr.volume}`, { device: d.c.id, name: d.c.name, volume: dr.volume, load: dr.load, at: now, file: this.fileFor(now), clips });
+    if (t) {
+      t.clipsPending = false;
+      if (clips && t.volume && dr.volume !== t.volume) t.clipsNote = `clips not read: the deck records to ${dr.volume || 'another drive'} now`;
+      else if (clips) { t.clips = t.before ? REPORT.newClips(t.before, clips) : clips; t.clipsNote = t.before ? '' : 'every clip on the drive (no list from before this recording)'; }
+      else t.clipsNote = err ? `clip list not read: ${err}` : 'this deck doesn\'t give a clip list';
+      if (clips || err) log(`record report: ${d.c.name}: ${t.clips ? `${t.clips.length} clip${t.clips.length === 1 ? '' : 's'} in this recording` : t.clipsNote}`);
+    }
+    this.soon();
+  },
+  // a status change logged by alarmLog (review 2.2) while it records
+  // (a change to OK only once there's been a warning or alarm: not the STOPPED → OK at Record)
+  alarm(d, text) {
+    const t = this.open(d.c.id);
+    if (!t || t.alarms.length >= 100 || (!/^(ALARM|WARNING)/.test(text) && !t.alarms.length)) return;
+    t.alarms.push({ at: Date.now(), text }); this.soon();
+  },
+  // each cut (from edl.onPicture: counting only, never throws): the decks on air without a usable ISO recording
+  cut(ev) {
+    try {
+      for (const x of ev.decks || []) {
+        if (x.state === 'rec') continue;
+        let t = this.open(x.id);
+        if (!t && (x.state === 'stopped' || x.state === 'offline')) { // on air while not recording: a row of its own
+          t = this.takes.find(y => y.idle && y.device === x.id && ev.at - y.stopAt < 600000);
+          if (!t) {
+            const d = devices.find(y => y.c.id === x.id), dr = d ? this.drive(d) : { volume: '', load: null };
+            t = { id: `${x.id}@idle@${ev.at}`, idle: true, file: this.fileFor(ev.at), device: x.id, name: x.name, type: d ? d.c.type : 'hyperdeck', driveId: d ? d.c.driveId || '' : '',
+              volume: dr.volume, load: dr.load, prefix: '', startAt: ev.at, stopAt: ev.at, startTc: '', endTc: '', roomAtStop: null, clips: null, clipsNote: '', alarms: [], iso: { gap: 0, count: 0 }, tc: [], notes: [] };
+            this.takes.push(t);
+          }
+          t.stopAt = ev.at;
+        }
+        if (!t) continue;
+        t.iso[x.state === 'count' ? 'count' : 'gap']++;
+        if (t.notes.length < 40) this.note(t, ev.at, `cut ${pad(ev.n, 4)}${ISO_TAG[x.state] || ` (${x.state})`}`);
+      }
+      this.soon(3000);
+    } catch {}
+  },
+  // a timecode check line (tcCheck.note): for the recordings of the decks it names, or every one
+  tcNote(text, at) {
+    try {
+      const all = /^The recording decks/.test(text);
+      for (const t of this.takes) {
+        if (t.stopAt || t.idle || t.tc.length >= 40) continue;
+        if (all || text.startsWith(t.name + "'") || text.startsWith(t.name + ' ')) t.tc.push({ at, text });
+      }
+      this.soon();
+    } catch {}
+  },
+  soon(ms = 1000) { if (!this.timer) this.timer = setTimeout(() => this.write(), ms); },
+  // the day's .json and .csv for every file with something new: merged with what's there, written whole
+  write(final = false) {
+    clearTimeout(this.timer); this.timer = null;
+    const files = new Map(), add = (f, k, x) => { if (!files.has(f)) files.set(f, { takes: [], drives: [] }); files.get(f)[k].push(x); };
+    for (const t of this.takes) add(t.file, 'takes', t);
+    for (const l of this.lists.values()) if (files.has(l.file) || l.at > Date.now() - 60000) add(l.file, 'drives', l);
+    for (const [file, mem] of files) {
+      try {
+        let old = null;
+        try { old = JSON.parse(fs.readFileSync(path.join(REPORT_DIR, file + '.json'), 'utf8')); } catch {}
+        const m = REPORT.mergeDay(old, mem.takes.map(t => this.clean(t, final)), mem.drives.map(({ file: f, ...l }) => l));
+        const out = { report: 'record report', show: cfg.showName || '', day: file.slice(-10), written: new Date().toString(), by: `${PRODUCT} ${VERSION} (${BUILD_TEXT})`, takes: m.takes, drives: m.drives };
+        fs.mkdirSync(REPORT_DIR, { recursive: true });
+        for (const [ext, text] of [['json', JSON.stringify(out, null, 1) + '\n'], ['csv', REPORT.reportCsv(m.takes, NOM)]]) {
+          const f = path.join(REPORT_DIR, `${file}.${ext}`);
+          fs.writeFileSync(f + '.tmp', text); fs.renameSync(f + '.tmp', f);
+        }
+      } catch (e) { if (Date.now() - this.failSaid > 60000) { this.failSaid = Date.now(); log(`RECORD REPORT NOT SAVED (${file}): ${e.message}. Trying again at the next Record or Stop.`); } }
+    }
+    // keep what's still open, and what has just stopped and is waiting for its clips
+    const now = Date.now();
+    this.takes = this.takes.filter(t => (!t.stopAt && !t.idle) || t.clipsPending || (t.idle && now - t.stopAt < 600000) || now - t.stopAt < 60000);
+    for (const [k, l] of this.lists) if (now - l.at > 36 * 3600e3) this.lists.delete(k);
+  },
+  clean(t, final) {
+    const { before, fromFile, clipsPending, offAt, ...o } = t;
+    if (final && !t.stopAt && !t.idle) o.notes = [...o.notes, `${clock(Date.now())} still recording when the monitor stopped`];
+    return o;
+  },
+  // at start-up: the recordings still open in today's and yesterday's files
+  boot() {
+    for (const ms of [Date.now(), Date.now() - 86400e3]) {
+      try {
+        const file = this.fileFor(ms), j = JSON.parse(fs.readFileSync(path.join(REPORT_DIR, file + '.json'), 'utf8'));
+        for (const l of j.drives || []) { const k = `${l.device}|${l.volume}`, had = this.lists.get(k); if (!had || had.at < l.at) this.lists.set(k, Object.assign(l, { file })); }
+        for (const t of j.takes || []) {
+          if (t.stopAt || t.idle || this.open(t.device)) continue;
+          const l = this.lists.get(`${t.device}|${t.volume}`); // the list from before it started, to tell its clips from the rest
+          this.takes.push(Object.assign(t, { fromFile: true, before: l && l.at <= t.startAt ? l.clips.map(REPORT.clipKey) : null, notes: (t.notes || []).filter(n => !/still recording when the monitor stopped$/.test(n)) }));
+        }
+      } catch {}
+    }
+  },
+  // the Control page's list: newest first
+  files() {
+    let names = [];
+    try { names = fs.readdirSync(REPORT_DIR).filter(f => REPORT_RE.test(f)); } catch { return []; }
+    const by = new Map();
+    for (const n of names) {
+      const base = n.replace(/\.(csv|json)$/, '');
+      let st; try { st = fs.statSync(path.join(REPORT_DIR, n)); } catch { continue; }
+      if (!by.has(base)) by.set(base, { base, day: base.slice(-10), mtime: 0, files: [] });
+      const b = by.get(base); b.files.push(n); b.mtime = Math.max(b.mtime, st.mtimeMs);
+    }
+    return [...by.values()].sort((a, b) => b.day.localeCompare(a.day) || b.mtime - a.mtime);
+  },
+};
+
 class Device {
   constructor(c) {
     this.c = c;
@@ -387,7 +569,9 @@ class Device {
   // _settled: it has reported, or failed to connect, at least once since the monitor started (a cut in the
   // first seconds waits for unsettled decks on air, so it isn't logged as offline while they connect)
   set(patch) {
+    const wasOn = this.s.online;
     Object.assign(this.s, patch); if (patch.online === false) { this._tcFresh = false; this._settled = true; }
+    if ('online' in patch && !!patch.online !== !!wasOn) recReport.online(this, !!patch.online); // review 3.3
     if (this.s.online && 'recording' in patch) this.noteRec(); // not on coming back online: it reports its state just after
     if ('remainingSec' in patch) this.noteRoom();
   }
@@ -396,6 +580,7 @@ class Device {
   noteRec() {
     if (this.s.recording) { if (!this._recAt) { this._recAt = Date.now(); this._recMin = !this._sawStopped; } }
     else { this._recAt = 0; this._recMin = false; this._sawStopped = true; }
+    recReport.seen(this); // review 3.3: the record report
   }
   // the room left as a share of the most seen on these drives (a fresh or bigger drive starts it again)
   noteRoom() {
@@ -412,6 +597,7 @@ class Device {
     this._tcFresh = true;                   // read since it last came online
     this._settled = true;
     this.s.timecode = tc;
+    if (this.s.recording && !this._repTc && this._repRec) recReport.seen(this); // the record report: a start TC still missing
   }
   // timecode at a given moment, extrapolated from the last reading while rolling
   tcAt(ms) {
@@ -563,11 +749,11 @@ const codecAllowed = v => typeof v === 'string' && /^[A-Za-z0-9._-]{1,40}$/.test
 const VF_RATE = { 23976: '23.98', 2398: '23.98', 2997: '29.97', 5994: '59.94', 11988: '119.88', 4795: '47.95' };
 const vfLabel = v => { const m = /^(.*?[pi]|.*?PsF)(\d+)$/.exec(v || ''); return !v ? '' : m ? m[1] + (VF_RATE[m[2]] || m[2]) : v; };
 const NO_INPUT = 'none'; // what `input video format` says with no picture on the input
-const EXPECT = { transport: 208, slot: 202, dev: 202, devinfo: 204, extlist: 226, config: 211, user: 0 };
+const EXPECT = { transport: 208, slot: 202, dev: 202, devinfo: 204, extlist: 226, config: 211, clips: 205, user: 0 };
 class HyperDeck extends TcpDevice {
   constructor(c) { super(c); this.s.caps = ['record', 'stop', 'prefix', 'format', 'codec']; this.s.codec = ''; }
   onConnect() {
-    this.media = {}; this.extDevices = []; this.extSupported = true; this.configSupported = true; this.slotCount = 2;
+    this.media = {}; this.extDevices = []; this.extSupported = true; this.configSupported = true; this.clipsUnsupported = false; this.slotCount = 2;
     delete this.s.inputFormat; delete this.s.videoFormat; delete this.s.setup; delete this.s.deckPrefix; // read afresh (a spare deck swapped in on the same address)
     this.block = null; this.fifo = []; this.awaitToken = null; this.activeKey = null;
     this.q('device info', { kind: 'devinfo' });
@@ -598,10 +784,20 @@ class HyperDeck extends TcpDevice {
       const iv = setInterval(() => {
         if (this.fifo.includes(e)) return;
         clearInterval(iv); clearTimeout(t);
-        e.got ? resolve() : reject(new Error(this.s.online ? 'no reply' : 'offline'));
+        e.got ? resolve(e.data) : reject(new Error(this.s.online ? 'no reply' : 'offline'));
       }, 20);
       this.q(line, e);
     });
+  }
+  // review 3.3: the clips on the drive it records to, for the record report (`clips get`: 205 clips info, one
+  // line a clip). null when the deck doesn't know the command (asked once a connection after that).
+  async clipList() {
+    if (!this.s.online) throw new Error('offline');
+    if (this.clipsUnsupported) return null;
+    const r = await this.ask('clips get', 'clips', 10000);
+    const clips = REPORT.parseClips(r);
+    if (!clips) { this.clipsUnsupported = true; log(`${this.c.name}: doesn't answer "clips get", so the record report has no clip names for it`); }
+    return clips;
   }
   // user command: resolves with the 200/213/216 reply, rejects on 1xx (213: the deck restarts to apply it)
   cmd(line, timeoutMs = 5000) {
@@ -660,7 +856,7 @@ class HyperDeck extends TcpDevice {
       else e.resolve(r);
       return;
     }
-    if (e) e.got = true;
+    if (e) { e.got = true; e.data = r; }
     if (code >= 100 && code < 200) {
       if (e && e.kind === 'extlist') this.extSupported = false;
       if (e && e.kind === 'config') { this.configSupported = false; log(`${this.c.name}: doesn't answer "configuration", so its codec isn't shown`); }
@@ -2027,6 +2223,7 @@ const edl = {
     for (const x of decks) { const note = this.isoNote(x, at); if (note) { txt += `-- ISO TC\t${tod}\t${lineTc}\t${note}\r\n`; log(`EDL: ${note}`); } }
     txt += [pad(ev.n, 4), tod, lineTc, (p && p.tc) || '--:--:--:--', ev.input.padStart(4), ev.title.padEnd(24), deckTxt + ev.mark].join('\t') + '\r\n';
     this.txt.add(txt);
+    recReport.cut(ev); // review 3.3: counts only (never throws)
     if (prev) this.writeEvent(prev, abs); // the previous cut now has its out point
     this.cmxFor(ev.n);                    // the .edl (or a new part) exists from its first cut
     if (!initial) log(`EDL ${pad(ev.n, 4)}: ${SW_TYPES[ev.kind]} ${ev.input} ${ev.title} → ${deckTxt}`);
@@ -2282,6 +2479,7 @@ const tcCheck = {
   },
   note(text, at) {
     log(`TC CHECK: ${text}`);
+    recReport.tcNote(text, at);
     if (!edl.active) return;
     const t = new Date(at);
     edl.txt.add(`-- TC CHECK\t${t.toTimeString().slice(0, 8)}.${pad(t.getMilliseconds(), 3)}\t${edl.stamp(at).lineTc}\t${text}\r\n`);
@@ -2431,7 +2629,20 @@ class Sim extends Device {
       this.s.inputFormat = c.id === 'hd14' ? NO_INPUT : this.s.videoFormat;
       // HD 06 shows the setup check (review 3.2)
       this.s.setup = { videoInput: 'SDI', audioInput: 'embedded', audioChannels: '16', tcInput: c.id === 'hd06' ? 'internal' : 'external' };
-    }
+    } else this.clipList = undefined; // only a HyperDeck gives a clip list
+    this._clips = [];
+  }
+  // review 3.3: a made-up clip list, one clip per recording, as a HyperDeck's `clips get` would give
+  set(patch) {
+    const was = this.s.recording;
+    super.set(patch);
+    if (this.c.type !== 'hyperdeck' || !('recording' in patch) || !!was === !!this.s.recording) return;
+    if (this.s.recording) this._clips.push({ id: this._clips.length + 1, name: `${(this.s.deckPrefix || safeName(this.c.name)) || 'Clip'}_${pad(this._clips.length + 1, 4)}`, start: (() => { const n = new Date(); return secToTc(n.getHours() * 3600 + n.getMinutes() * 60 + n.getSeconds() + n.getMilliseconds() / 1000, NOM); })(), dur: '', at: Date.now() });
+    else { const c = this._clips[this._clips.length - 1]; if (c && !c.dur) c.dur = secToTc((Date.now() - c.at) / 1000, NOM); }
+  }
+  async clipList() {
+    await sleep(100);
+    return this._clips.map(({ at, ...c }) => Object.assign(c, { dur: c.dur || secToTc((Date.now() - at) / 1000, NOM) }));
   }
   start() {
     const isHd = this.c.type === 'hyperdeck';
@@ -2479,7 +2690,7 @@ class Sim extends Device {
         if (!jobs.length) throw new Error('no drives chosen');
         for (const j of jobs) { const p = nameProblem(String(j.name ?? ''), fsType); if (p) throw new Error(`refused: ${p}`); }
       }
-      await sleep(1500); this.rem = 3600 * 5;
+      await sleep(1500); this.rem = 3600 * 5; this._clips = [];
       if (this.c.type !== 'hyperdeck') return 'SSD formatted (demo)';
       this.set({ slots: this.s.slots.map(s => { const j = jobs.find(x => (x.device && x.device === s.device) || (x.slot && +x.slot === s.slot)); return j ? Object.assign({}, s, { name: String(j.name) }) : s; }) });
       const act = this.s.slots.find(s => s.active);
@@ -2589,6 +2800,7 @@ function makeSwitcher() {
   if (t === 'atem') return cfg.atem.host ? new AtemSwitcher(cfg) : null;
   return null;
 }
+if (!SETUP) recReport.boot(); // review 3.3: recordings still open in today's report carry on
 for (const c of cfg.devices) {
   if (!TYPES[c.type]) { log(`config: ${c.name || c.id} has an unknown type "${c.type}" and is left out`); continue; }
   devices.push(makeDevice(c));
@@ -3129,6 +3341,7 @@ const alarmLog = {
         if (was.k === k) { was.pend = null; continue; }
         if (s.level === 'warn' && was.pend !== k) { was.pend = k; continue; } // a warning seen once: wait for the next second
         this.last.set(d.c.id, { k, desc: this.desc(s) });
+        recReport.alarm(d, this.desc(s)); // review 3.3: kept with its recording in the record report
         const g = `${was.k}>${k}`;
         if (!groups.has(g)) groups.set(g, { names: [], now: this.desc(s), was: was.desc });
         groups.get(g).names.push(d.c.name);
@@ -3618,7 +3831,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (url === '/api/edl/files') {
       const shows = edlShows();
-      return json(res, 200, { folder: EDL_DIR, shows: shows.slice(0, 25), more: Math.max(0, shows.length - 25) });
+      const reps = recReport.files(); // review 3.3: the record reports, newest day first
+      return json(res, 200, { folder: EDL_DIR, shows: shows.slice(0, 25), more: Math.max(0, shows.length - 25), reports: reps.slice(0, 10), reportsMore: Math.max(0, reps.length - 10), reportFolder: REPORT_DIR });
     }
     if (url.startsWith('/edl-zip/')) { // everything for one show in one download
       const base = path.basename(url.slice(9)).replace(/\.zip$/, '');
@@ -3634,6 +3848,14 @@ const server = http.createServer(async (req, res) => {
       const p = path.join(EDL_DIR, f);
       if (!/\.(txt|edl)$/.test(f) || !fs.existsSync(p)) { res.writeHead(404); return res.end(); }
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Disposition': `attachment; filename="${f}"` });
+      return fs.createReadStream(p).pipe(res);
+    }
+    if (url.startsWith('/reports/')) { // review 3.3: a record report, written fresh first
+      const f = path.basename(url.slice(9)), p = path.join(REPORT_DIR, f);
+      if (!REPORT_RE.test(f)) { res.writeHead(404); return res.end(); }
+      try { recReport.write(); } catch {}
+      if (!fs.existsSync(p)) { res.writeHead(404); return res.end(); }
+      res.writeHead(200, { 'Content-Type': f.endsWith('.csv') ? 'text/csv; charset=utf-8' : 'application/json; charset=utf-8', 'Content-Disposition': `attachment; filename="${f}"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
       return fs.createReadStream(p).pipe(res);
     }
     if (url.startsWith('/assets/')) return asset(req, res, url.slice(8));
@@ -3662,6 +3884,7 @@ const shutdown = sig => {
   log(`Shutting down (${sig === 'SIGHUP' ? 'the window was closed' : sig === 'SIGINT' ? 'Ctrl+C' : sig || 'asked to stop'})`);
   try { edl.stop(); } catch {}
   try { edl.rescue(); } catch {}
+  try { recReport.write(true); } catch {}
   try {
     if (!flushConfig()) {
       const copy = [path.join(CFG_DIR, 'config_unsaved.json'), path.join(__dirname, 'config_unsaved.json')].find(p => { try { fs.writeFileSync(p, JSON.stringify(serialize(cfg), null, 2) + '\n'); return true; } catch { return false; } });
@@ -3687,6 +3910,7 @@ function crash(kind, e) {
   if (!DEMO) try { fs.appendFileSync(path.join(CFG_DIR, 'monitor-crash.log'), `${new Date().toString()}  ${PRODUCT} ${VERSION} (${BUILD_TEXT}), ${kind}${edl.active ? `, while logging to ${edl.name}` : ''}\n${text}\n\n`); } catch {}
   try { edl.persist(); } catch {}
   try { edl.rescue(); } catch {}
+  try { recReport.write(true); } catch {}
   try { capture.flushSync(); } catch {}
   try { flushConfig(); } catch {}
   try {

@@ -729,6 +729,22 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 >
 > **6.3 (skipped for now, at the user's request): test runs on GitHub.**
 >
+> **3.3 (done): the record report.** `reports/<show>_<yyyy-mm-dd>.csv` and `.json` next to the config, listed
+> on the Control page under the EDL files. A row per recording (Record to Stop as the monitor saw it): device,
+> drive ID, drive and load, clip name, start and stop by clock and timecode, time recorded, the HyperDeck's
+> clips made in that recording (`clips get` a moment after Stop, against the list from before Record: count,
+> names, first start TC, last end TC, total), the room left at Stop, the alarm and warning changes while it
+> recorded (2.2), and from the EDL the cuts with no usable ISO, the cuts counted on, and the timecode check's
+> lines (item 6). A deck on air while stopped gets a *not recording (on air)* row. The .json also has every
+> clip on each drive. Written a second after each Record and Stop, at shutdown and in a crash; the day's file
+> is read back and merged, and a recording still open carries on in its row after a restart. Nothing runs in
+> the cut path but counting. The mock HyperDecks now answer `clips get`. Tested against the mocks (a new
+> suite, 29 checks: rows, clips told apart on a drive with 150 others, a deck with no clip list, off the
+> network and back stopped with the alarm, on air while stopped, a restart while recording, the downloads),
+> in `npm test` (unit tests and the end-to-end run) and in demo mode.
+> Still to check on the real kit (in `REAL_KIT_CHECKS.md`): `clips get` on the decks in use, with a drive
+> holding more than 100 clips.
+>
 > **8.1 (done): the product is TLA Record Monitor.** The name is one constant, `PRODUCT`, used for the
 > server window's title, the shortcut names and descriptions, each .txt header (`Logged by TLA Record Monitor
 > 3.4 …`), the start-up line and `monitor-crash.log`. The package is `tla-record-monitor` (the release zip

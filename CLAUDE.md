@@ -81,6 +81,8 @@ and answers `configuration`; it takes `configuration: file format: …` for the 
 codecs (`150 invalid state` while recording, `151 invalid codec` for H.265, DNxHR or anything else).
 `MOCKCODEC QuickTimeProResLT` to its port changes it as the front panel would (the codec check), and
 `MOCKRESET 3000` makes a codec change answer `213 deck rebooting` and drop off for 3 s (`MOCKRESET 0`).
+`clips get` lists the clips on its USB drive (one per Record, named from the record prefix; a format empties
+it); `MOCKCLIPS 150` adds 150 clips, `MOCKCLIPS off` makes it answer `100 syntax error` (`MOCKCLIPS on`).
 Each mock HyperDeck reports `video format: 1080i5994`, and on current firmware (not 19902)
 `input video format`; `MOCKINPUT none` unplugs its input, `MOCKINPUT 1080p25` feeds another format.
 Its `configuration` also gives video input, audio input, audio input channels, timecode input and the record
@@ -111,6 +113,7 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   `timecode.js` (`tcToFrames`, `framesToTc`, `framesToTcLong`, `dayFrames`, `secToTc`; the frame rate is set
   with `setNom()` from `applyEdlSettings()`), `names.js` (`safeName`, `clipName`, `NAME_MAX`, `FS_LIMIT`, the
   drive templates `fillDrive` / `tplPattern` / `loadOf(name, drives)`, `nameProblem`, `validHost`) and
+  `report.js` (the record report's pure parts: `parseClips`, `newClips`, `clipSummary`, `mergeDay`, `reportCsv`) and
   `settings.js` (`DEFAULTS`, `DECK_SETUP`, `DEVICE_TYPES`, the switcher tables, `normalize`, `serialize`,
   `validate`, the labels `TOP` / `FIELD` / `showVal`, and `flatSettings` / `mergeSettings`). `server.js`
   requires them at the top under the same names (`loadOf(name)` there passes `cfg.drives`).
@@ -154,6 +157,18 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     showName overrides `config.json` until the first save folds them in (`pendingFold`).
     `applyGlobals()` / `applyEdlSettings()` turn `cfg` into the live timing and EDL values.
   - timecode math (`lib/timecode.js`: `tcToFrames` / `framesToTc`, NDF and DF; `isDf()` and `todTc()` stay here)
+  - `recReport` (review 3.3, just before `Device`): the record report, `reports/<show>_<yyyy-mm-dd>.csv` and
+    `.json` next to the config (`reports-demo` in demo mode). A row ("take") per recording: `seen()` from
+    `noteRec()` (and from `noteTc()` for a start TC still missing) acts only on a change of recording
+    (`_repRec`); `started()` keeps the drive's clip list from before (`lists`, `before`), `stopped()` reads
+    the HyperDeck's clip list 1.5 s later (`readClips()` → `HyperDeck.clipList()`, `clips get`, `205`;
+    `clipsUnsupported` after a 1xx; `Sim` makes one up). `online()`, `alarm()` (from `alarmLog`, only once
+    there's been a warning or alarm), `cut()` (from `edl.onPicture()`: counts only, in try/catch; a deck on
+    air while not recording gets an `idle` row) and `tcNote()` (from `tcCheck.note()`) add to the open take.
+    `write()` (a 1 s timer, at shutdown and in a crash with `final`) merges with the day's file (`mergeDay`)
+    and writes both whole (tmp + rename); `boot()` reads back the open takes and the clip lists of today's
+    and yesterday's files, so a restart carries on in the same row. Served at `/reports/<file>` (written
+    fresh first) and listed in `/api/edl/files` (`reports`) for the Control page.
   - `Device` base class: state, alarm levels (`snapshot()`), time recorded and room left (review 3.4: `set()`
     calls `noteRec()` (`_recAt`, `_recMin` when it was already recording when first seen; a reconnect
     doesn't reset it) and `noteRoom()` (`_roomMax`); snapshot `recFor`, `recForMin`, `untilText`
@@ -380,7 +395,7 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   v2.4 still shows them after a rollback.
 - Written next to the config at run time, all git-ignored: `config.backup.json`,
   `config.outside-edit.json`, `config_unsaved.json`, `profiles/`, `edl-demo/`, `monitor-crash.log`,
-  `logs/`.
+  `logs/`, `reports/` and `reports-demo/` (review 3.3).
 - `tools/`: mock devices and their configs (`mock-config.json` 3 decks, `mock-config-16.json` 16
   decks, `mock-config-tsl.json` and `mock-config-atem.json` the 3 decks on the mock TSL switcher
   and mock ATEM; mock output goes to `tools/mock-edl/`),
@@ -410,7 +425,7 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
 - After any change: `node --check server.js`, `npm test` (review 6.1: about three minutes; it needs the mock
   ports free, so not while `tools/mock-devices.js` runs), run demo mode, run against the mocks, and look at the
   pages. Use a headless browser for screenshots if one is installed; otherwise ask the user to look.
-- Demo mode writes nothing but EDL logs: no `config.json`, `runtime-state.json` or profiles, and its
+- Demo mode writes nothing but EDL logs and record reports (`reports-demo`): no `config.json`, `runtime-state.json` or profiles, and its
   logs go to `edl-demo` next to the config. Still run it with a config file in another folder (a copy
   of `config.example.json` in a temp folder) so the real one isn't even read.
 - `config.json` is written only through `writeConfig()`. Settings changes go through
@@ -463,6 +478,8 @@ hardware. Treat these as open questions, and use `--debug` captures from the rea
   what a deck does when its input goes while recording.
 - Deck setup (review 3.2): the `configuration` field names and values a real deck reports (video input,
   audio input, audio input channels, timecode input, record prefix).
+- Record report (review 3.3): `clips get` on the decks in use (the reply's layout, names with spaces, which
+  drive it lists, how long it takes with 100+ clips), and whether a deck lists the clip it's recording.
 
 Confirmed on the real kit: the HyperDecks connect and report status; the TASCAM originally
 disconnected repeatedly (fixed in v2.1 by the login sequence above, but not yet re-confirmed).

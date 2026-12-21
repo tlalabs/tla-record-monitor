@@ -60,6 +60,13 @@ Covers v3 items 1–6 and 8 (`NEXT_VERSION.md`) and the checks still open from v
       pages look right with the show PC off the internet (the font is in the zip). Back to **Standard**
       if you prefer it. To use the real logo, copy it into `public\assets\themes` as `wpt-logo.png`
       (or `.svg`).
+- [ ] Record report (review 3.3), blank media: record about a minute on two HyperDecks and the TASCAM,
+      Stop, then on the Control page open **Record reports → Report .csv** for today. One row each; each
+      HyperDeck row has its clip (name, timecode, length about a minute) and the right drive and load.
+      Record and stop again: the new rows list only the new clip. Note how long the deck took to answer
+      (the server window says `record report: HD 01: 1 clip in this recording`): ________
+- [ ] The same on a deck whose drive already holds more than 100 clips (a used drive): its new row lists
+      only the new clip, and the .json lists them all.
 - [ ] The log file (review 2.2): next to `config.json` there's a `logs` folder with
       `monitor_<today>.log`. Open it in Notepad: the first line is the start line, with the version.
 - [ ] From another screen on the show network, open the Control page and press **Bypass** on a deck,

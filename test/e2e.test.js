@@ -106,6 +106,18 @@ test('end to end against the mock devices', { timeout: 300000 }, async t => {
     await until('nothing recording', async () => (await state()).devices.every(d => !d.recording), 8000);
   });
 
+  await t.test('the record report: a row a device, the HyperDecks\' clips listed (review 3.3)', async () => {
+    const rep = await until('the record report written, with the clip lists', async () => {
+      try {
+        const f = fs.readdirSync(path.join(dir, 'reports')).find(n => n.endsWith('.json'));
+        const j = f && JSON.parse(fs.readFileSync(path.join(dir, 'reports', f), 'utf8'));
+        return j && j.takes.length >= 3 && j.takes.every(x => x.stopAt) && j.takes.filter(x => x.type === 'hyperdeck').every(x => x.clips) ? j : null;
+      } catch { return null; }
+    }, 10000);
+    for (const x of rep.takes.filter(x => x.type === 'hyperdeck')) assert.ok(x.clips.length >= 1 && x.volume && x.startTc && x.endTc, JSON.stringify(x).slice(0, 300));
+    assert.ok(fs.readdirSync(path.join(dir, 'reports')).some(n => n.endsWith('.csv')));
+  });
+
   await t.test('format through the load check: a warning must be acknowledged', async () => {
     const s = await state(), act = dev(s, 'hd01').slots.find(x => x.active);
     const where = act.device ? { device: act.device } : { slot: act.slot };

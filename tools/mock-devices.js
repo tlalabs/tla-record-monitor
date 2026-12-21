@@ -36,6 +36,10 @@
 // Setup: `configuration` also says audio input embedded, video input SDI, audio input channels 16,
 // timecode input external and the record prefix last set. MOCKCONF timecode input: internal (any of
 // those fields) changes one as if from the front panel.
+// Clips (the record report): `clips get` lists the clips on its USB drive, one per Record, as
+// "<id>: <name> <start TC> <duration>" (the name is the record prefix, or HyperDeck, and a number). A format
+// gives the new drive an empty list. MOCKCLIPS 150 adds 150 ten-second clips to the drive (a full drive);
+// MOCKCLIPS off makes it answer `clips get` with 100 syntax error (MOCKCLIPS on: back).
 //
 // Fast cutting, for testing long EDLs: type  fast 3000  and Enter in this window, and the mock
 // vMix cuts 3,000 times, one every 80 ms (fast 3000 50 for every 50 ms), then holds still until
@@ -98,6 +102,9 @@ function hyperdeck(port, modern) {
   const sd = { 1: port === 19903 ? `DCK${num}_LOAD1` : null, 2: null }; // a mounted SD card has a name; null = empty slot
   const frames = () => status === 'record' ? tcBase + Math.floor((Date.now() - recSince) * 0.02997) : tcBase;
   const usbDev = 'usb-SanDisk_Extreme_1';
+  const clipsOn = {}; let clipsOk = true; // the clips on each drive, by volume name (the record report)
+  const clips = () => clipsOn[usbName] || (clipsOn[usbName] = []);
+  const clipDur = c => c.dur != null ? c.dur : Math.max(0, frames() - c.startF);
   tcSync.push(f => { tcBase = f; recSince = Date.now(); });
   const socks = new Set(); let downUntil = 0;
   const drop = ms => { downUntil = ms ? Date.now() + ms : Infinity; for (const x of socks) x.destroy(); log(tag, `off the network${ms ? ` for ${ms / 1000} s` : ''} (still ${status === 'record' ? 'recording' : status})`); };
@@ -125,8 +132,20 @@ function hyperdeck(port, modern) {
           if (modern) s.write(`226 external drive info:\r\ndevice: ${usbDev}\r\n\r\n`); else s.write('100 syntax error\r\n');
         } else if ((m = l.match(/^slot info: device: (\S+)/))) {
           s.write(`202 slot info:\r\nslot id: 3\r\nslot name: external\r\ndevice name: ${m[1]}\r\nstatus: mounted\r\nvolume name: ${usbName}\r\nrecording time: 12000\r\n\r\n`);
-        } else if (l === 'record') { if (status !== 'record') { tcBase = frames(); recSince = Date.now(); status = 'record'; } s.write('200 ok\r\n'); log(tag, 'record'); }
-        else if (l === 'stop') { tcBase = frames(); status = 'stopped'; s.write('200 ok\r\n'); log(tag, 'stop'); }
+        } else if (l === 'record') {
+          if (status !== 'record') { tcBase = frames(); recSince = Date.now(); status = 'record'; const n = clips().length + 1; clips().push({ name: `${conf['record prefix'] || 'HyperDeck'}_${String(n).padStart(4, '0')}`, startF: tcBase, dur: null }); }
+          s.write('200 ok\r\n'); log(tag, 'record');
+        }
+        else if (l === 'stop') { if (status === 'record') { const c = clips()[clips().length - 1]; if (c && c.dur == null) c.dur = frames() - c.startF; } tcBase = frames(); status = 'stopped'; s.write('200 ok\r\n'); log(tag, 'stop'); }
+        else if (l === 'clips get') {
+          if (!clipsOk) { s.write('100 syntax error\r\n'); continue; }
+          s.write(`205 clips info:\r\nclip count: ${clips().length}\r\n${clips().map((c, i) => `${i + 1}: ${c.name} ${tcString(c.startF)} ${tcString(clipDur(c))}\r\n`).join('')}\r\n`);
+        }
+        else if ((m = l.match(/^MOCKCLIPS (\d+|on|off)$/))) {
+          if (m[1] === 'off' || m[1] === 'on') clipsOk = m[1] === 'on';
+          else for (let k = 0; k < +m[1]; k++) { const n = clips().length + 1; clips().push({ name: `FILL_${String(n).padStart(4, '0')}`, startF: n * 300, dur: 300 }); }
+          s.write('200 ok\r\n'); log(tag, `clips: ${m[1]}`);
+        }
         else if (l.startsWith('configuration: record prefix:')) { conf['record prefix'] = l.slice('configuration: record prefix:'.length).trim(); s.write('200 ok\r\n'); log(tag, l); }
         else if (l === 'configuration') s.write(`211 configuration:\r\naudio input: ${conf['audio input']}\r\nvideo input: ${conf['video input']}\r\nfile format: ${codec}\r\naudio input channels: ${conf['audio input channels']}\r\ntimecode input: ${conf['timecode input']}\r\nrecord prefix: ${conf['record prefix']}\r\n\r\n`);
         else if ((m = l.match(/^configuration: file format: (\S+)$/))) { // like a Studio HD Plus
@@ -148,7 +167,7 @@ function hyperdeck(port, modern) {
           const f = s.fmt;
           if (f && m[1] === `TOK${f.slot || 'USB'}`) setTimeout(() => {
             const name = cutTo ? f.name.slice(0, cutTo) : f.name;
-            if (!f.slot || f.slot === 3) usbName = name; else sd[f.slot] = name;
+            if (!f.slot || f.slot === 3) { usbName = name; clipsOn[name] = []; } else sd[f.slot] = name;
             s.fmt = null; s.write('200 ok\r\n'); log(tag, 'format done', f.slot ? `slot ${f.slot}` : 'USB', name);
           }, 2500);
           else s.write('161 invalid token\r\n');

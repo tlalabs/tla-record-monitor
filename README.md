@@ -16,7 +16,7 @@ Needs Node.js 18.15 or newer, and nothing else. The one exception is the ATEM: i
 (`atem-connection`) comes ready in the release zip's `node_modules` folder, so the show PC needs no
 internet. Keep that folder next to `server.js`. Without it, everything but the ATEM still works.
 
-This is version **3.4**. The number is next to the title on every page, in the server window's title
+This is version **3.5**. The number is next to the title on every page, in the server window's title
 bar and first line, at the top of each EDL .txt, and in Settings → Advanced (with the Node.js and
 ATEM library versions). Every release has its own number. Each also has a **build** (the code it was
 made from, and its date: `build a6dbe33 2026-12-20`), shown in the server window's first line, at the
@@ -366,6 +366,48 @@ The report is written about a second after each Record and Stop, and when the mo
 the monitor is restarted mid-show, a deck still recording carries on in the same row. The TASCAM and
 REAPER rows have no clip list (they don't give one over the network). In demo mode the reports go to
 `reports-demo` instead.
+
+## Alarms away from the screen: /api/health and the alarm webhook
+
+The monitor page shows an alarm as a colour and a beep, which only helps if someone is looking at it.
+Two ways to get the state somewhere else:
+
+**`/api/health`**: open `http://<monitor PC>:3000/api/health` and you get a short summary that will keep
+the same layout from version to version:
+
+```
+{ "product": "TLA Record Monitor", "version": "3.5", "show": "FINAL_TABLE", "status": "alarm",
+  "armed": true, "total": 17, "active": 16, "bypassed": 1, "recording": 16, "offline": 1,
+  "alarms": ["HD 03 OFFLINE"], "warns": [], "edl": { "active": true, "cuts": 412, "name": "…" },
+  "leastRemainingSec": 5400, "leastRemaining": { "name": "HD 07", "sec": 5400, "until": "23:40" },
+  "webhook": "ok", … }
+```
+
+`status` is `ok`, `warn` or `alarm`. Companion's generic HTTP module can poll it and light a Stream Deck
+button. For an uptime checker that only looks at the answer code, add `?fail=alarm` (answers 503 while
+anything is in alarm) or `?fail=warn` (503 on a warning too). It needs no PIN and changes nothing.
+
+**The alarm webhook** (Settings → Alarms): a web address the monitor sends a message to when a device goes
+into alarm, and again when it comes out. Point it at a tally light or a small helper on the show network, or
+at a chat channel's incoming webhook (Slack's takes the `text`). Each message is JSON:
+
+```
+{ "event": "alarm", "text": "[FINAL_TABLE] ALARM HD 03 OFFLINE", "started": [{ "name": "HD 03", "issues": ["OFFLINE"] }],
+  "cleared": [], "alarms": ["HD 03 OFFLINE"], "show": "FINAL_TABLE", "at": "2026-12-20T21:14:03.120Z", "health": { … } }
+```
+
+`event` is `alarm` (something went into alarm or came out while others are still in alarm) or `clear` (no
+alarms left). **Send a test** next to the address sends one now (`event: "test"`), whether saved or not.
+
+- Nothing waits for it: if the address doesn't answer within 5 seconds the monitor gives up, tries twice
+  more 5 seconds apart, and carries on. A failure goes in the server window once a minute at most, and
+  `/api/health` says `"webhook": "failing"`.
+- The address may hold a key (a Slack one does). Treat it like the device passwords: it's shown on the
+  Settings page (behind the PIN), but never in the server window, the logs, the monitor page, a settings
+  change line (only its host), a saved profile or an export. Loading a profile keeps the address you have.
+- It isn't sent in demo mode, so a copied config can't post made-up alarms to the real channel. Send a test
+  still works there.
+- Warnings (amber) don't send anything: only alarms (red, flashing).
 
 ## Edit decision list
 

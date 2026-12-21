@@ -1,6 +1,6 @@
 # TLA Record Monitor (WPT Record Monitor until 3.4) — changes for v3
 
-Written for version 2.4. Now 3.4: items 1–6 and 8 are done in code (7 is the review fixes, one at a time; 3.4 adds review 6.1, 6.2 (first part), 6.4, 8.1 and 8.2: the product is now TLA Record Monitor, and WPT is a theme), and every check still to do on the
+Written for version 2.4. Now 3.5: items 1–6 and 8 are done in code (7 is the review fixes, one at a time; 3.4 added review 6.1, 6.2 (first part), 6.4, 8.1 and 8.2: the product is now TLA Record Monitor, and WPT is a theme; 3.5 adds 3.3, the record report, and 3.5, /api/health and the alarm webhook), and every check still to do on the
 real kit is in `REAL_KIT_CHECKS.md`. Items are in priority order. Each has the problem, the change, and
 how to check it's done.
 
@@ -728,6 +728,19 @@ until HD 02 is put back on HD 01's timecode); the pages in a browser; `check-edl
 > the folder, POST), and every page suite in Chromium.
 >
 > **6.3 (skipped for now, at the user's request): test runs on GitHub.**
+>
+> **3.5 (done): alarms that reach someone not looking at the page.** `GET /api/health`: a small summary that
+> keeps its shape (status ok / warn / alarm, armed, counts, the alarms and warnings, the EDL, the least room
+> left, the webhook's state), for Companion, a Stream Deck button or an uptime checker; `?fail=alarm` or
+> `?fail=warn` answer 503 for checkers that read only the code. No PIN, read-only. Settings → Alarms → **Alarm
+> webhook**: one POST (JSON, with a `text` line for a chat channel) when a device goes into alarm and one when
+> it comes out; **Send a test**. On its own timer, 5 s to answer, tried three times unless a newer one is
+> waiting, failures logged once a minute, never sent in demo mode. Part 7 says the monitor should never hold a
+> token, and a Slack address is one: it's kept only in `config.json` (like the device passwords), hidden on the
+> Settings page until Show, never logged or put on the monitor page (only its host), and left out of profiles
+> and exports. Pointing it at a helper on the show network keeps the key off the monitor altogether. Tested
+> against a receiver on this PC (a new suite, 37 checks: the shape, alarm and clear, two at once, a failing and
+> a silent address, Send a test, the key never shown). On the real kit: in `REAL_KIT_CHECKS.md`.
 >
 > **3.3 (done): the record report.** `reports/<show>_<yyyy-mm-dd>.csv` and `.json` next to the config, listed
 > on the Control page under the EDL files. A row per recording (Record to Stop as the monitor saw it): device,

@@ -103,3 +103,21 @@ test('merge: a device removed on the page, and a reorder', () => {
   assert.deepStrictEqual(conflicts, []);
   assert.deepStrictEqual(merged.devices.map(d => d.id), next.devices.map(d => d.id));
 });
+
+test('the alarm webhook (review 3.5): checked, and only its start ever shown', () => {
+  const c = S.normalize(mock());
+  assert.strictEqual(c.alarmWebhook, '');
+  assert.deepStrictEqual(paths(S.validate(c)), []);
+  for (const bad of ['hooks.example.com/x', 'ftp://example.com/x', 'http://', 'http://a b/', 'https://x/' + 'a'.repeat(500)])
+    assert.ok(paths(S.validate(Object.assign(S.normalize(mock()), { alarmWebhook: bad }))).includes('alarmWebhook'), bad);
+  const url = 'https://hooks.example.com/services/T000/B000/SECRETKEY';
+  assert.deepStrictEqual(paths(S.validate(Object.assign(S.normalize(mock()), { alarmWebhook: url }))), []);
+  assert.strictEqual(S.showVal(url, 'alarmWebhook'), 'https://hooks.example.com/…');
+  assert.strictEqual(S.showVal('', 'alarmWebhook'), '(none)');
+  // a conflict with another screen shows the start only too
+  const cur = S.normalize(mock()), base = S.normalize(mock()), next = S.normalize(mock());
+  cur.alarmWebhook = url; next.alarmWebhook = url + '2';
+  const { conflicts } = S.mergeSettings(cur, base, next);
+  assert.strictEqual(conflicts.length, 1);
+  assert.ok(!JSON.stringify(conflicts).includes('SECRETKEY'));
+});

@@ -18,6 +18,7 @@ const net = require('net');
 const dgram = require('dgram');
 const os = require('os');
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
@@ -30,11 +31,11 @@ const NAMES = require('./lib/names');
 const { safeName, NAME_MAX, clipName, FS_LIMIT, FS_KEY, ymd, fillDrive, tplPattern, nameProblem, validHost } = NAMES;
 const loadOf = name => NAMES.loadOf(name, cfg.drives); // the load a volume name shows, from this show's templates
 const { DEFAULTS, DECK_SETUP, DEVICE_TYPES, SW_TYPES, SRC_FIELD, SRC_WORD, SRC_RANGE, TSL_COLORS, FPS_LIST, SAMPLE_RATES, TC_RE,
-  normalize, serialize, clientView, validate, FIELD, TOP, getPath, showVal, mergeSettings } = require('./lib/settings');
+  normalize, serialize, clientView, validate, FIELD, TOP, getPath, showVal, mergeSettings, hookOk, hookShow } = require('./lib/settings');
 
 // the version: shown on every page, in the server window and in each EDL log (package.json says the same).
 // Every release zip gets a new one (review 1.7): never two builds with the same number.
-const VERSION = '3.4.0';
+const VERSION = '3.5.0';
 const V_SHORT = VERSION.replace(/\.0$/, ''); // 3.4
 // the product's name (review 8.1): in the server window, the shortcuts, each .txt header, the start-up line and
 // monitor-crash.log. A theme (Settings → Theme, review 8.2) changes the look of the pages, never this.
@@ -3234,13 +3235,15 @@ function listProfiles() {
     return { name: f.replace(/\.json$/i, ''), mtime, devices: n };
   }).sort((a, b) => a.name.localeCompare(b.name));
 }
-const profileText = c => { const o = serialize(c); delete o.pin; return JSON.stringify(o, null, 2) + '\n'; };
+// a profile or export holds neither the PIN nor the alarm webhook's address (it can hold a key: review 3.5)
+const profileText = c => { const o = serialize(c); delete o.pin; delete o.alarmWebhook; return JSON.stringify(o, null, 2) + '\n'; };
 // a profile or an imported file goes into the Settings page to be checked; nothing changes until Save
 function settingsFromText(text) {
   let raw;
   try { raw = JSON.parse(text); } catch (e) { return [400, { error: `That isn't a settings file: ${e.message}` }]; }
   if (!isObj(raw) || !Array.isArray(raw.devices)) return [400, { error: "That isn't a settings file: it has no device list" }];
   const c = normalize(raw); delete c.pin;
+  c.alarmWebhook = cfg.alarmWebhook || ''; // not in profiles: loading one keeps the address set now
   // give a device with a missing or repeated ID a new one (IDs can't be edited on the page)
   const used = new Set(), fixed = [];
   for (const d of c.devices) {
@@ -3423,6 +3426,119 @@ const snapshot = () => {
     ready: readyCheck(list),
   };
 };
+
+// ---------- review 3.5: /api/health and the alarm webhook ----------
+// /api/health: a small summary that stays the same shape from version to version, for Companion, a Stream Deck
+// button or an uptime checker (/api/state is the pages' own and changes whenever they do). ?fail=alarm answers
+// 503 while anything is in alarm, ?fail=warn while anything is in alarm or warning (for checkers that only look
+// at the status code).
+function health() {
+  const list = devices.map(d => d.snapshot()), active = list.filter(d => d.level !== 'bypass');
+  const line = d => `${d.name} ${d.lead || d.issues[0] || ''}`.trim();
+  const alarms = list.filter(d => d.level === 'alarm'), warns = list.filter(d => d.level === 'warn'), lr = leastRoom(list);
+  return {
+    product: PRODUCT, version: V_SHORT, title: cfg.title || '', show: cfg.showName || '', demo: DEMO, at: new Date().toISOString(),
+    status: alarms.length ? 'alarm' : warns.length ? 'warn' : 'ok',
+    armed: !!runtime.armed, total: list.length, active: active.length, bypassed: list.length - active.length,
+    recording: active.filter(d => d.recording && d.online).length, offline: active.filter(d => !d.online).length,
+    alarms: alarms.map(line), warns: warns.map(line),
+    edl: { active: !!edl.active, cuts: edl.active ? edl.total() : 0, name: edl.active ? edl.name || '' : '' },
+    leastRemainingSec: lr ? lr.sec : null, leastRemaining: lr ? { name: lr.name, sec: lr.sec, until: lr.until } : null,
+    webhook: alarmHook.state(),
+  };
+}
+
+// The alarm webhook (Settings → Alarms): one POST when a device goes into alarm and one when it comes out,
+// to an address the user sets (a helper on this PC, a tally light, a chat channel's incoming webhook). It runs
+// on its own timer, so no device or EDL code waits for it; each post has 5 s to be answered, posts go one at a
+// time in order, and a failed one is tried twice more, 5 s apart, unless a newer one is waiting (each post
+// carries every alarm at that moment, so the newest says it all). Failures are logged once a minute. Not sent
+// in demo mode (a copied config would post made-up alarms to the real channel): Send a test still works.
+// The address can hold a token (a Slack one does): it's never logged, shown on the monitor page, put in a
+// profile or an export, or shown in a settings change; only its host is.
+const hookHost = u => { try { return new URL(u).host; } catch { return '(not an address)'; } };
+const alarmHook = {
+  last: new Map(), startAt: Date.now(), queue: [], busy: false, status: null, failLogAt: 0, failing: false, demoNoted: false,
+  state() { return !cfg.alarmWebhook ? 'off' : DEMO ? 'demo' : !this.status ? 'waiting' : this.status.ok ? 'ok' : 'failing'; },
+  run() {
+    if (Date.now() - this.startAt < 10000) return; // as the status log: devices settle after start
+    const now = new Map();
+    for (const d of devices) {
+      try { const s = d.snapshot(); if (s.level === 'alarm') now.set(d.c.id, { name: d.c.name, issues: s.issues.slice(), text: `${d.c.name} ${s.lead || s.issues[0] || ''}`.trim() }); } catch {}
+    }
+    const started = [...now].filter(([id]) => !this.last.has(id)).map(([, a]) => a);
+    const cleared = [...this.last].filter(([id]) => !now.has(id)).map(([, a]) => a);
+    this.last = now;
+    if (started.length || cleared.length) this.send(now.size ? 'alarm' : 'clear', started, cleared, [...now.values()]);
+  },
+  body(event, started, cleared, alarms) {
+    const who = cfg.showName || cfg.title || PRODUCT, parts = [];
+    if (event === 'test') parts.push(`Test from ${PRODUCT}: the alarm webhook works`);
+    if (started.length) parts.push(`ALARM ${started.map(a => a.text).join(', ')}`);
+    if (cleared.length) parts.push(`${cleared.map(a => a.name).join(', ')} out of alarm`);
+    const rest = alarms.filter(a => !started.includes(a));
+    if (event === 'clear') parts.push('no alarms now');
+    else if (rest.length && event !== 'test') parts.push(`still in alarm: ${rest.map(a => a.text).join(', ')}`);
+    return {
+      event, text: `[${who}] ${parts.join('. ')}`, product: PRODUCT, version: V_SHORT, title: cfg.title || '', show: cfg.showName || '',
+      at: new Date().toISOString(), started: started.map(a => ({ name: a.name, issues: a.issues })), cleared: cleared.map(a => a.name),
+      alarms: alarms.map(a => a.text), health: health(),
+    };
+  },
+  send(event, started, cleared, alarms) {
+    if (!cfg.alarmWebhook) return;
+    if (DEMO) { if (!this.demoNoted) { this.demoNoted = true; log('alarm webhook: not sent in demo mode (Send a test in Settings still sends one)'); } return; }
+    this.queue.push({ body: this.body(event, started, cleared, alarms), tries: 0 });
+    if (this.queue.length > 20) this.queue.splice(0, this.queue.length - 20); // the newest say it all
+    this.pump();
+  },
+  async pump() {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      while (this.queue.length && cfg.alarmWebhook) {
+        const job = this.queue.shift(), url = cfg.alarmWebhook, r = await postHook(url, job.body);
+        job.tries++;
+        const bd = job.body, what = `${bd.event.toUpperCase()}${bd.started.length ? ' (' + bd.started.map(a => a.name).join(', ') + ')' : ''}${bd.event === 'alarm' && bd.cleared.length ? ` (${bd.cleared.join(', ')} out of alarm)` : ''}`;
+        this.status = { at: Date.now(), ok: r.ok, text: r.text, event: job.body.event };
+        if (r.ok) {
+          log(`alarm webhook: sent ${what} to ${hookHost(url)} (${r.text})${this.failing ? ': working again' : ''}`);
+          this.failing = false; continue;
+        }
+        if (!this.failing || Date.now() - this.failLogAt > 60000) {
+          log(`alarm webhook: couldn't send ${what} to ${hookHost(url)}: ${r.text}${job.tries < 3 && !this.queue.length ? ' (trying again in 5 s)' : ''}. Further failures are logged once a minute.`);
+          this.failLogAt = Date.now();
+        }
+        this.failing = true;
+        if (job.tries < 3 && !this.queue.length) {
+          this.queue.push(job); await new Promise(res => setTimeout(res, 5000));
+          if (this.queue.length > 1 && this.queue[0] === job) this.queue.shift(); // a newer one came meanwhile: it says it all
+        }
+      }
+    } catch (e) { log(`alarm webhook: ${e.message}`); } finally { this.busy = false; }
+  },
+};
+// one POST of JSON, answered within 5 s; never throws. { ok, text }
+function postHook(url, body, ms = 5000) {
+  return new Promise(resolve => {
+    let u, done = false;
+    const end = r => { if (!done) { done = true; resolve(r); } };
+    try { u = new URL(url); } catch { return end({ ok: false, text: "that isn't a web address" }); }
+    if (!/^https?:$/.test(u.protocol)) return end({ ok: false, text: 'the address must start http:// or https://' });
+    const data = Buffer.from(JSON.stringify(body));
+    try {
+      const req = (u.protocol === 'https:' ? https : http).request(u, { method: 'POST', timeout: ms,
+        headers: { 'Content-Type': 'application/json', 'Content-Length': data.length, 'User-Agent': `${PRODUCT.replace(/ /g, '-')}/${V_SHORT}` } }, r => {
+        r.resume();
+        end(r.statusCode >= 200 && r.statusCode < 300 ? { ok: true, text: `answered ${r.statusCode}` } : { ok: false, text: `answered ${r.statusCode}${r.statusMessage ? ' ' + r.statusMessage : ''}` });
+      });
+      req.on('timeout', () => { end({ ok: false, text: `no answer in ${ms / 1000} s` }); req.destroy(); });
+      req.on('error', e => end({ ok: false, text: e.code === 'ECONNREFUSED' ? 'nothing is listening there (connection refused)' : e.code === 'ENOTFOUND' ? `no such host (${u.hostname})` : e.message }));
+      req.end(data);
+    } catch (e) { end({ ok: false, text: e.message }); }
+  });
+}
+setInterval(() => { try { alarmHook.run(); } catch (e) { log(`alarm webhook: ${e.message}`); } }, 1000);
 
 // ---------- HTTP + server-sent events ----------
 const clients = new Set();
@@ -3642,6 +3758,7 @@ function settingsInfo() {
     profiles: listProfiles(), profilesDir: PROFILES, types: DEVICE_TYPES, fpsList: FPS_LIST, sampleRates: SAMPLE_RATES, codecs: CODECS, setupFields: DECK_SETUP.map(([k, , tag, label, opts]) => ({ k, tag, label, opts })),
     switchers: { types: SW_TYPES, field: SRC_FIELD, word: SRC_WORD, range: SRC_RANGE },
     versions: versions(), themes: listThemes(), themeMissing: !!cfg.theme && !theme(),
+    webhook: { state: alarmHook.state(), last: alarmHook.status && { when: clockAt(alarmHook.status.at), ok: alarmHook.status.ok, text: alarmHook.status.text, event: alarmHook.status.event } },
   };
 }
 // what's running, for Settings → Advanced: this monitor, Node.js, and the ATEM library (read from its
@@ -3667,6 +3784,13 @@ async function settingsRoute(req, res, url, q, b) {
   if (url === '/api/settings/test' && post) {
     const r = await testTarget(b), c = b.vmix || b.tsl || b.atem || b.device || {};
     log(`TEST (from ${who(req)}) ${c.name || (b.vmix ? 'vMix' : b.tsl ? 'TSL' : b.atem ? 'ATEM' : c.type)} ${b.tsl ? 'port ' + c.port : c.host + (c.port ? ':' + c.port : '')}: ${r.ok === true ? 'OK' : r.ok ? 'CHECK' : 'FAILED'}: ${r.text}`);
+    return [200, r];
+  }
+  if (url === '/api/settings/webhook-test' && post) { // review 3.5: Send a test, to the address on the page (saved or not)
+    const u = String(b.url || '').trim();
+    const r = !u ? { ok: false, text: 'Type the address first' } : !hookOk(u) ? { ok: false, text: 'the address must start http:// or https://' }
+      : await postHook(u, alarmHook.body('test', [], [], []));
+    log(`TEST (from ${who(req)}) alarm webhook ${hookShow(u)}: ${r.ok ? 'OK' : 'FAILED'}: ${r.text}`);
     return [200, r];
   }
   if (url === '/api/settings/import' && post) return settingsFromText(String(b.text || ''));
@@ -3726,6 +3850,10 @@ const server = http.createServer(async (req, res) => {
       clients.add(res); req.on('close', () => clients.delete(res)); return;
     }
     if (url === '/api/state') return json(res, 200, snapshot());
+    if (url === '/api/health') { // review 3.5: ?fail=alarm / ?fail=warn answer 503 then, for checkers that only read the code
+      const h = health(), f = u.searchParams.get('fail');
+      return json(res, (f === 'alarm' && h.status === 'alarm') || (f === 'warn' && h.status !== 'ok') ? 503 : 200, h);
+    }
     if (url === '/api/log') { // the recent actions and alarm changes (review 2.2): ?n=100, or ?since=<seq> for the newer ones
       const since = +u.searchParams.get('since') || 0, n = Math.max(1, Math.min(500, +u.searchParams.get('n') || 100));
       const lines = since ? activity.list.filter(x => x.seq > since) : activity.list.slice(-n);

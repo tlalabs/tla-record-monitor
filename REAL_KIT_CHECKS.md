@@ -20,9 +20,9 @@ Covers v3 items 1–6 and 8 (`NEXT_VERSION.md`) and the checks still open from v
 - [ ] `node -v` says v18.15 or newer.
 - [ ] `node server.js` starts. The window's title bar and first line say **TLA Record Monitor 3.4**
       (the first line also says which build, e.g. `build a6dbe33 2026-12-20`), and every page has
-      **v3.4** next to its title.
+      **v3.5** next to its title.
 - [ ] Windows Firewall asks whether Node.js may use the network: allow it on private networks.
-- [ ] Settings → Advanced → Version: TLA Record Monitor 3.4 with the same build, the Node.js version, ATEM library
+- [ ] Settings → Advanced → Version: TLA Record Monitor 3.5 with the same build, the Node.js version, ATEM library
       3.11.1. (If it says the ATEM library is "not installed", the `node_modules` folder didn't come
       across from the zip.)
 - [ ] Ctrl+C, then `node server.js --shortcut --startup`. It lists three shortcuts it made: Desktop,
@@ -60,6 +60,10 @@ Covers v3 items 1–6 and 8 (`NEXT_VERSION.md`) and the checks still open from v
       pages look right with the show PC off the internet (the font is in the zip). Back to **Standard**
       if you prefer it. To use the real logo, copy it into `public\assets\themes` as `wpt-logo.png`
       (or `.svg`).
+- [ ] Alarm webhook (review 3.5), if you use one: Settings → Alarms → Alarm webhook, type the address
+      (the tally light's, the helper's or the channel's), **Send a test**: it arrives. Save, arm, unplug one
+      HyperDeck's network cable: an ALARM message arrives within a couple of seconds; plug it back in: a
+      CLEAR message. Open `http://<monitor PC>:3000/api/health` from another machine on the show network.
 - [ ] Record report (review 3.3), blank media: record about a minute on two HyperDecks and the TASCAM,
       Stop, then on the Control page open **Record reports → Report .csv** for today. One row each; each
       HyperDeck row has its clip (name, timecode, length about a minute) and the right drive and load.

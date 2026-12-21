@@ -270,6 +270,7 @@ const F = {
     { k: 'warnings.noInput', label: 'No video input', type: 'bool', text: 'Alarm when a HyperDeck has no picture on its input', hint: 'NO VIDEO INPUT on its tile: an alarm (flashing, like OFFLINE) while it records, an amber outline while stopped. Only HyperDecks on current firmware say whether there is a picture on the input. Off: no check (a deck that records without an input on purpose).' },
     { k: 'warnings.videoCheck', label: 'Video format check', type: 'bool', text: 'Warn when a HyperDeck is on a different video format from the others', hint: 'A HyperDeck seeing another video format from most of the HyperDecks (its input, or its own setting on older firmware) shows VIDEO … vs … on its tile (amber, no flash). With no single most, each shows VIDEO FORMATS DIFFER. Off: for a show that mixes formats on purpose.' },
     { k: 'startArmed', label: 'Start armed', type: 'bool', text: 'Armed when the server starts' },
+    { k: 'alarmWebhook', label: 'Alarm webhook', type: 'webhook', hint: () => hookHint() },
   ],
   // review 3.2: what every HyperDeck should be set to. "Same as most decks" flags the odd one out;
   // "Don't check" leaves that setting alone. Read-only: the monitor never changes these on a deck.
@@ -320,6 +321,8 @@ function fieldHtml(f) {
     if (v && !list.some(([x]) => x === v)) list.push([v, `${v} (file missing)`]);
     input = `<select ${attrs} data-t="str" style="max-width:240px">${list.map(([x, t]) => `<option value="${esc(x)}"${x === (v || '') ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
   }
+  else if (f.type === 'webhook') // review 3.5: can hold a key, so hidden like a password until Show
+    input = `<span class="ctl" style="gap:4px;flex-wrap:wrap"><input type="password" ${attrs} data-t="str" maxlength="500" placeholder="http://… (empty: none)" value="${esc(v ?? '')}" autocomplete="off" style="max-width:420px"><button class="small" data-act="reveal">Show</button><button class="small" data-act="hooktest" title="Sends one test message to this address now, saved or not">Send a test</button></span><span class="hint" id="hookRes" style="display:block"></span>`;
   else if (f.type === 'df') input = `<select ${attrs} data-t="df" style="max-width:140px">${[['auto', null], ['on', true], ['off', false]].map(([t, x]) => `<option value="${t}"${x === v ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
   const hint = typeof f.hint === 'function' ? f.hint() : f.hint ? (f.k.startsWith('drives.') ? f.hint : esc(f.hint)) : '';
   return `<span class="lab">${esc(f.label)}</span><div class="ctl">${input}${f.unit ? `<span class="hint">${esc(f.unit)}</span>` : ''}</div>${f.preview ? `<div class="hint preview" data-preview="${f.preview}"></div>` : ''}${hint ? `<div class="hint">${hint}</div>` : ''}`;
@@ -597,7 +600,7 @@ function renderProfiles() {
   const ps = info.profiles || [];
   $('plist').innerHTML = ps.map(p => `<div class="p"><b>${esc(p.name)}</b><span class="hint">${p.devices == null ? "can't be read" : p.devices + ' device' + (p.devices === 1 ? '' : 's')} · ${new Date(p.mtime).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span><button class="small" data-load="${esc(p.name)}">Load</button><button class="small danger" data-del="${esc(p.name)}">Delete</button></div>`).join('')
     || '<div class="p hint">No profiles saved yet.</div>';
-  $('pHint').innerHTML = `<b>Load</b> and <b>Import</b> fill in this page: nothing changes until you press Save, and the same checks apply. A profile holds everything except the PIN. Profiles are kept in <b>${esc(info.profilesDir)}</b>. <b>Exported files include the device passwords</b>, so look after them like config.json.${info.demo ? ' Demo mode: profiles can be loaded but not saved or deleted.' : ''}`;
+  $('pHint').innerHTML = `<b>Load</b> and <b>Import</b> fill in this page: nothing changes until you press Save, and the same checks apply. A profile holds everything except the PIN and the alarm webhook's address. Profiles are kept in <b>${esc(info.profilesDir)}</b>. <b>Exported files include the device passwords</b> (not the PIN or the alarm webhook), so look after them like config.json.${info.demo ? ' Demo mode: profiles can be loaded but not saved or deleted.' : ''}`;
 }
 $('plist').addEventListener('click', async e => {
   const l = e.target.closest('[data-load]'), d = e.target.closest('[data-del]');
@@ -682,6 +685,29 @@ function edlLock() {
   const l = edlLocked(); if (l === lockShown) return; lockShown = l;
   document.querySelectorAll('[data-edl]').forEach(el => { el.disabled = l; });
 }
+
+// review 3.5: the alarm webhook's hint, with how the last post went
+function hookHint() {
+  const w = info.webhook || {}, l = w.last;
+  const now = w.state === 'off' ? '' : w.state === 'demo' ? ' <b>Demo mode: not sent</b> (Send a test still sends one).'
+    : !l ? ' Nothing sent yet.' : l.ok ? ` Last sent ${esc(l.when)} (${esc(l.event)}): ${esc(l.text)}.` : ` <b style="color:var(--warn)">Last try ${esc(l.when)} failed: ${esc(l.text)}.</b>`;
+  return `A web address the monitor sends a message (JSON) to when a device goes into alarm, and again when it comes out: a tally light, a helper on this network, or a chat channel's incoming webhook (it has a <code>text</code> line). Only alarms, not warnings. Nothing waits for it: no answer in 5 s and the monitor carries on. The address may hold a key: it's never logged, and not saved in profiles or exports. Empty: none. A summary for Companion or an uptime checker is at <code>/api/health</code>.${now}`;
+}
+$('fAlarms').addEventListener('click', async e => {
+  const btn = e.target.closest('button[data-act]'); if (!btn) return;
+  const inp = $('fAlarms').querySelector('[data-k="alarmWebhook"]');
+  if (btn.dataset.act === 'reveal') { inp.type = inp.type === 'password' ? 'text' : 'password'; btn.textContent = inp.type === 'password' ? 'Show' : 'Hide'; }
+  if (btn.dataset.act === 'hooktest') {
+    const out = $('hookRes'); out.textContent = 'Sending a test…'; out.style.color = '';
+    btn.disabled = true;
+    const r = await post('/api/settings/webhook-test', { url: inp.value.trim() });
+    btn.disabled = false;
+    if (r.status === 401) return showLocked();
+    const j = r;
+    out.textContent = j.ok ? `Test sent: ${j.text}` : `Test failed: ${j.text || j.error || 'no answer from the monitor'}`;
+    out.style.color = j.ok ? 'var(--ok)' : 'var(--warn)';
+  }
+});
 
 // ---------- whole page ----------
 function renderAll() {

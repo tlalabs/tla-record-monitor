@@ -124,8 +124,8 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   is deleted when it passes, and named when it fails. `npm run test:unit`: the unit tests only. The device
   logic (the timecode check's outcomes, the load check) is covered end to end there.
 - `server.js`: everything else server-side, in one file, in this order:
-  - `VERSION` (3.4.0; `package.json` and `package-lock.json` say the same: change all three), shown
-    as `V_SHORT` (3.4) on the pages, in the window title and first line, and in each .txt header.
+  - `VERSION` (3.5.0; `package.json` and `package-lock.json` say the same: change all three), shown
+    as `V_SHORT` (3.5) on the pages, in the window title and first line, and in each .txt header.
     **Every release zip gets a new version** (the user: never two builds with the same number): the
     patch for fixes, the minor for new features or a change to what goes in the EDL files (review 1.7).
     `BUILD` / `BUILD_TEXT`: `build.json` next to `server.js` (commit and date, written into the zip when
@@ -169,6 +169,16 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     and writes both whole (tmp + rename); `boot()` reads back the open takes and the clip lists of today's
     and yesterday's files, so a restart carries on in the same row. Served at `/reports/<file>` (written
     fresh first) and listed in `/api/edl/files` (`reports`) for the Control page.
+  - `health()` and `alarmHook` (review 3.5, after `snapshot`): `GET /api/health` is a small summary whose shape
+    stays the same (`status` ok / warn / alarm, counts, `alarms`, `warns`, `edl`, `leastRemainingSec`,
+    `webhook`; `?fail=alarm` / `?fail=warn` answer 503). `alarmHook.run()` (its own 1 s timer, not in the first
+    10 s) compares the devices in alarm with the last second and `send()`s `alarm` (something started or
+    cleared, others still in alarm) or `clear` (none left) to `cfg.alarmWebhook`; `pump()` posts one at a time
+    (`postHook()`: 5 s, never throws), a failed one twice more 5 s apart unless a newer one is waiting, failures
+    logged once a minute. Not sent in demo mode. The address can hold a key: only `hookShow()` (its start) is
+    ever logged or shown in a change line (`showVal`), and `profileText()` / `settingsFromText()` leave it out
+    of profiles and exports (loading one keeps the current address). `POST /api/settings/webhook-test` is
+    Settings' Send a test.
   - `Device` base class: state, alarm levels (`snapshot()`), time recorded and room left (review 3.4: `set()`
     calls `noteRec()` (`_recAt`, `_recMin` when it was already recording when first seen; a reconnect
     doesn't reset it) and `noteRoom()` (`_roomMax`); snapshot `recFor`, `recForMin`, `untilText`
@@ -478,6 +488,8 @@ hardware. Treat these as open questions, and use `--debug` captures from the rea
   what a deck does when its input goes while recording.
 - Deck setup (review 3.2): the `configuration` field names and values a real deck reports (video input,
   audio input, audio input channels, timecode input, record prefix).
+- Alarm webhook (review 3.5): tested with a receiver on this PC only. Open: a real chat channel's webhook
+  (Slack takes `text`), and how the show network's firewall treats an outgoing post.
 - Record report (review 3.3): `clips get` on the decks in use (the reply's layout, names with spaces, which
   drive it lists, how long it takes with 100+ clips), and whether a deck lists the clip it's recording.
 

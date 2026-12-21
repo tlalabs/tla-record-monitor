@@ -124,8 +124,8 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
   is deleted when it passes, and named when it fails. `npm run test:unit`: the unit tests only. The device
   logic (the timecode check's outcomes, the load check) is covered end to end there.
 - `server.js`: everything else server-side, in one file, in this order:
-  - `VERSION` (4.0.0; `package.json` and `package-lock.json` say the same: change all three), shown
-    as `V_SHORT` (4.0) on the pages, in the window title and first line, and in each .txt header.
+  - `VERSION` (4.0.1; `package.json` and `package-lock.json` say the same: change all three), shown
+    as `V_SHORT` (4.0.1) on the pages, in the window title and first line, and in each .txt header.
     **Every release zip gets a new version** (the user: never two builds with the same number): the
     patch for fixes, the minor for new features or a change to what goes in the EDL files (review 1.7).
     `tools/release.js` sets it and builds the zip; each version has a `CHANGELOG.md` entry (review 6.6, `test/version.test.js`).
@@ -209,7 +209,8 @@ So does closing the server window with its X (SIGHUP on Windows, which allows ab
     volume name that doesn't fit (`nameProblem()`; never cut short), then reads each name back
     from the deck and throws with `formatted: true` if the deck reports a different one.
     `ask(line, kind)` queues a poll and waits for its answer (rejects if it never comes): Format and
-    Codec use it to read the transport state from the deck there and then.
+    Codec use it to read the transport state from the deck there and then, and Record / Stop
+    (`confirmTransport()`, review 6.7: up to 4 reads 300 ms apart; throws if the deck still reports otherwise).
     Codec (item 8): `configuration` (a `211` block) is read at connect and on the slow poll; its
     `file format` is `s.codec` (`CODECS` / `codecLabel()`; `configSupported` false after a 1xx, then no
     codec). The `codec` action: `codecAllowed()` (one of `CODECS`, or a value a deck reports now; it goes

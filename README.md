@@ -16,7 +16,7 @@ Needs Node.js 18.15 or newer, and nothing else. The one exception is the ATEM: i
 (`atem-connection`) comes ready in the release zip's `node_modules` folder, so the show PC needs no
 internet. Keep that folder next to `server.js`. Without it, everything but the ATEM still works.
 
-This is version **4.0**. The number is next to the title on every page, in the server window's title
+This is version **4.0.1**. The number is next to the title on every page, in the server window's title
 bar and first line, at the top of each EDL .txt, and in Settings → Advanced (with the Node.js and
 ATEM library versions). Every release has its own number. Each also has a **build** (the code it was
 made from, and its date: `build a6dbe33 2026-12-20`), shown in the server window's first line, at the
@@ -242,8 +242,10 @@ Advanced): then stopping a device that's recording needs the PIN too (a Stop on 
 recording, and closing the EDL log, never do). An unlock lasts 12 hours on that browser, **Lock** ends it
 early, and five wrong tries lock that screen out for a minute. While no PIN is set and Format is allowed,
 the Control and Settings pages say so in one amber line, with **Set a PIN** and **Dismiss** (dismissed for
-every screen, and remembered after a restart). The pages are plain HTTP, so the PIN keeps
-the crew out of Settings rather than stopping someone determined. **Forgotten PIN:** stop the server,
+every screen, and remembered after a restart). The pages are plain HTTP (no encryption), so
+the PIN crosses the network as typed: anyone able to watch the show network's traffic could read it. On a
+closed show network that's acceptable; it keeps the crew out of Settings rather than stopping someone
+determined. Don't use a PIN you use anywhere else. **Forgotten PIN:** stop the server,
 delete the `"pin"` line from `config.json`, start it again.
 
 **Commands only from the monitor's own pages.** Any web page open in a browser on the show network
@@ -324,6 +326,9 @@ button's tooltip says why (*Select devices first*). No key starts or stops anyth
   Stop button in the question is greyed out for a second, so a double click can't stop the show.
 - Every question on the pages is shown in the page itself, not as a browser pop-up: the status behind
   it keeps updating while it's open, **Enter never answers it** (it starts on Cancel), and Esc cancels.
+- A HyperDeck's result says **recording** (or **stopped**) only once the deck itself reports it, read back
+  within about a second. If it still reports otherwise, the result is red: *the deck took Record but still
+  reports STOPPED*.
 - Clip names apply to the **next** clip recorded, not one already rolling.
 - The **Clip name** column shows the record prefix each HyperDeck reports, read from the deck. If it
   isn't what the monitor last sent (changed on the deck's front panel, or a spare deck put on that

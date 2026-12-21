@@ -20,7 +20,7 @@ Covers v3 items 1–6 and 8 (`NEXT_VERSION.md`) and the checks still open from v
 - [ ] `node -v` says v18.15 or newer.
 - [ ] `node server.js` starts. The window's title bar and first line say **TLA Record Monitor 3.4**
       (the first line also says which build, e.g. `build a6dbe33 2026-12-20`), and every page has
-      **v4.0** next to its title.
+      **v4.0.1** next to its title.
 - [ ] Windows Firewall asks whether Node.js may use the network: allow it on private networks.
 - [ ] Settings → Advanced → Version: TLA Record Monitor 3.5 with the same build, the Node.js version, ATEM library
       3.11.1. (If it says the ATEM library is "not installed", the `node_modules` folder didn't come
@@ -63,6 +63,10 @@ Covers v3 items 1–6 and 8 (`NEXT_VERSION.md`) and the checks still open from v
 - [ ] Wall mode (review 5.4): on the wall screen's PC, open `http://<monitor PC>:3000/?wall` in its
       browser (Chrome or Edge; Firefox from version 126): all the tiles fill the screen, readable from the
       back of the room, with no buttons at the top. Note the browser and version: ________
+- [ ] Record confirmation (review 6.7): Record and Stop from the Control page on the real decks answer
+      **recording** / **stopped**, not *not yet confirmed* or *still reports*. If a deck takes longer than a
+      second to report REC, note which model: ________. With `--debug`, capture a front-panel Stop and a pulled
+      USB drive, for the `notify:` question.
 - [ ] Touch screen (review 5.5), if one shows the monitor: each tile's Bypass button can be pressed with a finger,
       and Note changes a bypass note. Note the tablet and browser: ________
 - [ ] Program tile (review 5.11): from across the room, the deck on program (red outline, PGM chip) stands out

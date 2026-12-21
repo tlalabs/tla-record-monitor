@@ -16,7 +16,8 @@ test('one version everywhere, with a changelog entry', () => {
   assert.strictEqual(lock.version, v, 'package-lock.json');
   assert.strictEqual(lock.packages[''].version, v, 'package-lock.json (packages[""])');
   const short = v.split('.').slice(0, 2).join('.');
-  assert.ok(read('README.md').includes(`This is version **${short}**`), `README.md says version ${short}`);
+  const shown = v.replace(/\.0$/, ''); // as the pages show it (V_SHORT)
+  assert.ok(read('README.md').includes(`This is version **${shown}**`), `README.md says version ${shown}`);
   const log = read('CHANGELOG.md');
   assert.ok(log.includes(`\n## ${v}\n`) || (v.endsWith('.0') && log.includes(`\n## ${short}\n`)), `CHANGELOG.md has "## ${v}"`);
 });

@@ -35,7 +35,7 @@ const { DEFAULTS, DECK_SETUP, DEVICE_TYPES, SW_TYPES, SRC_FIELD, SRC_WORD, SRC_R
 
 // the version: shown on every page, in the server window and in each EDL log (package.json says the same).
 // Every release zip gets a new one (review 1.7): never two builds with the same number.
-const VERSION = '4.0.0';
+const VERSION = '4.0.1';
 const V_SHORT = VERSION.replace(/\.0$/, ''); // 3.4
 // the product's name (review 8.1): in the server window, the shortcuts, each .txt header, the start-up line and
 // monitor-crash.log. A theme (Settings → Theme, review 8.2) changes the look of the pages, never this.
@@ -797,6 +797,16 @@ class HyperDeck extends TcpDevice {
       this.q(line, e);
     });
   }
+  // review 6.7: after Record or Stop, read the transport until the deck reports it (up to about a second: a deck
+  // can take a moment to roll). It throws if the deck still reports otherwise; with no reply the poll settles it.
+  async confirmTransport(rec) {
+    for (let i = 0; i < 4; i++) {
+      try { await this.ask('transport info', 'transport', 1500); } catch { return rec ? 'Record sent (not yet confirmed by the deck)' : 'Stop sent (not yet confirmed by the deck)'; }
+      if (!!this.s.recording === rec) return rec ? 'recording' : 'stopped';
+      if (i < 3) await new Promise(r => setTimeout(r, 300));
+    }
+    throw new Error(`the deck took ${rec ? 'Record' : 'Stop'} but still reports ${this.s.stateLabel || this.s.state || 'another state'}`);
+  }
   // review 3.3: the clips on the drive it records to, for the record report (`clips get`: 205 clips info, one
   // line a clip). null when the deck doesn't know the command (asked once a connection after that).
   async clipList() {
@@ -948,8 +958,9 @@ class HyperDeck extends TcpDevice {
     });
   }
   async do(b) {
-    if (b.action === 'record') { if (this.s.recording) return 'already recording'; await this.cmd('record'); this.set({ recording: true, state: 'record', stateLabel: 'REC' }); return 'recording'; }
-    if (b.action === 'stop') { if (!this.s.recording) return 'already stopped'; await this.cmd('stop'); this.set({ recording: false, state: 'stopped', stateLabel: 'STOPPED' }); return 'stopped'; }
+    // review 6.7: the answer is what the deck reports after the command, not what was asked for
+    if (b.action === 'record') { if (this.s.recording) return 'already recording'; await this.cmd('record'); return this.confirmTransport(true); }
+    if (b.action === 'stop') { if (!this.s.recording) return 'already stopped'; await this.cmd('stop'); return this.confirmTransport(false); }
     if (b.action === 'prefix') {
       const name = clipName(b.name, 'hyperdeck');
       await this.cmd(`configuration: record prefix: ${name}`);
@@ -3629,7 +3640,8 @@ setInterval(() => { try { dayPlan.tick(); } catch (e) { log(`plan: ${e.message}`
 
 // ---------- HTTP + server-sent events ----------
 const clients = new Set();
-setInterval(() => { const msg = `data: ${JSON.stringify(snapshot())}\n\n`; for (const r of clients) r.write(msg); }, 250);
+// review 6.7: built only while a page is open
+setInterval(() => { if (!clients.size) return; const msg = `data: ${JSON.stringify(snapshot())}\n\n`; for (const r of clients) r.write(msg); }, 250);
 
 // a POST's JSON body. A body that isn't a JSON object, or is over 2 MB, is answered 400 / 413 (review 6.5):
 // a mangled command must not run as a command with no options.

@@ -34,7 +34,7 @@ function current() {
   if (all.length !== 1 || !SEMVER.test(all[0])) fail(`the version isn't the same in all three files: server.js ${v.server}, package.json ${v.pkg}, package-lock.json ${v.lock} / ${v.lockRoot}`);
   return all[0];
 }
-const short = v => v.split('.').slice(0, 2).join('.');
+const short = v => v.split('.').slice(0, 2).join('.'), shown = v => v.replace(/\.0$/, ''); // shown: as the pages show it (V_SHORT)
 const zipName = v => `tla-record-monitor-v${short(v)}${v.endsWith('.0') ? '' : '.' + v.split('.')[2]}.zip`;
 const logged = v => new RegExp(`^## ${v.replace(/\./g, '\\.')}(\\.0)?\\s*$`, 'm').test(read('CHANGELOG.md')) || (v.endsWith('.0') && new RegExp(`^## ${short(v).replace('.', '\\.')}\\s*$`, 'm').test(read('CHANGELOG.md')));
 
@@ -50,7 +50,7 @@ function setVersion(v) {
   fs.writeFileSync(path.join(APP, 'package-lock.json'), JSON.stringify(lock, null, 2) + '\n');
   current();
   say(`Version ${was} → ${v} in server.js, package.json and package-lock.json.`);
-  say(`Also: the version in README.md ("This is version **${short(v)}**"), CLAUDE.md and REAL_KIT_CHECKS.md, and a "## ${v}" entry in CHANGELOG.md. Then commit, and: node tools\\release.js zip`);
+  say(`Also: the version in README.md ("This is version **${shown(v)}**"), CLAUDE.md and REAL_KIT_CHECKS.md, and a "## ${v}" entry in CHANGELOG.md. Then commit, and: node tools\\release.js zip`);
 }
 
 function checks() {
@@ -63,7 +63,7 @@ function checks() {
   say(`CHANGELOG.md has ${v}`);
   if (fs.existsSync(path.join(OUT, zipName(v)))) fail(`release\\${zipName(v)} already exists: a new build needs a new version (node tools\\release.js set …)`);
   const readme = read('README.md');
-  if (!readme.includes(`This is version **${short(v)}**`)) fail(`README.md doesn't say "This is version **${short(v)}**"`);
+  if (!readme.includes(`This is version **${shown(v)}**`)) fail(`README.md doesn't say "This is version **${shown(v)}**"`);
   if (!fs.existsSync(path.join(APP, 'node_modules', 'atem-connection', 'package.json'))) fail('node_modules is missing or incomplete: run npm ci first (the zip ships it)');
   return v;
 }

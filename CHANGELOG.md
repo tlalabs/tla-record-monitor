@@ -5,6 +5,13 @@ fixes, the middle one for new features or a change to what goes in the EDL files
 refuses a version without an entry here. What still has to be checked on the real kit is in
 `REAL_KIT_CHECKS.md`.
 
+## 4.0.1
+
+- Record and Stop on a HyperDeck answer with what the deck reports afterwards (read back within about a
+  second), not what was asked for (review 6.7).
+- The monitor builds its page updates only while a page is open; Settings says how often a HyperDeck's
+  drives are read; the README says the PIN crosses the network unencrypted (review 6.7).
+
 ## 4.0.0
 
 - Settings: **+ HyperDecks…** adds several decks at once, numbered on from a first address and drive ID;

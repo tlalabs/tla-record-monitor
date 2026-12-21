@@ -305,7 +305,7 @@ const F = {
   ],
   adv: [
     { k: 'pollMs', label: 'Poll interval', type: 'num', unit: 'ms', hint: 'How often transport and timecode are read. Default 250.' },
-    { k: 'slowPollMs', label: 'Slow poll', type: 'num', unit: 'ms', hint: 'TASCAM media and REAPER disk space. Default 5000.' },
+    { k: 'slowPollMs', label: 'Slow poll', type: 'num', unit: 'ms', hint: 'TASCAM media and REAPER disk space. Default 5000. (A HyperDeck\'s drives are read every 8 polls, at least every 2 s, whatever this says.)' },
     { k: 'timeoutMs', label: 'Timeout', type: 'num', unit: 'ms', hint: 'No reply for this long counts as offline. Default 4000.' },
     { k: 'httpPort', label: 'HTTP port', type: 'num', hint: () => `Takes effect the next time the server starts. The pages are on port ${info.listenPort} now.` },
     { k: 'allowFormat', label: 'Allow format', type: 'bool', text: 'The Format button can erase media', hint: 'Off: Format is refused, even with the PIN.' },
